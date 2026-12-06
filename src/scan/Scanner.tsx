@@ -200,6 +200,8 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   const [start, setStart] = React.useState<'ask' | 'camera' | 'files'>('ask');
   React.useEffect(() => { if (open) setStart('ask'); }, [open]);
   const files = React.useRef<HTMLInputElement>(null);
+  // a phone (a touch screen with no mouse) uploads from the phone, a computer from the computer
+  const phone = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   const [queue, setQueue] = React.useState(0);
   const [hint, setHint] = React.useState('');
   const [reading, setReading] = React.useState<{ label: string; pct: number } | null>(null);
@@ -418,7 +420,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
                 </Button>
                 <Button data-testid="scan-start-files" className="!h-auto !justify-start gap-3 !py-3.5 text-left" onClick={() => files.current?.click()}>
                   <IconPhoto className="size-6" />
-                  <span className="grid"><b className="text-[15px]">{tr('Photos/PDF')}</b><span className="text-[12px] font-normal text-ink-2">{tr('Photos or PDF files from this device')}</span></span>
+                  <span className="grid"><b className="text-[15px]">{tr('Photos/PDF')}</b><span className="text-[12px] font-normal text-ink-2">{phone ? tr('Upload from the phone: photos or PDF files') : tr('Upload from the computer: photos or PDF files')}</span></span>
                 </Button>
                 <input ref={files} type="file" multiple hidden data-testid="scan-start-input"
                   onChange={e => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) { setStart('files'); view.pick(list); } }} />
