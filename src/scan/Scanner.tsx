@@ -195,8 +195,9 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   const shotBusy = React.useRef(false);
   const forcing = React.useRef(false);
   const [engineText, setEngineText] = React.useState<string | undefined>(undefined);
-  // the first step (owner, 2026-12-06): the camera, or photos / PDFs from the device — the camera starts only when
-  // it is picked; the models start meanwhile (the session's prepare, at the window's open)
+  // the first step (owner, 2026-12-06): a small menu — the camera, or photos / PDFs from the phone or the computer.
+  // Everything is made ready under it, the camera too (started under the menu, its live frame held: nothing is
+  // taken while the person chooses), so the camera picked works at once; photos / PDF turn the camera off.
   const [start, setStart] = React.useState<'ask' | 'camera' | 'files'>('ask');
   React.useEffect(() => { if (open) setStart('ask'); }, [open]);
   const files = React.useRef<HTMLInputElement>(null);
@@ -307,6 +308,13 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
 
   // a page deleted (its Undo over): no longer typed nor kept on the phone
   const view = React.useMemo(() => (session ? siteView(session, id => { shots.current.delete(id); typedOn.current.delete(id); chosen.current.delete(id); untype(id); }) : null), [session]);
+  // under the first step's menu the camera runs with its live frame held (no Auto shot, no follow); it goes on once
+  // the camera is picked
+  React.useEffect(() => {
+    if (!view || start !== 'ask') return;
+    view.hold();
+    return () => view.resume();
+  }, [view, start]);
 
   // the batches kept on the phone, a moment after every change (cleared when Done has read them)
   const saveOn = React.useRef(true);
@@ -408,7 +416,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
       description={tr('ID card, its appendix (ספח), passport — several pages and documents at once')}>
       {view && (
         <ScannerScreen mode="site" session={view} kept={keptPages} typing={typing} thumbNote={note} statusText={engineText}
-          camera={start === 'camera'} onCameraWanted={() => setStart('camera')}
+          camera={start !== 'files'} onCameraWanted={() => setStart('camera')}
           onRemoveKept={id => setKept(xs => xs.filter(x => x.id !== id))} onChoose={choose} onDone={finish}>
           {start === 'ask' && (
             <div data-testid="scan-start" className="absolute inset-0 z-30 grid place-items-center bg-background/90 px-6 backdrop-blur-md">
