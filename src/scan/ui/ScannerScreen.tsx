@@ -50,7 +50,7 @@ export type ScannerMode = 'site' | 'lab';
 
 const cannotFix = (): string => tr('This page can no longer be fixed — delete it and take it again');
 
-export function ScannerScreen({ mode, session, onDone, onChoose, camera = true, statusText, initial, kept, onRemoveKept, typing, thumbNote, kindTick, back = true, children }: {
+export function ScannerScreen({ mode, session, onDone, onChoose, camera = true, onCameraWanted, statusText, initial, kept, onRemoveKept, typing, thumbNote, kindTick, back = true, children }: {
   mode: ScannerMode;
   session: ScanSessionLike;
   /** Done (the site) / Show what the models read (the lab): the pages shown at that moment, in order (the kept
@@ -61,6 +61,8 @@ export function ScannerScreen({ mode, session, onDone, onChoose, camera = true, 
   onChoose?: (id: string, kind: Doctype) => void;
   /** start the camera when shown (default) */
   camera?: boolean;
+  /** the camera is off (the site's scan started with picked files): the shutter asks the host to turn it on */
+  onCameraWanted?: () => void;
   /** a status of the screen's own (the models loading) in place of the session's */
   statusText?: string;
   /** the step to open with (the /next gallery's still screens): a page opened large, its corner editor, or the
@@ -246,7 +248,7 @@ export function ScannerScreen({ mode, session, onDone, onChoose, camera = true, 
           onOpen={id => { if (!finishing) setOpen(id); }}
           onFix={id => { if (!finishing) startFix(id); }}
           onDelete={remove} />
-        <CaptureBar disabled={s.busy || s.picking || (camera && !s.ready)} locked={finishing} onShutter={s.shutter} onPick={s.pick} done={done} />
+        <CaptureBar disabled={s.busy || s.picking || (camera && !s.ready)} locked={finishing} onShutter={!camera && onCameraWanted ? onCameraWanted : s.shutter} onPick={s.pick} done={done} />
       </div>
 
       {page && (

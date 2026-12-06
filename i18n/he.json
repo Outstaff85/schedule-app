@@ -1881,5 +1881,8 @@
   "ID card and appendix": "תעודת זהות וספח",
   "Passport and appendix": "דרכון וספח",
   "contract": "חוזה",
-  "The worker was saved, but the scanned pages were not": "העובד נשמר, אבל הדפים הסרוקים לא נשמרו"
+  "The worker was saved, but the scanned pages were not": "העובד נשמר, אבל הדפים הסרוקים לא נשמרו",
+  "How do you want to add the documents?": "איך להוסיף את המסמכים?",
+  "Take photos of the documents": "צלמו את המסמכים",
+  "Photos or PDF files from this device": "תמונות או קובצי PDF מהמכשיר הזה"
 }

@@ -21,7 +21,9 @@
 // Done) gives nothing back to the session: its scan is over (gen). The phone's back closes the step on top inside
 // it, then the window, as closing it by hand does (ui/back.ts).
 import * as React from 'react';
+import { IconCamera, IconPhoto } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
+import { Button } from '@/components/ui/button';
 import { Window } from '@/components/shared/window';
 import { loadFirestoreBackend } from '@/manager/data/api';
 import { DOCTYPES, detectDoctype, pageCopy, type Doctype } from './doctype';
@@ -193,6 +195,11 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   const shotBusy = React.useRef(false);
   const forcing = React.useRef(false);
   const [engineText, setEngineText] = React.useState<string | undefined>(undefined);
+  // the first step (owner, 2026-12-06): the camera, or photos / PDFs from the device — the camera starts only when
+  // it is picked; the models start meanwhile (the session's prepare, at the window's open)
+  const [start, setStart] = React.useState<'ask' | 'camera' | 'files'>('ask');
+  React.useEffect(() => { if (open) setStart('ask'); }, [open]);
+  const files = React.useRef<HTMLInputElement>(null);
   const [queue, setQueue] = React.useState(0);
   const [hint, setHint] = React.useState('');
   const [reading, setReading] = React.useState<{ label: string; pct: number } | null>(null);
@@ -399,7 +406,26 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
       description={tr('ID card, its appendix (ספח), passport — several pages and documents at once')}>
       {view && (
         <ScannerScreen mode="site" session={view} kept={keptPages} typing={typing} thumbNote={note} statusText={engineText}
+          camera={start === 'camera'} onCameraWanted={() => setStart('camera')}
           onRemoveKept={id => setKept(xs => xs.filter(x => x.id !== id))} onChoose={choose} onDone={finish}>
+          {start === 'ask' && (
+            <div data-testid="scan-start" className="absolute inset-0 z-30 grid place-items-center bg-background/90 px-6 backdrop-blur-md">
+              <div className="grid w-full max-w-sm gap-3">
+                <p className="text-center text-[15px] font-semibold text-ink">{tr('How do you want to add the documents?')}</p>
+                <Button variant="primary" data-testid="scan-start-camera" className="!h-auto !justify-start gap-3 !py-3.5 text-left" onClick={() => setStart('camera')}>
+                  <IconCamera className="size-6" />
+                  <span className="grid"><b className="text-[15px]">{tr('Camera')}</b><span className="text-[12px] font-normal text-ink-2">{tr('Take photos of the documents')}</span></span>
+                </Button>
+                <Button data-testid="scan-start-files" className="!h-auto !justify-start gap-3 !py-3.5 text-left" onClick={() => files.current?.click()}>
+                  <IconPhoto className="size-6" />
+                  <span className="grid"><b className="text-[15px]">{tr('Photos/PDF')}</b><span className="text-[12px] font-normal text-ink-2">{tr('Photos or PDF files from this device')}</span></span>
+                </Button>
+                <input ref={files} type="file" multiple hidden data-testid="scan-start-input"
+                  onChange={e => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) { setStart('files'); view.pick(list); } }} />
+                {engineText && <p data-testid="scan-start-status" className="text-center text-[12px] text-ink-2">{engineText}</p>}
+              </div>
+            </div>
+          )}
           {(hint || queue > 0) && (
             <div className="pointer-events-none absolute inset-x-4 top-[var(--scan-top,calc(76px+env(safe-area-inset-top,0px)))] z-10 flex flex-col items-start gap-1.5">
               {hint && <div data-testid="scan-error" role="alert" className="og-glass-menu !rounded-[var(--radius-md)] px-3 py-1.5 text-[13px] text-[var(--amber-text)]">{hint}</div>}
