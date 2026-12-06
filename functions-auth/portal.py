@@ -32,6 +32,8 @@ supplier_action(db, caller, body)  supplier-portal.html; caller from the ID toke
   loadSchedule / loadPunchLog      only the supplier's own workers, stripped
   supplierAddWorker / supplierUpdateWorker / supplierDeleteWorker
                                    (a signed worker is never deleted)
+  supplierScanPage                 one page of a new worker's scan into its
+                                   scanPages (no file link back)
 
 A supplier gets workers through the SUPPLIER_WORKER_FIELDS allow-list: never
 a wage, never the worker's punch-link token (a supplier must not be able to
@@ -424,10 +426,19 @@ def punch_action(db, body):
 SUPPLIER_WORKER_FIELDS = ("id", "name", "docGiven", "docSurname", "docId", "docType", "docDob", "docSex",
                           "address", "houseNumber", "city", "maritalStatus", "healthFund", "workStartDate",
                           "phone", "docChildren", "clientIds", "supplierId", "startDate",
-                          "expiryEnabled", "expiryMonths", "expiryWarnMonths",
+                          "expiryEnabled", "expiryMonths", "expiryWarnMonths", "docExpiry",
                           "avatarB64", "colorIdx", "notes", "createdAt", "schedule")
 SUPPLIER_EDITABLE = ("docGiven", "docSurname", "phone", "docId", "address", "houseNumber", "city", "docDob",
-                     "docSex", "maritalStatus", "healthFund", "startDate", "notes", "status")
+                     "docSex", "maritalStatus", "healthFund", "startDate", "notes", "status", "docType", "docExpiry")
+DOC_TYPES = ("israeli_id", "passport")
+
+
+def _editable(fields):
+    """The fields a supplier may write, as given (a document type only one of DOC_TYPES)."""
+    out = {k: fields[k] for k in SUPPLIER_EDITABLE if fields.get(k) is not None}
+    if "docType" in out and out["docType"] not in DOC_TYPES:
+        del out["docType"]
+    return out
 SUPPLIER_PUNCH_FIELDS = ("id", "workerId", "workerName", "type", "time", "date", "site", "clientId")
 # With "sees pay" (claim pay, on unless the owner turned it off) the supplier
 # also gets what the app's pay functions need for its own workers: their own
@@ -514,7 +525,7 @@ def supplier_action(db, caller, body, bucket=None):
         return {"entries": entries}
 
     # Its workers are changed with the Workers tab, its hours sent and listed with Commission.
-    if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker") and "workers" not in rights:
+    if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage") and "workers" not in rights:
         return {"error": E_NO_SECTION}
     if action in ("supplierSubmitHours", "supplierListHours") and "commission" not in rights:
         return {"error": E_NO_SECTION}
@@ -524,7 +535,7 @@ def supplier_action(db, caller, body, bucket=None):
         wid = str(uuid.uuid4())
         w = {"id": wid, "supplierId": sid, "clientIds": [], "schedule": [], "sortIndex": int(time.time()),
              "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
-        w.update({k: fields[k] for k in SUPPLIER_EDITABLE if fields.get(k) is not None})
+        w.update(_editable(fields))
         w["name"] = f"{w.get('docGiven') or ''} {w.get('docSurname') or ''}".strip()
         w["docKeys"] = doc_keys(w)
         # Its punch link from the start (the app's genToken makes the same
@@ -550,7 +561,7 @@ def supplier_action(db, caller, body, bucket=None):
             except signed_archive.NotArchived:
                 return {"error": signed_archive.E_WORKER}
             return {"ok": True}
-        upd = {k: fields[k] for k in SUPPLIER_EDITABLE if fields.get(k) is not None}
+        upd = _editable(fields)
         d = dict(snap.to_dict(), **upd)
         # The name is rebuilt from the document's names only when there are
         # some — a worker added with just a name keeps it.
@@ -563,12 +574,97 @@ def supplier_action(db, caller, body, bucket=None):
         d.setdefault("id", wid)
         return {"ok": True, "worker": strip_worker(d, sid, pay)}
 
+    if action == "supplierScanPage":
+        return _scan_page(db, t_ref, tid, sid, body, bucket)
+
     if action == "supplierSubmitHours":
         return _submit_hours(t_ref, caller, sid, body)
     if action == "supplierListHours":
         return {"batches": _list_hours(t_ref, sid)}
 
     return {"error": "Unknown action"}
+
+
+# ── A new worker's scanned pages (docs/portals.md → My Workers) ────────────────
+# The supplier's scan (the same scanner and scan process as the manager's) keeps
+# its pages with the worker it just added, as the manager's save does
+# (docs/contracts.md → Scanned pages): each page its own JPEG under the
+# worker's pages/, listed in `scanPages`, the ID card or passport first. One
+# request per page, sent at once; the pages of one scan share its `batch` (the
+# scan's time in ms), so a page is added only to a worker with no pages or with
+# this scan's — never over a stored scan. The reply names no file: a supplier
+# never gets a link or a path to a worker's files.
+SCAN_PAGE_KINDS = ("id_front", "id_back", "sefach", "passport", "other")
+MAX_SCAN_PAGES = 12
+MAX_PAGE_BYTES = 4 * 1024 * 1024
+_BATCH_SLACK_MS = 24 * 3600 * 1000
+
+
+def _scan_page(db, t_ref, tid, sid, body, bucket):
+    import base64
+    import binascii
+    from google.cloud import firestore as gfs
+    if bucket is None:
+        return {"error": "Not available"}
+    wid = str(body.get("workerId") or "")
+    ref = t_ref.collection("workers").document(wid) if wid and "/" not in wid else None
+    snap = ref.get() if ref else None
+    if not snap or not snap.exists or (snap.to_dict() or {}).get("supplierId") != sid:
+        return {"error": "Worker not found"}
+    batch = body.get("batch")
+    now_ms = int(time.time() * 1000)
+    if not isinstance(batch, int) or isinstance(batch, bool) or abs(now_ms - batch) > _BATCH_SLACK_MS:
+        return {"error": "Bad page"}
+    index = body.get("index")
+    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < MAX_SCAN_PAGES:
+        return {"error": "Bad page"}
+    kind = body.get("kind") if body.get("kind") in SCAN_PAGE_KINDS else "other"
+    primary = body.get("primary") is True and index == 0
+    try:
+        data = base64.b64decode(str(body.get("b64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        return {"error": "Bad page"}
+    if not data.startswith(bytes((0xFF, 0xD8, 0xFF))) or len(data) > MAX_PAGE_BYTES:
+        return {"error": "Bad page"}
+    prefix = f"{batch}-"
+    name = f"{batch}-{index}-{kind}.jpg"
+    path = f"tenants/{tid}/workers/{wid}/pages/{name}"
+
+    def ours(pages):
+        return all(isinstance(p, dict) and str(p.get("fileId") or "").rsplit("/", 1)[-1].startswith(prefix) for p in pages)
+
+    if not ours((snap.to_dict() or {}).get("scanPages") or []):
+        return {"error": "This worker already has a scan"}
+    b = bucket() if callable(bucket) else bucket
+    blob = b.blob(path)
+    meta = {"workerId": wid, "kind": "pages", "supplierId": sid}
+    hr = (snap.to_dict() or {}).get("hrId")
+    if hr:
+        meta["hrId"] = str(hr)
+    blob.metadata = meta
+    blob.upload_from_string(data, content_type="image/jpeg")
+    page = {"fileId": path, "kind": kind, "savedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+    if primary:
+        page["primary"] = True
+
+    def order(p):
+        n = str(p.get("fileId") or "").rsplit("/", 1)[-1].split("-")
+        return int(n[1]) if len(n) > 2 and n[1].isdigit() else MAX_SCAN_PAGES
+
+    @gfs.transactional
+    def put(tx):
+        cur = (ref.get(transaction=tx).to_dict() or {})
+        pages = cur.get("scanPages") or []
+        if not ours(pages):
+            return False
+        pages = [p for p in pages if p.get("fileId") != path] + [page]
+        tx.update(ref, {"scanPages": sorted(pages, key=order)})
+        return True
+
+    if not put(db.transaction()):
+        blob.delete()
+        return {"error": "This worker already has a scan"}
+    return {"ok": True}
 
 
 # ── Hours sent by a supplier for approval ────────────────────────────────────

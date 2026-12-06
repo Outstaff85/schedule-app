@@ -275,6 +275,9 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
   .og-tabs::-webkit-scrollbar{display:none}
   .og-tabs:empty{display:none}
   .og-tabs button{position:relative;flex:none;height:30px;padding:0 14px;border:1px solid transparent;border-radius:14px;background:none;color:var(--text2);font:600 13px 'DM Sans','Heebo',Arial,sans-serif;cursor:pointer;white-space:nowrap}
+  /* hover (owner, 2026-12-06: every tab lights up under the mouse): a faint glass pill, the text in ink */
+  .og-tabs button{transition:background .15s,color .15s,border-color .15s}
+  @media (hover:hover){.og-tabs button:not(.on):hover{background:rgba(var(--tint),.08);border-color:rgba(var(--tint),.16);color:var(--ink)}}
   .og-tabs button.on{background:var(--glass-hi);border-color:rgba(var(--tint),.35);color:var(--ink);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
   .og-tabs button.on::after{content:'';position:absolute;left:14px;right:14px;bottom:-1px;height:3px;border-radius:2px;background:var(--uline);background-size:300% 100%;box-shadow:0 0 10px rgba(34,211,238,.55);animation:og-flow 2.4s linear infinite,og-pop .5s cubic-bezier(.34,1.56,.64,1)}
   .og-tabs .tab-n{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;margin-left:4px;border-radius:999px;background:var(--bad);color:#fff;font-size:10px;font-weight:700}
@@ -357,7 +360,8 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .og-side .og-tab{flex:none;gap:12px;height:40px;padding:0 12px;border-radius:12px;font-size:14.5px;font-weight:500;text-align:start}
 .og-side .og-tab .ic{width:20px}
 .og-side .og-tab .ic svg{width:18px;height:18px}
-.og-side .og-tab:hover{background:rgba(var(--tint),.05);color:var(--ink)}
+.og-side .og-tab{transition:background .15s,color .15s}
+.og-side .og-tab:hover{background:rgba(var(--tint),.09);color:var(--ink)}
 .og-side .og-tab.on,.og-side .og-tab.on:hover{background:rgba(var(--tint),.08);color:var(--k)}
 .og-side .og-tab::after{content:'';position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:2px;background:var(--k);box-shadow:0 0 10px var(--k);transform:scaleY(0);transition:transform .35s cubic-bezier(.34,1.56,.64,1);pointer-events:none}
 [dir=rtl] .og-side .og-tab::after,[dir=rtl].og-side .og-tab::after{left:auto;right:0}
@@ -369,6 +373,7 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .og-bar .og-tab.on{color:var(--k)}
 .og-bar .og-tab .ic{width:42px;height:30px;border-radius:12px;transition:background .3s}
 .og-bar .og-tab .ic svg{width:21px;height:21px}
+@media (hover:hover){.og-bar .og-tab:not(.on):hover{color:var(--ink)}.og-bar .og-tab:not(.on):hover .ic{background:rgba(var(--tint),.09)}}
 .og-bar .og-tab.on .ic{background:color-mix(in srgb,var(--k) 18%,transparent)}
 .og-bar .og-tab .lb{font-size:10px;font-weight:600;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .og-bar .og-tab::after{content:'';position:absolute;left:30%;right:30%;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--k);box-shadow:0 0 10px var(--k);transform:scaleX(0);transition:transform .4s cubic-bezier(.34,1.56,.64,1);pointer-events:none}

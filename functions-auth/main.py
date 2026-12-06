@@ -274,11 +274,17 @@ def _anthropic_post(url, payload, headers):
 #   min_instances  0 (default): an idle function costs nothing
 # Requests run in threads: no per-request state in globals, shared objects
 # are created once under a lock (_db). Copy this for a new such function.
+# What a supplier may ask of ai_read: the actions of a new worker's scan (src/scan-process/, src/scan/doctype.ts).
+SUPPLIER_AI = ("aiReadDoc", "aiReadSefach", "aiDetectAlign", "aiVerifyField", "aiVerifyFields")
+
+
 @https_fn.on_request(cors=_CORS, timeout_sec=300, memory=options.MemoryOption.MB_512, cpu=1, concurrency=20,
                      secrets=[ANTHROPIC_API_KEY])
 def ai_read(req: https_fn.Request) -> https_fn.Response:
-    """AI document reading for the manager app (ai.py). Manager logins only:
-    a supplier never scans or imports hours."""
+    """AI document reading for the manager app (ai.py). Manager logins; a
+    supplier with its Workers tab only for a new worker's scan (SUPPLIER_AI:
+    the document reads, the scanner's page type, the zoomed re-reads) — never
+    the hours import or a stored worker's field search."""
     if req.method != "POST":
         return _json({"error": "POST only"}, 405)
     body = _body(req)
@@ -287,7 +293,11 @@ def ai_read(req: https_fn.Request) -> https_fn.Response:
     decoded = _verified(req)
     if not decoded:
         return _json({"error": E_SESSION}, 401)
-    if decoded.get("role") not in ("superadmin", "tenant_admin", "staff", "hr"):
+    role = decoded.get("role")
+    if role == "supplier":
+        if str(body.get("action") or "") not in SUPPLIER_AI or "workers" not in core.caller_rights(decoded):
+            return _json({"error": "Not available for the supplier role"})
+    elif role not in ("superadmin", "tenant_admin", "staff", "hr"):
         return _json({"error": "Not available for the supplier role"})
     try:
         meta = {}

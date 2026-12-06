@@ -97,7 +97,7 @@ A separate codebase so a login never loads OpenCV/PyMuPDF. `main.py` holds the H
 | `punch` | the worker link token | `portal.punch_action` | 30 s; `{ping:true}` |
 | `supplier` | `Bearer <ID token>` of a supplier | `portal.supplier_action` | |
 | `hours` | `Bearer <ID token>` of a client, supplier or HR login (review), or a manager (`list` / `resolve`) | `hours.hours_action` ([hours-review.md](hours-review.md)) | |
-| `ai_read` | `Bearer <ID token>`, role superadmin/tenant_admin/staff/hr | `ai.run` | 300 s, 512 MB, 1 CPU, up to 20 requests at once per instance (a scan's parallel calls share one warm instance); secret `ANTHROPIC_API_KEY`; `{ping:true}` |
+| `ai_read` | `Bearer <ID token>`, role superadmin/tenant_admin/staff/hr; a supplier with the Workers tab only a new worker's scan (`SUPPLIER_AI`: aiReadDoc, aiReadSefach, aiDetectAlign, aiVerifyField(s); docs/portals.md) | `ai.run` | 300 s, 512 MB, 1 CPU, up to 20 requests at once per instance (a scan's parallel calls share one warm instance); secret `ANTHROPIC_API_KEY`; `{ping:true}` |
 | `weather` | `{token[, clientId]}` (worker punch link) or `Bearer <ID token>`, role superadmin (`asTenantId`)/tenant_admin/staff/hr | `weather.weather_action` | 20 s, 1 CPU, up to 20 requests at once; secret `OPENWEATHER_API_KEY`. The place comes from the server's data (the worker's site — the picked `clientId` first when it is theirs — or the firm's first client by `sortIndex` with a map point); OpenWeatherMap current weather, one read per area every 30 minutes (`weatherCache`); returns only `{kind: clear\|clouds\|rain\|thunder\|snow\|fog, temp}`, `{}` when nothing can be read |
 
 Minting custom tokens needs the runtime service account to hold "Service Account Token Creator".
