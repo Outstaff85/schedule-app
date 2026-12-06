@@ -82,7 +82,8 @@ export function formOf(w: WorkerRecord): WorkerForm {
   }
   return {
     docGiven: given, docSurname: surname, docId: workerDocId(w), docExpiry: w.docExpiry || '', docSex: w.docSex || '',
-    maritalStatus: w.maritalStatus || '', healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '',
+    // a new worker from a foreign passport is single unless set (owner, 2026-12-06); an Israeli ID's comes from its ספח
+    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''), healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '',
     address: workerAddress(w), houseNumber: w.houseNumber || '', city: w.city || '',
     supplierId: w.supplierId || '', hrId: w.hrId || '',
     startDate: w.startDate || w.workStartDate || localYMD(new Date()),
@@ -184,7 +185,9 @@ export function mergeIntoDuplicate(fields: Partial<WorkerRecord>, dupClientIds: 
   const out: Partial<WorkerRecord> = {};
   const blank = (v: unknown) => v === '' || v == null || (Array.isArray(v) && !v.length);
   const defaults = commonFields(formOf({} as WorkerRecord), { status: 'active', colorIdx: 0, children: [], clientIds: [], docType: 'israeli_id', roster: null, prevSchedule: null });
-  const isDefault = (k: string) => DEFAULTED.includes(k) && norm(fields[k]) === norm(defaults[k]);
+  // a foreign passport's single (formOf's default for a new worker) is a default too: it never overwrites a status set
+  const isDefault = (k: string) => DEFAULTED.includes(k) && (norm(fields[k]) === norm(defaults[k])
+    || (k === 'maritalStatus' && fields[k] === 'marital_single' && fields.docType === 'passport'));
   Object.keys(fields).forEach(k => {
     if (blank(fields[k]) || ['schedule', 'status', 'colorIdx'].includes(k) || isDefault(k)) return;
     if (k === 'docType' && !o.scanned) return;

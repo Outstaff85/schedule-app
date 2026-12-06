@@ -771,6 +771,14 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
       await T.tick(100);
       await saveWorker({auto: true}); await T.tick(100);
       r.passport = uploads.length === 1 && uploads[0][0] === false && uploads[0][1] === 'wa4p' && rec('wa4p').docType === 'passport';
+      closeModal('workerOverlay'); window.__aiRescanWorkerId = null;
+      // 4. a new worker from a foreign passport: single unless set (owner, 2026-12-06); from an ID card: left for its ספח
+      openWorkerModalFromScan({type: 'passport', given: 'NEW', surname: 'PASS', passportNo: 'ZZ7654321'}); await T.tick(100);
+      r.single = (document.getElementById('wMaritalStatus') || {}).dataset?.value === 'marital_single';
+      closeModal('workerOverlay');
+      openWorkerModalFromScan({type: 'israeli_id', given: 'חדש', surname: 'תז'}); await T.tick(100);
+      r.idEmpty = !(document.getElementById('wMaritalStatus') || {}).dataset?.value;
+      closeModal('workerOverlay');
     } finally {
       B.commitEdit = keep.commit; B.regenerateDoc = keep.regen; window.alert = keep.alert; window.autoUploadWithRetry = keep.upload;
       window.__aiRescannedWorkerId = null; window.__aiRescanWorkerId = null;
@@ -785,6 +793,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(ws4.dup, 'worker window: an edited document number that another worker has is refused (the number matched without its leading 0) ' + JSON.stringify(ws4));
   ok(ws4.keepId, 'worker window: an older 8-digit ID is kept as stored when another field is edited (no new signature asked) ' + JSON.stringify(ws4));
   ok(ws4.passport, 'worker window: a hand-added worker rescanned with a passport builds Form 101 as a passport and keeps the type ' + JSON.stringify(ws4));
+  ok(ws4.single && ws4.idEmpty, 'worker window: a new worker from a foreign passport is single (רווק) unless set; from an ID card the status is left for its ספח ' + JSON.stringify(ws4));
   // Scan again from the worker modal: typed values stay, empty ones take the scan's
   const rs = await p.evaluate(async () => {
     openEditWorker(0);
