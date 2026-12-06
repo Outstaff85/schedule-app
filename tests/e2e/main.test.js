@@ -58,10 +58,13 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
       return r.fulfill({status:200, body:''});
     });
     await ctx.addInitScript(() => {
-      // the scan window's first step (camera or photos / PDF): the camera picked at once, unless a check sets __scanAsk
+      // the scan window's first step (camera or photos / PDF, plates): the camera picked at once, unless a check sets __scanAsk
+      window.__tapStart = sel => { const el = document.querySelector(sel + ' [role="button"]'); if (!el) return false;
+        for (const t of ['pointerdown', 'pointerup']) el.dispatchEvent(new PointerEvent(t, {bubbles: true, pointerType: 'touch', isPrimary: true, pointerId: 7})); return true; };
       new MutationObserver(() => {
-        const b = !window.__scanAsk && document.querySelector('[data-testid="scan-start-camera"]');
-        if (b) b.click();
+        if (!window.__scanAsk && document.querySelector('[data-testid="scan-start-camera"]') && !window.__tapping) {
+          window.__tapping = true; setTimeout(() => { window.__tapping = false; if (!window.__scanAsk) window.__tapStart('[data-testid="scan-start-camera"]'); }, 0);
+        }
       }).observe(document, {childList: true, subtree: true});
       // The worker windows are React (stage 6c-2): a field is filled as a person types (the input event),
       // a select shows its value in data-value, a scan field its mark in data-scan.

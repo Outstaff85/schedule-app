@@ -21,9 +21,10 @@
 // Done) gives nothing back to the session: its scan is over (gen). The phone's back closes the step on top inside
 // it, then the window, as closing it by hand does (ui/back.ts).
 import * as React from 'react';
-import { IconCamera, IconPhoto } from '@tabler/icons-react';
+import { IconCamera, IconChevronRight, IconPhoto, IconScan } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
-import { Button } from '@/components/ui/button';
+import { Plate } from '@/components/shared/plate';
+import { Spinner } from '@/components/ui/spinner';
 import { Window } from '@/components/shared/window';
 import { loadFirestoreBackend } from '@/manager/data/api';
 import { DOCTYPES, detectDoctype, pageCopy, type Doctype } from './doctype';
@@ -196,8 +197,8 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   const forcing = React.useRef(false);
   const [engineText, setEngineText] = React.useState<string | undefined>(undefined);
   // the first step (owner, 2026-12-06): a small menu — the camera, or photos / PDFs from the phone or the computer.
-  // Everything is made ready under it, the camera too (started under the menu, its live frame held: nothing is
-  // taken while the person chooses), so the camera picked works at once; photos / PDF turn the camera off.
+  // The camera starts only when it is picked; the models are made ready under the menu (the session's prepare at
+  // the window's open), so the camera picked finds them loaded.
   const [start, setStart] = React.useState<'ask' | 'camera' | 'files'>('ask');
   React.useEffect(() => { if (open) setStart('ask'); }, [open]);
   const files = React.useRef<HTMLInputElement>(null);
@@ -308,13 +309,6 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
 
   // a page deleted (its Undo over): no longer typed nor kept on the phone
   const view = React.useMemo(() => (session ? siteView(session, id => { shots.current.delete(id); typedOn.current.delete(id); chosen.current.delete(id); untype(id); }) : null), [session]);
-  // under the first step's menu the camera runs with its live frame held (no Auto shot, no follow); it goes on once
-  // the camera is picked
-  React.useEffect(() => {
-    if (!view || start !== 'ask') return;
-    view.hold();
-    return () => view.resume();
-  }, [view, start]);
 
   // the batches kept on the phone, a moment after every change (cleared when Done has read them)
   const saveOn = React.useRef(true);
@@ -416,23 +410,31 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
       description={tr('ID card, its appendix (ספח), passport — several pages and documents at once')}>
       {view && (
         <ScannerScreen mode="site" session={view} kept={keptPages} typing={typing} thumbNote={note} statusText={engineText}
-          camera={start !== 'files'} onCameraWanted={() => setStart('camera')}
+          camera={start === 'camera'} onCameraWanted={() => setStart('camera')}
           onRemoveKept={id => setKept(xs => xs.filter(x => x.id !== id))} onChoose={choose} onDone={finish}>
           {start === 'ask' && (
-            <div data-testid="scan-start" className="absolute inset-0 z-30 grid place-items-center bg-background/90 px-6 backdrop-blur-md">
-              <div className="grid w-full max-w-sm gap-3">
-                <p className="text-center text-[15px] font-semibold text-ink">{tr('How do you want to add the documents?')}</p>
-                <Button variant="primary" data-testid="scan-start-camera" className="!h-auto !justify-start gap-3 !py-3.5 text-left" onClick={() => setStart('camera')}>
-                  <IconCamera className="size-6" />
-                  <span className="grid"><b className="text-[15px]">{tr('Camera')}</b><span className="text-[12px] font-normal text-ink-2">{tr('Take photos of the documents')}</span></span>
-                </Button>
-                <Button data-testid="scan-start-files" className="!h-auto !justify-start gap-3 !py-3.5 text-left" onClick={() => files.current?.click()}>
-                  <IconPhoto className="size-6" />
-                  <span className="grid"><b className="text-[15px]">{tr('Photos/PDF')}</b><span className="text-[12px] font-normal text-ink-2">{phone ? tr('Upload from the phone: photos or PDF files') : tr('Upload from the computer: photos or PDF files')}</span></span>
-                </Button>
+            <div data-testid="scan-start" className="absolute inset-0 z-30 grid place-items-center bg-background/80 px-5 backdrop-blur-lg">
+              <div className="w-full max-w-[400px] rounded-[22px] border border-white/12 p-5 shadow-[var(--shadow-pop)]" style={{ background: 'var(--sheet-grad)' }}>
+                <div className="mb-4 flex items-center gap-3">
+                  <span className="grid size-12 shrink-0 place-items-center rounded-[16px] text-info [&_svg]:size-6" style={{ background: 'color-mix(in srgb, var(--info) 16%, transparent)' }}><IconScan /></span>
+                  <div className="min-w-0">
+                    <h3 className="text-[17px] font-semibold text-ink">{tr('Add documents')}</h3>
+                    <p className="text-[13px] text-ink-2">{tr('ID card, its appendix (ספח), passport')}</p>
+                  </div>
+                </div>
+                <div className="grid gap-2">
+                  <Plate data-testid="scan-start-camera" size="lg" color="var(--info)" icon={<IconCamera />}
+                    title={tr('Camera')} sub={tr('Take photos of the documents')} right={<IconChevronRight className="size-5 text-ink-2" />}
+                    onOpen={() => setStart('camera')} />
+                  <Plate data-testid="scan-start-files" size="lg" color="var(--accent)" icon={<IconPhoto />}
+                    title={tr('Photos/PDF')} sub={phone ? tr('Upload from the phone: photos or PDF files') : tr('Upload from the computer: photos or PDF files')}
+                    right={<IconChevronRight className="size-5 text-ink-2" />} onOpen={() => files.current?.click()} />
+                </div>
                 <input ref={files} type="file" multiple hidden data-testid="scan-start-input"
                   onChange={e => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) { setStart('files'); view.pick(list); } }} />
-                {engineText && <p data-testid="scan-start-status" className="text-center text-[12px] text-ink-2">{engineText}</p>}
+                <p data-testid="scan-start-status" className="mt-3 flex min-h-5 items-center justify-center gap-1.5 text-[12px] text-ink-2">
+                  {engineText ? <><Spinner className="size-3.5" />{engineText}</> : null}
+                </p>
               </div>
             </div>
           )}

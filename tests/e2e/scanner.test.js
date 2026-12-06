@@ -61,10 +61,13 @@ const READS = {
       return r.fulfill({status: 200, body: ''});
     });
     await ctx.addInitScript(() => {
-      // the scan window's first step (camera or photos / PDF): the camera picked at once, unless a check sets __scanAsk
+      // the scan window's first step (camera or photos / PDF, plates): the camera picked at once, unless a check sets __scanAsk
+      window.__tapStart = sel => { const el = document.querySelector(sel + ' [role="button"]'); if (!el) return false;
+        for (const t of ['pointerdown', 'pointerup']) el.dispatchEvent(new PointerEvent(t, {bubbles: true, pointerType: 'touch', isPrimary: true, pointerId: 7})); return true; };
       new MutationObserver(() => {
-        const b = !window.__scanAsk && document.querySelector('[data-testid="scan-start-camera"]');
-        if (b) b.click();
+        if (!window.__scanAsk && document.querySelector('[data-testid="scan-start-camera"]') && !window.__tapping) {
+          window.__tapping = true; setTimeout(() => { window.__tapping = false; if (!window.__scanAsk) window.__tapStart('[data-testid="scan-start-camera"]'); }, 0);
+        }
       }).observe(document, {childList: true, subtree: true});
       window.T = {
         tick: (ms = 0) => new Promise(r => setTimeout(r, ms)),
@@ -246,17 +249,18 @@ const READS = {
   await p.evaluate(() => { localStorage.removeItem('scanFeedbackQueue'); window.__scanAsk = true; window.__scanGoing = startNewScan(); });
   await p.waitForSelector('[data-testid="scanner"][data-mode="site"] [data-testid="scan-status"]', {timeout: 20000});
   ok(await p.evaluate(async () => (await ManagerScan.hooks()).session() === window.__earlySession), 'site: the scan window takes the session started early (no second one)');
-  // the first step (owner, 2026-12-06): a small menu — the camera or photos / PDF —, the camera made ready under it
+  // the first step (owner, 2026-12-06): a small menu — the camera or photos / PDF —, the models made ready under it;
+  // the camera starts only when it is picked
   const ask = await p.evaluate(async () => {
     const r = {shown: await T.until(() => !!T.q('[data-testid="scan-start"]'), 5000), files: !!T.q('[data-testid="scan-start-files"]')};
-    r.cameraEarly = await T.until(() => window.__camAsked.length > 0, 5000);
     await T.tick(1500);
-    r.noShot = !T.q('[data-testid="scan-thumb"]');
-    window.__scanAsk = false; T.q('[data-testid="scan-start-camera"]').click();
+    r.noCamera = window.__camAsked.length === 0;
+    window.__scanAsk = false; window.__tapStart('[data-testid="scan-start-camera"]');
     r.gone = await T.until(() => !T.q('[data-testid="scan-start"]'), 3000);
+    r.camera = await T.until(() => window.__camAsked.length > 0, 5000);
     return r;
   });
-  ok(ask.shown && ask.files && ask.cameraEarly && ask.noShot && ask.gone, 'site: the scan window asks first — the camera or photos / PDF — with the camera already started under the menu and nothing taken meanwhile ' + JSON.stringify(ask));
+  ok(ask.shown && ask.files && ask.noCamera && ask.gone && ask.camera, 'site: the scan window asks first — the camera or photos / PDF —, no camera until the camera is picked ' + JSON.stringify(ask));
   const siteStart = await startCamera(p, true);
   // the green frame on the canvas while the document is held still — read during the hold: after the shot the live frame
   // goes on by itself (template 6, no Next) and is looking again, so the canvas is no longer the shot's green frame
