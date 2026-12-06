@@ -10,6 +10,7 @@ A list line: solid plate, colored 4px bar on the left, name and subline, figure 
 - **Right side:** the total hours this month in DM Mono 15px/500, one light, soft green (#9fe6c0); the same green for shift times in the open Schedule days and for money figures, no box, vertically centered, directly left of the ⋮; the ⋮ is a bare glyph (no box), 22px regular weight (thin dots), light ink.
 
 ## Behaviour
+- **Hover** (a mouse only): the plate lights up a little — a faint glass layer (`rgba(var(--tint),.06)`) over its own fill; a picked plate keeps `plate-on`.
 - **Tap** opens the item's card; **double click / long press** opens its edit form (app rule).
 - **Swipe left** reveals Edit and Delete (128px, snaps open past half); tapping elsewhere closes it.
 - Delete never asks: the plate collapses and the UndoSnack appears.
