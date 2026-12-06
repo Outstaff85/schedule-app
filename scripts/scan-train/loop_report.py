@@ -1,5 +1,5 @@
 """The automatic cycle's reports (docs/scan-training.md → The automatic cycle → Reports): loop.py hands each report
-of a cycle here — when the cycle starts, pauses at 08:00, and ends — and send(report) tells the owner in two places:
+of a cycle here — when the cycle starts, pauses at 09:00, and ends — and send(report) tells the owner in two places:
 
   - **Firestore** `scanTrainingStats/loop`, next to the bell's counters (`scanTrainingStats/current`), written with the
     owner's own Google credentials as publish.py writes the counters (common.db(): Application Default Credentials):
@@ -135,7 +135,7 @@ def line(report):
         "rejected": "not better — nothing published" + (f": {failed}" if failed else ""),
         "waiting-golden": "trained and examined; waiting for the golden set",
         "failed": "failed" + (f": {need or (report.get('notes') or [None])[-1]}" if (need or report.get("notes")) else ""),
-        "paused": "paused at 08:00 — goes on next night",
+        "paused": "paused at 09:00 — goes on next night",
         "running": "started",
         "not-due": "nothing due",
     }.get(st, str(st))

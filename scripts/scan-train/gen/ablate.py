@@ -17,7 +17,7 @@ training run's `gen build` reads (gen/capture.py), and to the cycle's report not
 
 The cadence: the cycle calls it every cycle and it decides itself — it runs once every EVERY cycles (the first call
 runs), PER_RUN effects a run, the ones tested longest ago first. A cycle is counted once (--cycle, or the
-SCAN_TRAIN_CYCLE environment variable, names it; without either every call counts). A run stopped half way (the 08:00
+SCAN_TRAIN_CYCLE environment variable, names it; without either every call counts). A run stopped half way (the 09:00
 stop) keeps the trials done in ablation.json ("current") and the next call goes on with it, whatever the cadence; a
 trial that fails on MAX_FAILED calls running gives that run up (the effect stays as it was, its turn comes again in
 EVERY cycles) so a broken trial never costs every night.

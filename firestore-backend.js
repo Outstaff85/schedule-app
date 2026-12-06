@@ -101,6 +101,23 @@
 		"defaultOtRate",
 		"defaultShabbatRate"
 	];
+	var SIGNED_FIELDS = [
+		"signedAt",
+		"signDate",
+		"signedRequestId",
+		"signedPrint",
+		"signedPrintPay",
+		"signedPrintMarks"
+	];
+	var SIGNED_DOCS = [
+		"docUrl",
+		"docFileId",
+		"docSavedAt",
+		"docHasSignature",
+		"docUploadFailed",
+		"sigFileId",
+		"sigSavedAt"
+	];
 	function scheduleBaseOf(data) {
 		const out = {};
 		for (const kind of [
@@ -339,6 +356,19 @@
 				for (const k of CLIENT_PAY) if (stored[k] !== void 0) op[2][k] = stored[k];
 				else delete op[2][k];
 			}
+			for (const op of ops) {
+				if (op[0] !== "set" || op[1].parent.id !== "workers") continue;
+				const cur = await F.getDoc(op[1]).catch(() => null);
+				if (!cur || !cur.exists()) continue;
+				const stored = cur.data(), body = op[2];
+				if (stored.signedRequestId && stored.signedRequestId !== body.signedRequestId) {
+					for (const k of SIGNED_DOCS) if (stored[k] !== void 0) body[k] = stored[k];
+					const signedDocs = (stored.docs || []).filter((d) => d && d.signed);
+					body.docs = [...(body.docs || []).filter((d) => !(d && d.signed)), ...signedDocs];
+				}
+				for (const k of SIGNED_FIELDS) if (stored[k] !== void 0) body[k] = stored[k];
+				else delete body[k];
+			}
 			if (first) {
 				const linked = new Set((first.ids || []).map(String));
 				const isLinked = (op) => op[1].parent.id === "workers" && linked.has(op[1].id);
@@ -388,6 +418,11 @@
 			return body;
 		}
 		let workersUnsub = null;
+		/** One worker as stored (null when there is none): what the app reads after the server put a signing on it. */
+		async function readWorker(t, id) {
+			const d = await F.getDoc(F.doc(db, "tenants", t, "workers", String(id)));
+			return d.exists() ? d.data() : null;
+		}
 		function listenWorkers(t, onChange) {
 			if (workersUnsub) workersUnsub();
 			return hrOnly().then((hr) => {
@@ -983,6 +1018,7 @@
 			saveSchedule,
 			scheduleBaseOf,
 			listenWorkers,
+			readWorker,
 			listenPendingHours,
 			listenPunches,
 			punchesBetween,

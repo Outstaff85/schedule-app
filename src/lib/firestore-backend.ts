@@ -134,6 +134,11 @@ export type SaveBase = ScheduleBase | 'unknown';
 const itemHash = (item: unknown): string => sigHash(sig(plain(item)));
 // A client's worker pay: written only with Edit pay (saveSchedule).
 const CLIENT_PAY = ['defaultHourlyRate', 'defaultOtRate', 'defaultShabbatRate'];
+// A worker's signed fields: written only by the server (functions/signing.py SIGNED_FIELDS, apply_signed); a save writes
+// the stored values (firestore.rules refuse a change), and a device that has not seen a newer signing yet also takes the
+// documents that signing put on the worker (SIGNED_DOCS and the signed docs[] entries) — documents plan N2.
+const SIGNED_FIELDS = ['signedAt', 'signDate', 'signedRequestId', 'signedPrint', 'signedPrintPay', 'signedPrintMarks'];
+const SIGNED_DOCS = ['docUrl', 'docFileId', 'docSavedAt', 'docHasSignature', 'docUploadFailed', 'sigFileId', 'sigSavedAt'];
 // The save base of data the app holds (after a load or a save).
 export function scheduleBaseOf(data: Rec): ScheduleBase {
   const out: ScheduleBase = {};
@@ -356,6 +361,19 @@ export async function initFirestoreBackend() {
         for (const k of CLIENT_PAY) { if (stored[k] !== undefined) op[2][k] = stored[k]; else delete op[2][k]; }
       }
     }
+    for (const op of ops) {
+      if (op[0] !== 'set' || op[1].parent.id !== 'workers') continue;
+      // a new worker an own-workers HR adds cannot be read before it exists (firestore.rules): nothing stored to keep
+      const cur = await F.getDoc(op[1]).catch(() => null);
+      if (!cur || !cur.exists()) continue;
+      const stored: Rec = cur.data(), body = op[2];
+      if (stored.signedRequestId && stored.signedRequestId !== body.signedRequestId) {
+        for (const k of SIGNED_DOCS) { if (stored[k] !== undefined) body[k] = stored[k]; }
+        const signedDocs = ((stored.docs || []) as Rec[]).filter(d => d && d.signed);
+        body.docs = [...((body.docs || []) as Rec[]).filter(d => !(d && d.signed)), ...signedDocs];
+      }
+      for (const k of SIGNED_FIELDS) { if (stored[k] !== undefined) body[k] = stored[k]; else delete body[k]; }
+    }
     if (first) {
       const linked = new Set((first.ids || []).map(String));
       const isLinked = (op: Op) => op[1].parent.id === 'workers' && linked.has(op[1].id);
@@ -404,6 +422,12 @@ export async function initFirestoreBackend() {
   // storedPos / workerHr) follows, so the next save neither deletes an added
   // worker nor tries to delete one it can no longer touch.
   let workersUnsub: (() => void) | null = null;
+  /** One worker as stored (null when there is none): what the app reads after the server put a signing on it. */
+  async function readWorker(t: string, id: string): Promise<Rec | null> {
+    const d = await F.getDoc(F.doc(db, 'tenants', t, 'workers', String(id)));
+    return d.exists() ? d.data() : null;
+  }
+
   function listenWorkers(t: string, onChange: (c: {added: Rec[]; removed: string[]; changed: {data: Rec; unsaved: (item: Rec) => boolean}[]}) => void): Promise<void> {
     if (workersUnsub) workersUnsub();
     return hrOnly().then(hr => {
@@ -878,7 +902,7 @@ export async function initFirestoreBackend() {
   }
 
   return {
-    login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, handleAction,
+    login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, readWorker, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, handleAction,
     uploadWorkerFile, UPLOAD_ACTIONS, isStoragePath,
     // A link to open a firm's file (storage.rules: the firm's managers read),
     // e.g. a client's signed month (hours.py sign).

@@ -1,21 +1,21 @@
 """The automatic cycle (docs/scan-training.md → The automatic cycle; owner, 2026-10-24/25): the gen flow of /scan-train
 run by itself on the owner's PC, at night only, from "is it due?" to a version given to the LAB (never the site).
 
-  python loop.py run              # what the scheduled task runs every night at 02:00: a new cycle when the calendar
-                                  # allows and something is due, else the unfinished one goes on; stops at 08:00
+  python loop.py run              # what the scheduled task runs every night at 01:00: a new cycle when the calendar
+                                  # allows and something is due, else the unfinished one goes on; stops at 09:00
   python loop.py run --now        # a manual run, any time: no calendar, no night window
   python loop.py run --dry-run    # the plan only: every step printed, nothing run, state.json and the report untouched
   python loop.py run --smoke      # the whole cycle for real on minimal data (small sets, 1 epoch): publish.py only --dry-run,
                                   # no report sent, its own state-smoke.json (the calendar untouched) — a check of the cycle
   python loop.py status           # the cycle in progress (or the last one) and the next night a new one may start
   python loop.py stop             # the running step stops at its next safe point; the cycle is "paused"
-  python loop.py install          # the Windows scheduled task "OutStaff scan-train loop" (02:00 daily, wakes the PC)
+  python loop.py install          # the Windows scheduled task "OutStaff scan-train loop" (01:00 daily, wakes the PC)
   python loop.py uninstall        # removes it
 
-The calendar (may_start): a NEW cycle starts only on a Sunday or a Wednesday night (the night is the date of its
-02:00–08:00 window) and at least GAP_DAYS (3) after the previous cycle started; a night missed (the PC off, a cycle
-still running) moves to the next night that keeps the gap. A night that found nothing due used its slot: the next
-check is the next Sunday or Wednesday. An unfinished cycle goes on the next night, whatever the day. At 08:00 the
+The calendar (may_start; owner, 2026-12-06: once a week, clear of another project's night runs): a NEW cycle starts
+only on a Friday night (the night is the date of its 01:00–09:00 window), once that night. A Friday missed (the PC
+off, a cycle still running) is not moved on: the next chance is the next Friday. A Friday that found nothing due used
+its slot: the next check is the next Friday. An unfinished cycle goes on the next night, whatever the day. At 09:00 the
 running step is stopped at its next safe point — the stop file (<WORK>/loop/stop) makes the step's process raise
 KeyboardInterrupt in its main thread (loop.py _child: the training scripts save after every epoch, so a training
 loses at most the epoch it was in), and a step still running after GRACE_S is killed with its children — and the
@@ -54,12 +54,11 @@ import home
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 TASK = "OutStaff scan-train loop"
-NIGHT_START, NIGHT_END = 2, 8          # the night window, local hours [02:00, 08:00)
-NEW_CYCLE_DAYS = (6, 2)                # Sunday, Wednesday (date.weekday())
-GAP_DAYS = 3                           # at least this many days between two cycles' starts
+NIGHT_START, NIGHT_END = 1, 9          # the night window, local hours [01:00, 09:00) (owner, 2026-12-06)
+NEW_CYCLE_DAYS = (4,)                  # Friday (date.weekday()) — once a week (owner, 2026-12-06)
 GOLDEN_MIN = 20                        # golden attempts before anything is published by itself
 GRACE_S = 150                          # a stopped step's time to reach its safe point before it is killed: the stop
-                                       # comes at 08:00 and Windows ends the task after 6 h 05 min (08:05 at the
+                                       # comes at 09:00 and Windows ends the task after 8 h 05 min (09:05 at the
                                        # earliest), so the kill, the pause and its report come before that
 TRIES = 2                              # a step that failed this many times in a row ends the cycle
 POLL_S = 5
@@ -104,12 +103,12 @@ def now_iso(t):
 # ---------- the night window and the calendar (functions of a passed-in clock) ----------
 
 def in_window(t):
-    """Whether local time t is in the night window, 02:00–08:00."""
+    """Whether local time t is in the night window, 01:00–09:00."""
     return NIGHT_START <= t.hour < NIGHT_END
 
 
 def window_end(t):
-    """The end of the night window t is in (08:00 of its date)."""
+    """The end of the night window t is in (09:00 of its date)."""
     return datetime.datetime.combine(t.date(), datetime.time(NIGHT_END))
 
 
@@ -121,25 +120,18 @@ def _date(s):
     return datetime.date.fromisoformat(s) if s else None
 
 
-def may_start(night, last_night=None, last_start=None):
-    """Whether a NEW cycle may start on this night (a date): a Sunday or Wednesday night not used yet since the last
-    night a new cycle was considered (last_night: started or found nothing due) — this one, or one missed since — and
-    at least GAP_DAYS after the last cycle started (last_start)."""
-    last_night, last_start = _date(last_night) if isinstance(last_night, str) else last_night, \
-        _date(last_start) if isinstance(last_start, str) else last_start
-    if last_start and (night - last_start).days < GAP_DAYS:
-        return False
-    if last_night is None:
-        return scheduled(night)
-    days = (night - last_night).days
-    return any(scheduled(last_night + datetime.timedelta(days=i)) for i in range(1, days + 1))
+def may_start(night, last_night=None):
+    """Whether a NEW cycle may start on this night (a date): a Friday night not used yet (last_night: the last night a
+    new cycle was considered — started or found nothing due). A missed Friday is not moved on to a later night."""
+    last_night = _date(last_night) if isinstance(last_night, str) else last_night
+    return scheduled(night) and night != last_night
 
 
-def next_start(night, last_night=None, last_start=None, horizon=14):
+def next_start(night, last_night=None, horizon=14):
     """The first night from this one on that may start a new cycle (for status)."""
     for i in range(horizon):
         d = night + datetime.timedelta(days=i)
-        if may_start(d, last_night, last_start):
+        if may_start(d, last_night):
             return d
     return None
 
@@ -589,7 +581,7 @@ class Loop:
 
     def unreadable(self, t, e):
         """The server's counters could not be read: said in a report (once a night, as a not-due one); the night's
-        slot is not used, so the next night tries again."""
+        slot is not used, so a run later the same Friday night (or run --now) may still start one; else the next Friday."""
         self.out(f"the server's counters could not be read: {type(e).__name__}: {e}")
         night = t.date().isoformat()
         if self.st.get("lastUnreadableNight") != night:
@@ -627,9 +619,9 @@ class Loop:
         if self.cycle and self.cycle["report"]["state"] in ("running", "paused"):
             return self.go_on()
         night = t.date()
-        if not self.now_mode and not may_start(night, self.st.get("lastNight"), self.st.get("lastStart")):
-            self.out(f"{night}: no new cycle tonight (Sunday or Wednesday nights, {GAP_DAYS} days apart; next: "
-                     f"{next_start(night + datetime.timedelta(days=1), self.st.get('lastNight'), self.st.get('lastStart'))})")
+        if not self.now_mode and not may_start(night, self.st.get("lastNight")):
+            self.out(f"{night}: no new cycle tonight (Friday nights only; next: "
+                     f"{next_start(night + datetime.timedelta(days=1), self.st.get('lastNight'))})")
             return "not-tonight"
         try:
             due = due_of(self.stats())
@@ -798,16 +790,16 @@ def _ps_quote(s):
 
 
 def task_script(python=None):
-    """The PowerShell that registers the task: daily at 02:00, waking the PC, below-normal priority (7), stopped
-    after 6 h 05 min, only while the owner is logged on (no password kept), one instance at a time."""
+    """The PowerShell that registers the task: daily at 01:00, waking the PC, below-normal priority (7), stopped
+    after 8 h 05 min, only while the owner is logged on (no password kept), one instance at a time."""
     exe = pathlib.Path(python or sys.executable)
     if (exe.parent / "pythonw.exe").exists():
         exe = exe.parent / "pythonw.exe"   # no console window at night
     return "; ".join([
         f"$a = New-ScheduledTaskAction -Execute {_ps_quote(exe)} -Argument {_ps_quote(chr(34) + str(HERE / 'loop.py') + chr(34) + ' run')} "
         f"-WorkingDirectory {_ps_quote(HERE)}",
-        "$t = New-ScheduledTaskTrigger -Daily -At 02:00",
-        "$s = New-ScheduledTaskSettingsSet -WakeToRun -Priority 7 -ExecutionTimeLimit (New-TimeSpan -Hours 6 -Minutes 5) "
+        "$t = New-ScheduledTaskTrigger -Daily -At 01:00",
+        "$s = New-ScheduledTaskSettingsSet -WakeToRun -Priority 7 -ExecutionTimeLimit (New-TimeSpan -Hours 8 -Minutes 5) "
         "-MultipleInstances IgnoreNew",
         "$p = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Limited",
         f"Register-ScheduledTask -TaskName {_ps_quote(TASK)} -Action $a -Trigger $t -Settings $s -Principal $p "
@@ -823,8 +815,8 @@ def install(run=subprocess.run):
     r = run(powershell(task_script()), capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"the task was not registered: {(r.stderr or r.stdout).strip()}")
-    print(f"Registered \"{TASK}\": every night at 02:00 (wakes the PC; Windows' power options must allow wake timers), "
-          f"only while you are logged on, stopped after 6 h 05 min. Remove it: python loop.py uninstall")
+    print(f"Registered \"{TASK}\": every night at 01:00 (wakes the PC; Windows' power options must allow wake timers), "
+          f"only while you are logged on, stopped after 8 h 05 min. Remove it: python loop.py uninstall")
 
 
 def uninstall(run=subprocess.run):
@@ -855,8 +847,8 @@ def status(clock=datetime.datetime.now, out=print):
     if lock.exists():
         out(f"a loop is running (pid {lock.read_text().strip()})")
     t = clock()
-    nxt = next_start(t.date() if t.hour < NIGHT_END else t.date() + datetime.timedelta(days=1), st.get("lastNight"), st.get("lastStart"))
-    out(f"a new cycle may start on the night of {nxt} (02:00)" if nxt else "no night in the next two weeks keeps the calendar")
+    nxt = next_start(t.date() if t.hour < NIGHT_END else t.date() + datetime.timedelta(days=1), st.get("lastNight"))
+    out(f"a new cycle may start on the night of {nxt} (01:00)" if nxt else "no night in the next two weeks keeps the calendar")
 
 
 def stop():
