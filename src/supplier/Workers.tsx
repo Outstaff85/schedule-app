@@ -1,6 +1,9 @@
 // My Workers: a plate per own worker (name and NEW, phone · clients, the
 // commission ₪/h or ₪/day; green while on site); a tap, a double click or a
-// long press opens the edit form; ⋮ and a swipe: Edit, Delete. Delete never
+// long press opens the edit form; ⋮ and a swipe: Edit, Delete. A new worker
+// comes from the manager's one create button: its main part scans a passport /
+// ID (the same scanner and scan process — the phone's camera or a computer's
+// photos and PDFs), its ▾ menu enters one by hand. Delete never
 // asks — the plate goes behind the Undo snack and the server delete
 // (supplierDeleteWorker) runs only after its 5 s; Select deletes several the
 // same way. Every write goes through the supplier function's narrow actions.
@@ -10,7 +13,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { IconCheck, IconHome, IconPlus, IconUser } from '@tabler/icons-react';
+import { IconAlertTriangle, IconCheck, IconChevronDown, IconHome, IconScan, IconUser, IconUserPlus } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { PageHead } from '@/components/shared/page-head';
 import { Section } from '@/components/shared/section';
@@ -21,6 +24,17 @@ import { undoDelete } from '@/components/shared/undo';
 import { Window } from '@/components/shared/window';
 import { NewBadge } from '@/components/shared/new-badge';
 import { Button } from '@/components/ui/button';
+import { ButtonGroup } from '@/components/ui/button-group';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DateInput } from '@/components/ui/date-picker';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { openScanner, prepareScanEarly } from '@/scan/open';
+import { readScan, resetScan } from '@/scan-process/session';
+import { workerFields } from '@/scan-process/worker';
+import { pageForStorage } from '@/manager/logic/uploads';
+import { pageKind } from '@/manager/data/pages';
+import { SEX_LABELS } from '@/manager/worker';
+import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { FieldRow, Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -39,6 +53,16 @@ export function Workers() {
   const { d } = useSupplierData();
   const [hidden, setHidden] = React.useState<Set<string>>(new Set());
   const [edit, setEdit] = React.useState<SWorker | 'new' | null>(null);
+  const [scan, setScan] = React.useState<Scan | null>(null);
+  // a new worker is usually scanned: the scanner's models start now, in the background (src/scan/keep.ts)
+  React.useEffect(() => { prepareScanEarly(true); }, []);
+  const scanNew = async () => {
+    try {
+      const got = await scanWorker();
+      if (got) { setScan(got); setEdit('new'); }
+    } catch (e) { toast.error(tr('Failed: {0}', { 0: (e as Error).message })); }
+  };
+  const byHand = () => { setScan(null); setEdit('new'); };
   const list = d.workers.filter(w => !hidden.has(w.id));
   const sel = useSelection(React.useMemo(() => list.map(w => w.id), [list]));
 
@@ -62,7 +86,18 @@ export function Workers() {
   return (
     <div data-testid="workers">
       <PageHead title={tr('My Workers')}>
-        <Button className="og-new" onClick={() => setEdit('new')}><IconPlus className="size-[18px]" />{tr('New')}</Button>
+        {/* One create button, as the manager's Workers tab (owner, 2026-12-06): a scan, or ▾ by hand. */}
+        <ButtonGroup attached data-testid="workers-create">
+          <Button variant="primary" className="og-new" data-testid="workers-new" title={tr('Scan a passport / ID')} onClick={() => void scanNew()}><IconScan />{tr('New worker')}</Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="primary" className="og-new" size="icon" data-testid="workers-new-more" aria-label={tr('More ways to add a worker')}><IconChevronDown /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem data-testid="workers-new-hand" onSelect={byHand}><IconUserPlus />{tr('Enter by hand')}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </ButtonGroup>
       </PageHead>
       {!d.workers.length
         ? <div className="py-4 text-sm text-faint">{tr('No workers yet')}</div>
@@ -93,83 +128,162 @@ export function Workers() {
           </Section>
         )}
       <SelectBar sel={sel} onDelete={remove} />
-      <WorkerWindow worker={edit} onClose={() => setEdit(null)} />
+      <WorkerWindow worker={edit} scan={edit === 'new' ? scan : null} onClose={() => { setEdit(null); setScan(null); }} />
     </div>
   );
 }
 
-// ── Add / edit: a plain manual form (no document scan here — a deliberate
-// scope cut), drawn like the manager app's editors: section plates, one open
-// at a time, a closed one shows its summary; the given name is required.
+// ── A new worker's scan: the manager's scanner (src/scan/open.tsx) and scan process
+// (src/scan-process/: the AI reads through ai_read, which lets a supplier ask only for a
+// scan's reads) → the form's fields, the fields the zoomed re-read was unsure of, and
+// the pages, saved with the worker after its add (supplierScanPage, one request per page).
+type Scan = { fields: Record<string, unknown>; check: string[]; pages: { b64: string; mediaType: string; kind: string | null }[] };
+
+async function scanWorker(): Promise<Scan | null> {
+  resetScan();
+  let found: Awaited<ReturnType<typeof readScan>> = null;
+  const pages = await openScanner({ read: async (list, progress) => {
+    found = await readScan(list.map(p => ({ b64: p.b64, mediaType: p.mediaType, kind: p.kind || null, upright: p.turn >= 0 || !!p.kind,
+      ...(p.mrz ? { mrz: p.mrz } : {}), ...(p.he ? { he: p.he } : {}) })), progress);
+    return found ? null : tr('No ID card or passport was found in the pages — add a photo of one');
+  } });
+  if (!pages || !found) return null;
+  const read = found as NonNullable<Awaited<ReturnType<typeof readScan>>>;
+  const f = workerFields(read.record, read.reads);
+  const front = window.__aiScanImage;
+  const others = (window.__aiPacketOtherPages || []) as { b64: string; mediaType: string; kind?: string | null }[];
+  return {
+    fields: f, check: Array.isArray(f.__scanCheck) ? f.__scanCheck : [],
+    pages: [front, ...others].filter(Boolean).map(p => ({ b64: p.b64, mediaType: p.mediaType || 'image/jpeg', kind: p.kind || null })),
+  };
+}
+
+/** The scan's pages kept with the worker, all at once; false when any did not get up. */
+async function savePages(workerId: string, scan: Scan): Promise<boolean> {
+  const batch = Date.now();
+  const docType = String(scan.fields.docType || '');
+  const res = await Promise.allSettled(scan.pages.map(async (p, index) => {
+    const img = await pageForStorage(p.b64, p.mediaType);
+    const r = await supplierCall({ action: 'supplierScanPage', workerId, batch, index, primary: index === 0, kind: pageKind(p.kind, index === 0, docType), b64: img.b64 });
+    if (!r || r.error) throw new Error(String((r && r.error) || 'upload failed'));
+  }));
+  return res.every(r => r.status === 'fulfilled');
+}
+
+// ── Add / edit: drawn like the manager app's worker window: section plates,
+// one open at a time, a closed one shows its summary; the given name is
+// required. The fields that go into Form 101 carry its Hebrew labels.
 const workerSchema = z.object({
   docGiven: z.string().trim().min(1, 'Name required'),
   docSurname: z.string().trim(),
   phone: z.string().trim(),
   docId: z.string().trim(),
+  docDob: z.string().trim(),
+  docSex: z.string(),
   address: z.string().trim(),
+  houseNumber: z.string().trim(),
   city: z.string().trim(),
 });
 type WorkerFields = z.infer<typeof workerSchema>;
 
-function fieldsOf(w: SWorker | null): WorkerFields {
+function fieldsOf(w: SWorker | null, scan: Scan | null): WorkerFields {
   // A record older than the given name / surname split only has `name`.
   const name = (w && w.name) || '';
+  const sc = (k: string) => (scan && typeof scan.fields[k] === 'string' ? (scan.fields[k] as string) : '');
+  const str = (k: keyof SWorker) => (w && typeof w[k] === 'string' ? (w[k] as string) : '');
   return {
-    docGiven: w && w.docGiven != null ? w.docGiven : name.split(' ')[0] || '',
-    docSurname: w && w.docSurname != null ? w.docSurname : name.split(' ').slice(1).join(' '),
-    phone: (w && w.phone) || '', docId: (w && w.docId) || '', address: (w && w.address) || '', city: (w && w.city) || '',
+    docGiven: w ? (w.docGiven != null ? w.docGiven : name.split(' ')[0] || '') : sc('docGiven'),
+    docSurname: w ? (w.docSurname != null ? w.docSurname : name.split(' ').slice(1).join(' ')) : sc('docSurname'),
+    phone: str('phone'), docId: str('docId') || sc('docId'), docDob: str('docDob') || sc('docDob'), docSex: str('docSex') || sc('docSex'),
+    address: str('address') || sc('address'), houseNumber: str('houseNumber') || sc('houseNumber'), city: str('city') || sc('city'),
   };
 }
 
-function WorkerWindow({ worker, onClose }: { worker: SWorker | 'new' | null; onClose: () => void }) {
+function WorkerWindow({ worker, scan, onClose }: { worker: SWorker | 'new' | null; scan: Scan | null; onClose: () => void }) {
   const w = worker === 'new' ? null : worker;
   return (
     <Window open={!!worker} onOpenChange={o => { if (!o) onClose(); }} title={w ? tr('Edit Worker') : tr('Add Worker')} description={w ? w.name : undefined}>
-      {worker && <WorkerForm key={w ? w.id : 'new'} worker={w} onDone={onClose} />}
+      {worker && <WorkerForm key={w ? w.id : scan ? 'scan' : 'new'} worker={w} scan={scan} onDone={onClose} />}
     </Window>
   );
 }
 
 const summary = (vals: string[]) => vals.filter(Boolean).join(' · ') || tr('Not filled in');
 
-function WorkerForm({ worker, onDone }: { worker: SWorker | null; onDone: () => void }) {
-  const form = useForm<WorkerFields>({ resolver: zodResolver(workerSchema), defaultValues: fieldsOf(worker) });
+function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Scan | null; onDone: () => void }) {
+  const form = useForm<WorkerFields>({ resolver: zodResolver(workerSchema), defaultValues: fieldsOf(worker, scan) });
+  // the fields the scan's two reads disagreed on, framed until they are changed
+  const [check, setCheck] = React.useState<string[]>(scan ? scan.check : []);
   const v = useWatch({ control: form.control }) as WorkerFields;
   const [open, setOpen] = React.useState('person');
   const [busy, setBusy] = React.useState(false);
   const save = async (fields: WorkerFields) => {
     setBusy(true);
     try {
-      const body = worker ? { action: 'supplierUpdateWorker', workerId: worker.id, worker: fields } : { action: 'supplierAddWorker', worker: fields };
+      // what the scan read and the form does not show (the document's type and expiry) goes with it
+      const extra = scan ? Object.fromEntries(['docType', 'docExpiry'].filter(k => typeof scan.fields[k] === 'string' && scan.fields[k]).map(k => [k, scan.fields[k]])) : {};
+      const body = worker ? { action: 'supplierUpdateWorker', workerId: worker.id, worker: fields } : { action: 'supplierAddWorker', worker: { ...extra, ...fields } };
       const r = await supplierCall(body);
       if (r.error) { toast.error(r.error); return; }
-      toast.success(tr('Saved'));
+      const id = (r.worker as { id?: string } | undefined)?.id || '';
+      if (!worker && scan && scan.pages.length && id && !(await savePages(id, scan))) toast.warning(tr('The worker was saved, but the scanned pages were not'));
+      else toast.success(tr('Saved'));
       await refreshData();
       onDone();
     } catch (e) { toast.error(tr('Failed: {0}', { 0: (e as Error).message })); }
     finally { setBusy(false); }
   };
   const missing = !String(v.docGiven || '').trim();
-  const text = (name: keyof WorkerFields, label: string, type = 'text') => (
-    <FormField control={form.control} name={name} render={({ field }) => (
-      <FormItem><FormLabel>{label}</FormLabel><FormControl><Input type={type} data-field={name} {...field} /></FormControl><FormMessage /></FormItem>
-    )} />
+  const unsure = (name: string) => check.includes(name);
+  const hint = (name: string) => unsure(name) && (
+    <p data-testid="scan-hint" data-for={name} className="flex items-center gap-1 text-xs text-warn"><IconAlertTriangle className="size-3.5" />{tr('check it')}</p>
+  );
+  const text = (name: keyof WorkerFields, label: string, opts: { type?: string; date?: boolean; dir?: 'rtl' | 'ltr' } = {}) => (
+    <FormField control={form.control} name={name} render={({ field }) => {
+      const input = (
+        <Input type={opts.type || 'text'} data-field={name} dir={opts.dir} placeholder={opts.date ? tr('DD/MM/YYYY') : undefined}
+          className={cn(unsure(name) && 'border-warn')} {...field}
+          onChange={e => { field.onChange(e); setCheck(c => c.filter(k => k !== name)); }} />
+      );
+      return (
+        <FormItem>
+          <FormLabel>{label}</FormLabel>
+          <FormControl>{opts.date
+            ? <DateInput value={String(field.value || '')} onPick={val => { form.setValue(name, val, { shouldDirty: true }); setCheck(c => c.filter(k => k !== name)); }}>{input}</DateInput>
+            : input}</FormControl>
+          {hint(name)}
+          <FormMessage />
+        </FormItem>
+      );
+    }} />
   );
   return (
     <Form {...form}>
       <form noValidate data-testid="worker-form" className="grid gap-3" onSubmit={form.handleSubmit(save, () => setOpen('person'))}>
         <Accordion type="single" collapsible value={open} onValueChange={setOpen}>
           <AccordionItem value="person" color={missing ? 'var(--amber)' : 'var(--green)'}>
-            <AccordionTrigger icon={<IconUser />} summary={open === 'person' ? undefined : summary([[v.docGiven, v.docSurname].filter(Boolean).join(' '), v.phone, v.docId])}>{tr('Person')}</AccordionTrigger>
+            <AccordionTrigger icon={<IconUser />} summary={open === 'person' ? undefined : summary([[v.docGiven, v.docSurname].filter(Boolean).join(' '), v.docId, SEX_LABELS[v.docSex || ''], v.docDob, v.phone])}>{tr('Person')}</AccordionTrigger>
             <AccordionContent className="grid gap-2.5">
-              <FieldRow>{text('docGiven', tr('Given name'))}{text('docSurname', tr('Surname'))}</FieldRow>
-              <FieldRow>{text('phone', tr('Phone'), 'tel')}{text('docId', tr('ID / Passport number'))}</FieldRow>
+              <FieldRow>{text('docGiven', 'שם פרטי')}{text('docSurname', 'שם משפחה')}</FieldRow>
+              <FieldRow>{text('docId', 'מספר ת.ז./דרכון')}{text('docDob', 'תאריך לידה', { date: true })}</FieldRow>
+              <FormField control={form.control} name="docSex" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>מין</FormLabel>
+                  <ToggleGroup type="single" value={field.value} data-field="docSex" onValueChange={val => { if (val) { field.onChange(val); setCheck(c => c.filter(k => k !== 'docSex')); } }}
+                    className={cn(unsure('docSex') && 'border-warn')}>
+                    {Object.entries(SEX_LABELS).map(([k, l]) => <ToggleGroupItem key={k} value={k} data-v={k} dir="rtl">{l}</ToggleGroupItem>)}
+                  </ToggleGroup>
+                  {hint('docSex')}
+                </FormItem>
+              )} />
+              <FieldRow>{text('phone', 'טלפון', { type: 'tel' })}</FieldRow>
             </AccordionContent>
           </AccordionItem>
           <AccordionItem value="address" color={v.address || v.city ? 'var(--green)' : 'var(--neutral)'}>
-            <AccordionTrigger icon={<IconHome />} summary={open === 'address' ? undefined : summary([v.address, v.city])}>{tr('Address')}</AccordionTrigger>
+            <AccordionTrigger icon={<IconHome />} summary={open === 'address' ? undefined : summary([[v.address, v.houseNumber].filter(Boolean).join(' '), v.city])}>{tr('Address')}</AccordionTrigger>
             <AccordionContent className="grid gap-2.5">
-              <FieldRow>{text('address', tr('Address'))}{text('city', tr('City'))}</FieldRow>
+              {text('address', 'רחוב')}
+              <FieldRow>{text('houseNumber', 'מספר בית')}{text('city', 'ישוב')}</FieldRow>
             </AccordionContent>
           </AccordionItem>
         </Accordion>

@@ -3988,8 +3988,15 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     && s_ed.secs === 'Person,Address' && s_ed.kind === 'dialog' && req === 'Name required' && supReplies.some(x => x.action === 'supplierUpdateWorker' && /"ok": ?true/.test(x.text)),
     'supplier: the worker form — section plates, the given name required, saved through the supplier function ' + JSON.stringify({s_ed, req}));
   // Lists: ⋮ (Edit, Delete); Delete → the Undo snack → the real delete only after 5 s; Select two → Delete.
+  // the manager's one create button (owner, 2026-12-06): its main part scans, ▾ → Enter by hand opens the form
+  const s_create = await p.evaluate(() => {
+    const main = document.querySelector('[data-testid="supplier-portal"] [data-testid="workers-new"]');
+    return {scan: !!main && main.classList.contains('og-new') && main.innerText.trim() === 'New worker',
+      more: !!document.querySelector('[data-testid="supplier-portal"] [data-testid="workers-new-more"]')};
+  });
+  ok(s_create.scan && s_create.more, 'supplier: New worker scans, its ▾ menu enters a worker by hand ' + JSON.stringify(s_create));
   const addWorker = async n => {
-    await p.click('[data-testid="workers"] button.og-new'); await p.waitForSelector('[data-testid="worker-form"]');
+    await p.click('[data-testid="workers-new-more"]'); await p.click('[data-testid="workers-new-hand"]'); await p.waitForSelector('[data-testid="worker-form"]');
     await p.fill('[data-field="docGiven"]', n); await p.fill('[data-field="docSurname"]', 'Temp'); await p.click('[data-testid="worker-save"]');
     await p.waitForFunction(n => !document.querySelector('[data-testid="worker-form"]') && [...document.querySelectorAll('[data-worker-id]')].some(e => e.innerText.includes(n + ' Temp')), n, {timeout: 10000}).catch(() => {});
   };

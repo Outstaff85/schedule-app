@@ -1,6 +1,6 @@
 // shadcn/ui Tabs as the design system's Tabs (docs/design/system/components/
 // Tabs): glass pills, the active one glass-active with the underline that pops
-// in again on every switch. Up to 4 tabs; a count shows as a red pill.
+// in again on every switch; a tab under the mouse lights up (a faint glass pill). Up to 4 tabs; a count shows as a red pill.
 import * as React from 'react';
 import { Tabs as TabsPrimitive } from 'radix-ui';
 import { cn } from '@/lib/utils';
@@ -19,7 +19,7 @@ function TabsTrigger({ className, children, count, ...props }: React.ComponentPr
       data-slot="tabs-trigger"
       className={cn(
         'group relative inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[var(--radius-md)] border border-transparent px-3.5 text-sm font-semibold text-ink-2 outline-none transition-colors',
-        'hover:text-ink focus-visible:outline-2 focus-visible:outline-[var(--uline-2)]',
+        'hover:border-[rgba(var(--tint),.16)] hover:bg-[rgba(var(--tint),.08)] hover:text-ink focus-visible:outline-2 focus-visible:outline-[var(--uline-2)]',
         'data-[state=active]:border-glass-edge data-[state=active]:bg-[var(--glass-active)] data-[state=active]:text-ink',
         'disabled:pointer-events-none disabled:opacity-50',
         className,

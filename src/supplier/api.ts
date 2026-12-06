@@ -46,8 +46,13 @@ export interface SWorker extends PayWorker {
   docGiven?: string;
   docSurname?: string;
   docId?: string;
+  docDob?: string;
+  docSex?: string;
+  docType?: string;
+  docExpiry?: string;
   phone?: string;
   address?: string;
+  houseNumber?: string;
   city?: string;
   clientIds?: string[];
   supplierRate?: number | null;

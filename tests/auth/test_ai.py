@@ -153,6 +153,14 @@ def test_http_ai_read(monkeypatch):
     assert _call(main.ai_read, {"action": "aiReadDoc", "image": "I"})[0] == 401
     sup = _id_token("u-s", {"role": "supplier", "tenantId": "t", "supplierId": "s"})
     assert "supplier" in _call(main.ai_read, {"action": "aiReadDoc", "image": "I"}, {"Authorization": "Bearer " + sup})[1]["error"]
+    # a supplier with its Workers tab: a new worker's scan only (SUPPLIER_AI), never the hours import or a field search
+    sup_w = _id_token("u-sw", {"role": "supplier", "tenantId": "t", "supplierId": "s", "rt": ["workers"]})
+    for action in ("aiReadHoursTable", "aiFindField"):
+        assert "supplier" in _call(main.ai_read, {"action": action, "image": "I"}, {"Authorization": "Bearer " + sup_w})[1]["error"]
+    status, r = _call(main.ai_read, {"action": "aiReadDoc", "image": "I"}, {"Authorization": "Bearer " + sup_w})
+    r.pop("_meta", None)
+    assert status == 200 and r == {"ok": True, "parsed": {"type": "passport"}}
+    sent.clear()
     staff = _id_token("u-st", {"role": "staff", "tenantId": "t", "perms": ["workers"]})
     status, r = _call(main.ai_read, {"action": "aiReadDoc", "image": "I", "token": "gs"}, {"Authorization": "Bearer " + staff})
     meta = r.pop("_meta")

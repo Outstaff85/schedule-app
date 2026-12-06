@@ -368,6 +368,36 @@ class MemBucket:
         return [self.blob(k) for k in list(self.store) if k.startswith(prefix)]
 
 
+def test_supplier_scan_pages_go_with_a_new_worker_never_over_a_stored_scan():
+    import base64
+    import time
+    jpg = base64.b64encode(bytes((0xFF, 0xD8, 0xFF, 0xE0)) + b"page").decode()
+    wid = portal.supplier_action(DB, SUP1, {"action": "supplierAddWorker",
+                                            "worker": {"docGiven": "Scan", "docSurname": "Guy", "docType": "passport",
+                                                       "docExpiry": "01/01/2030"}})["worker"]["id"]
+    d = W(T1, wid).get().to_dict()
+    assert d["docType"] == "passport" and d["docExpiry"] == "01/01/2030"
+    b, batch = MemBucket(), int(time.time() * 1000)
+    page = lambda i, **kw: dict({"action": "supplierScanPage", "workerId": wid, "batch": batch, "index": i,
+                                 "kind": "passport" if i == 0 else "other", "primary": i == 0, "b64": jpg}, **kw)
+    # sent in any order: the stored list keeps the scan's order, the document first; the reply names no file
+    assert portal.supplier_action(DB, SUP1, page(1), b) == {"ok": True}
+    assert portal.supplier_action(DB, SUP1, page(0), b) == {"ok": True}
+    pages = W(T1, wid).get().to_dict()["scanPages"]
+    assert [p["kind"] for p in pages] == ["passport", "other"] and pages[0]["primary"] and "primary" not in pages[1]
+    assert all(p["fileId"] in b.store and p["fileId"].startswith(f"tenants/{T1}/workers/{wid}/pages/{batch}-") for p in pages)
+    # not a JPEG, a bad index or kind, another supplier's worker, a stored scan
+    assert portal.supplier_action(DB, SUP1, page(2, b64=base64.b64encode(b"%PDF").decode()), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, SUP1, page(99), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, SUP1, page(2, batch=1), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, SUP1, page(0, workerId="w2"), b)["error"] == "Worker not found"
+    assert portal.supplier_action(DB, SUP1, page(0, workerId="w1", batch=batch), b)["error"] == "This worker already has a scan"
+    assert portal.supplier_action(DB, SUP1, page(0, batch=batch + 1), b)["error"] == "This worker already has a scan"
+    assert len(b.store) == 2
+    # without the Workers tab
+    assert portal.supplier_action(DB, dict(SUP1, rights=["commission"]), page(0), b)["error"]
+
+
 def test_supplier_may_delete_a_signed_worker():
     # a person's own delete: a signed worker goes too (owner, 2026-10-25), what they signed by hand first copied to the
     # signed archive, then their files and the record (documents plan N1)
