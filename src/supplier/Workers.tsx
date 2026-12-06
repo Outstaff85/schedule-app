@@ -222,6 +222,8 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
     try {
       // what the scan read and the form does not show (the document's type and expiry) goes with it
       const extra = scan ? Object.fromEntries(['docType', 'docExpiry'].filter(k => typeof scan.fields[k] === 'string' && scan.fields[k]).map(k => [k, scan.fields[k]])) : {};
+      // a foreign passport: single unless the scan said otherwise (owner, 2026-12-06); an Israeli ID: its ספח's
+      if (scan && (scan.fields.maritalStatus || scan.fields.docType === 'passport')) extra.maritalStatus = scan.fields.maritalStatus || 'marital_single';
       const body = worker ? { action: 'supplierUpdateWorker', workerId: worker.id, worker: fields } : { action: 'supplierAddWorker', worker: { ...extra, ...fields } };
       const r = await supplierCall(body);
       if (r.error) { toast.error(r.error); return; }
