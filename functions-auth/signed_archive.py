@@ -206,10 +206,11 @@ def put(db, bucket, tenant, path, worker, requests, firm=None):
         files = [{"file": stem + ".pdf", "from": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}]
         _put(bucket, base + "/" + stem + ".pdf", data, "application/pdf")
         tpath = req.get("templatePath") or fz.get("templatePath")
+        tver = req.get("templateVersion") or fz.get("templateVersion")  # a move keeps its template in `frozen`
         if which == "contract" and tpath and bucket.blob(tpath).exists():
             t = bucket.blob(tpath).download_as_bytes()
             tname = clean(" ".join(x for x in (day, str(req.get("templateName") or re.sub(r"\.pdf$", "", str(fz.get("contractName") or "contract")))) if x), "contract")
-            tname += " - template" + (" v" + str(int(req["templateVersion"])) if req.get("templateVersion") else "") + " " + stem.rsplit(" ", 1)[-1] + ".pdf"
+            tname += " - template" + (" v" + str(int(tver)) if tver else "") + " " + stem.rsplit(" ", 1)[-1] + ".pdf"
             _put(bucket, base + "/" + tname, t, "application/pdf")
             files.append({"file": tname, "from": tpath, "sha256": hashlib.sha256(t).hexdigest(), "size": len(t)})
         got = _put_scans(bucket, sbase, day, key, hit["req"], worker)  # the scans go with it
@@ -218,8 +219,8 @@ def put(db, bucket, tenant, path, worker, requests, firm=None):
         note = {"requestId": rid, "workerId": wid, "document": which,
                 "way": req.get("way") or ("remote" if req.get("toTenant") else ("" if not rid else "remote")),
                 "signDate": sign_date, "signedAt": req.get("signedAtIso") or "",
-                "templateId": req.get("templateId") or "", "templateName": req.get("templateName") or "",
-                "templateVersion": req.get("templateVersion") or None, "files": files}
+                "templateId": req.get("templateId") or fz.get("templateId") or "", "templateName": req.get("templateName") or "",
+                "templateVersion": tver or None, "files": files}
         _put(bucket, base + "/" + stem + ".json", json.dumps(note, ensure_ascii=False, indent=1).encode("utf-8"), "application/json")
         return base + "/" + stem + ".pdf"
     except Exception as e:

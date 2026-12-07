@@ -94,6 +94,10 @@ def test_the_whole_cycle():
         signing.run_worker(db, b, {"action": "build", "token": "tok-avi", "which": which}, build101, finder=f)
     req = db.data[("tenants", T, "signRequests", sent["id"])]
     assert req["status"] == "signed"
+    # the send signed on the template version's own file, with its hash: no copy per send (documents plan N3)
+    v2 = f"tenants/{T}/contracts/{tpl['id']}/v2.pdf"
+    assert req["templatePath"] == v2 and req["templateSha256"] == db.data[("tenants", T, "contractTemplates", tpl["id"], "versions", "2")]["sha256"]
+    assert not [k for k in b.store if "/sign/" in k and k.endswith("contract-template.pdf")]
     assert not [k for k in b.store if k.startswith("archive/")], "nothing archived at signing"
     assert db.data[("tenants", T, "contractTemplates", tpl["id"])]["signedCount"] == 1
     # the manager app puts the parts on the worker (as `applied` does)
@@ -115,11 +119,15 @@ def test_the_whole_cycle():
     assert scans.page_count == 2  # three pictures: two on the first A4, the ספח on the second
     note = json.loads(b.store[base + [g for g in got if g.endswith(".json")][0]])
     assert note["way"] == "remote" and note["templateVersion"] == 2
+    # the archive's template is that version's file
+    kept = next(x for x in note["files"] if x["from"] == v2)
+    assert b.store[base + "Contracts/" + kept["file"]] == b.store[v2]
 
     # 5. Delete worker: the signed Form 101 archived, the visa, the signature and the scans just deleted
     for p in [w["docFileId"], w["sigFileId"], W + "/docs/2-visa.pdf", *pages]:
         assert _delete(db, b, p) == {"ok": True}
     assert not [k for k in b.store if k.startswith(W + "/") and "/sign/" not in k]
+    assert v2 in b.store  # the version a signature was given on outlives the worker
     got = sorted(k[len(base):] for k in b.store if k.startswith(base))
     assert [g.split("/")[0] for g in got] == ["Contracts"] * 3 + ["Form 101"] * 2 + ["Scans"], got
     assert not [k for k in b.store if k.startswith("archive/") and ("visa" in k or "signature" in k)]

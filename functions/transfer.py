@@ -16,7 +16,8 @@ Moving to another firm, D6).
    copy is logged in transferLog.
 
 Nothing reaches a signature that cannot become a document: `view` is a strict build and `sign` builds both once more with
-the signature. `sign` freezes everything the worker saw (`frozen`: the template's file copied, the values, Form 101's
+the signature. `sign` freezes everything the worker saw (`frozen`: the new firm's template version — its id, number, own file and that
+file's sha256, no copy (documents plan N3; a move signed before it has its own copy under firmSeal/frozen/transfers/) — the values, Form 101's
 values, the marks placed, the page list with hashes, the worker's personal fields, today, the signer's language and the
 builder version), and every later build and the copy use only that. If a build still fails, the request stays `signing` with `buildErrors`, the worker's page retries
 `build`, and Decline or the 14 days (counted from the signature) end it: the signature and the parts, which sit under a
@@ -191,10 +192,18 @@ def _page_copy(req, ref):
     return f"tenants/{req['toTenant']}/workers/{req['newWorkerId']}/pages/{ref['fileId'].rsplit('/', 1)[-1]}"
 
 
+def _own_template_copy(path):
+    """A move signed before documents plan N3 copied the template under the new firm's firmSeal/frozen/transfers/: that copy
+    is the request's own. Since N3 the frozen path is the template version's file (tenants/<t>/contracts/…), never its to
+    delete."""
+    return bool(path) and "/firmSeal/frozen/transfers/" in str(path)
+
+
 def _kept_paths(req):
-    """Every file a signing that will never be copied has made."""
+    """Every file a signing that will never be copied has made (never the template version's file it points at)."""
     frozen = req.get("frozen") or {}
-    paths = [req.get("sigPath"), frozen.get("templatePath")] + [p.get("path") for p in (req.get("parts") or {}).values()]
+    tpl = frozen.get("templatePath")
+    paths = [req.get("sigPath"), tpl if _own_template_copy(tpl) else None] + [p.get("path") for p in (req.get("parts") or {}).values()]
     paths += [_page_copy(req, r) for r in frozen.get("pages") or [] if r.get("fileId")]
     return [p for p in paths if p]
 
@@ -253,16 +262,21 @@ def current(db, tenant, wid, bucket=None):
 
 
 def _freeze(db, bucket, req, worker, lang):
-    """Everything this signature is given on (see the module's text). The template's file is still the firm's own here:
-    `sign` copies it once the gate has passed."""
-    from_tpl = _template(db, req["toTenant"])[1]
+    """Everything this signature is given on (see the module's text): the new firm's template version's own file and its
+    sha256 (documents plan N3) — the same firm and bucket the builds run in, so no copy: a version's file is never
+    replaced, and kept while a signing points at it (contracts.signed_on counts a move's)."""
+    tid, from_tpl = _template(db, req["toTenant"])
+    tpath, tsha = contracts.version_of(db, req["toTenant"], tid, from_tpl)
+    if not tsha:  # a template saved before the versions: its file as it is now
+        tsha = signing._sha(signing.template_bytes(bucket, tpath))
     profile = db.collection("tenants").document(req["toTenant"]).get().to_dict() or {}
     date, start = signing.today_il(), datetime.date.today().isoformat()
     refs = signing.read_pages(bucket, worker, strict=True)[1]
     personal = {k: worker[k] for k in PERSONAL if k in worker}
     personal["name"] = worker.get("name") or ""
     return {"today": date, "date": date, "start": start, "pages": refs, "personal": personal, "lang": lang, "builder": builders.BUILDER_VERSION if lang else "b1", "form101": form101_payload(worker, profile, date, start),
-            "values": contract_values(worker, profile, start), "templatePath": from_tpl["fileId"], "placed": from_tpl.get("placed") or [],
+            "values": contract_values(worker, profile, start), "templateId": tid, "templateVersion": int(from_tpl.get("version") or 1),
+            "templatePath": tpath, "templateSha256": tsha, "placed": from_tpl.get("placed") or [],
             "everyPage": contracts.seal_every_page(from_tpl), "contractName": (from_tpl.get("name") or "Contract") + " - " + (worker.get("name") or "").strip() + ".pdf"}
 
 
@@ -273,7 +287,8 @@ def _frozen_pdf(bucket, req, which, build101, signature):
         values = dict(fz["values"], sign_date=fz["date"], today=fz["today"])
         frozen_seal = req.get("seal")
         seal = seal_mod.read_frozen(bucket, dict(frozen_seal, everyPage=fz["everyPage"])) if isinstance(frozen_seal, dict) else None
-        return signing.fill_contract(bucket, fz["templatePath"], values, fz["placed"], signature, seal), fz["contractName"]
+        return (signing.fill_contract(bucket, fz["templatePath"], values, fz["placed"], signature, seal, sha256=fz.get("templateSha256")),
+                fz["contractName"])
     p = dict(fz["form101"], extraPages=signing.frozen_pages(bucket, fz["pages"]), **signing.sheet_fields(fz.get("lang"), fz.get("builder")))
     if signature:
         p["signaturePngBase64"] = base64.b64encode(signature).decode()
@@ -347,6 +362,8 @@ def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None
         # The last gate: nothing is kept until both documents are built with this signature, from what it freezes.
         try:
             frozen = _freeze(db, bucket, req, worker, builders.sheet_lang(body.get("lang")))
+        except signing.TemplateBroken:
+            return {"error": signing.E_CONTRACT_BROKEN}
         except ValueError:
             return {"error": signing.E_PAGE_DAMAGED}
         for w in signing.WHICH:
@@ -356,18 +373,20 @@ def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None
                 return {"error": signing.problem(w, e)}
         new_id = "w" + uuid.uuid4().hex[:12]
         path = f"tenants/{req['toTenant']}/workers/{new_id}/signature/{int(time.time() * 1000)}-signature.png"
-        copy = seal_mod.frozen_prefix(req["toTenant"], f"tenants/{req['toTenant']}/transfers/{rid}/") + f"/contract-template-{uuid.uuid4().hex[:8]}.pdf"
-        # the template's own file goes with this signature: the firm may replace or delete its template meanwhile
-        bucket.blob(copy).upload_from_string(bucket.blob(frozen["templatePath"]).download_as_bytes(), content_type="application/pdf")
+        # the template is the version's own file (frozen above): a replace makes a new version and leaves it, a delete
+        # of a template a move signed on is soft (contracts.signed_on, the guard below) — no copy (documents plan N3)
         bucket.blob(path).upload_from_string(sig, content_type="image/png")
-        frozen["templatePath"] = copy
         # asked → signing only while it is still asked: a Decline, another device or a later state in the gate's seconds wins
         if not move(db, ref, lambda x: x.get("status") == "asked",
                     {"status": "signing", "newWorkerId": new_id, "sigPath": path, "signDate": frozen["date"], "start": frozen["start"],
-                     "signedAtIso": _iso(_now()), "signedAt": server_time if server_time is not None else _iso(_now()), "frozen": frozen}):
-            for loser in (path, copy):
-                bucket.blob(loser).delete()
+                     "signedAtIso": _iso(_now()), "signedAt": server_time if server_time is not None else _iso(_now()), "frozen": frozen},
+                    # … and only while the new firm's template is not being deleted (contracts.live_guard): a delete at this
+                    # moment either counts this signing (signed_on) and stays soft, or refuses it here (N3)
+                    guard=contracts.live_guard(db, req["toTenant"], frozen.get("templateId"), frozen.get("templatePath"))):
+            bucket.blob(path).delete()
             now = ref.get().to_dict() or {}
+            if now.get("status") == "asked":  # still asked: the new firm's template was deleted in the gate's seconds
+                return {"error": "The new firm has no contract template yet"}
             return {"error": signing.E_SIGNED if now.get("status") in ("signing", "done") else signing.E_NO_REQUEST}
         return {"ok": True}
     if action == "build":

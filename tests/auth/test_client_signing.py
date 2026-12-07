@@ -186,8 +186,11 @@ def test_the_token_only_its_hash_kept_and_the_link_is_the_apps_own():
     req = _reqs(db)[r["id"]]
     assert req["tokenHash"] == client_signing.token_hash(tok) and tok not in str(db.data) and "tokenHash" not in r["request"]
     assert db.data[("clientSignTokens", req["tokenHash"])] == {"tenantId": "t1", "requestId": r["id"], "expiresAt": req["expiresAt"]}
-    # the frozen template and seal under the client's sign folder
-    assert req["templatePath"] == f"tenants/t1/clients/c1/sign/{r['id']}/contract-template.pdf"
+    # the template version's own file with its hash (documents plan N3: no copy per send), the seal under the sign folder
+    tid = t["id"]
+    ver = db.data[("tenants", "t1", "contractTemplates", tid, "versions", "1")]
+    assert req["templatePath"] == ver["fileId"] == f"tenants/t1/contracts/{tid}/v1.pdf" and req["templateSha256"] == ver["sha256"]
+    assert not [p for p in bucket.store if "/sign/" in p and p.endswith("contract-template.pdf")]
     assert req["seal"]["signature"].startswith(f"tenants/t1/firmSeal/frozen/clients/c1/sign/{r['id']}/") and req["seal"]["everyPage"] is True
     # the prefill: the client record, then what the window sent
     assert req["details"]["name"] == "Site A" and req["details"]["contactPhone"] == "0501234567" and req["details"]["email"] == "a@b.co"
@@ -461,3 +464,72 @@ def test_a_signed_contract_waiting_for_its_pdf_keeps_its_link():
         assert _pub(db, bucket, tok, action="build")["status"] == "signed"
     finally:
         client_signing._now = old
+
+
+# ---- documents plan N3: a send uses the template version, no copy per send ----
+
+def test_an_old_client_send_with_its_own_template_copy_still_builds():
+    db, bucket, t = _setup(seal=False)
+    r = _send(db, bucket, STAFF_SEAL, t, way="person")
+    req = _reqs(db)[r["id"]]
+    old = f"tenants/t1/clients/c1/sign/{r['id']}/contract-template.pdf"
+    bucket.store[old] = bucket.store[req["templatePath"]]
+    del bucket.store[req["templatePath"]]  # read as stored: the version's file is not needed
+    req["templatePath"] = old
+    del req["templateSha256"]
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientView", "id": r["id"]}, build101)["ok"]
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientSign", "id": r["id"], "signaturePng": base64.b64encode(PNG).decode()}, build101)["ok"]
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientBuild", "id": r["id"]}, build101)["status"] == "signed"
+
+
+def test_a_client_template_file_that_is_not_the_one_sent_is_refused():
+    db, bucket, t = _setup(seal=False)
+    path = db.data[("tenants", "t1", "contractTemplates", t["id"], "versions", "1")]["fileId"]
+    good = bucket.store[path]
+    bucket.store[path] = _client_pdf(pages=1)
+    assert _send(db, bucket, STAFF_SEAL, t, way="person") == {"error": signing.E_CONTRACT_BROKEN} and not _reqs(db)
+    bucket.store[path] = good
+    r = _send(db, bucket, STAFF_SEAL, t, way="person")
+    bucket.store[path] = _client_pdf(pages=1)  # changed after the send: never shown, never signed on
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientView", "id": r["id"]}, build101) == {"error": signing.E_CONTRACT_BROKEN}
+    bucket.store[path] = good
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientSign", "id": r["id"], "signaturePng": base64.b64encode(PNG).decode()}, build101)["ok"]
+    bucket.store[path] = _client_pdf(pages=1)
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientBuild", "id": r["id"]}, build101) == {"error": signing.E_CONTRACT_BROKEN}
+    assert _reqs(db)[r["id"]]["status"] == "signing"
+    bucket.store[path] = good
+    assert signing.run(db, bucket, STAFF_SEAL, {"action": "clientBuild", "id": r["id"]}, build101)["status"] == "signed"
+
+
+def test_a_client_send_racing_the_template_s_delete_is_refused_and_leaves_nothing(monkeypatch):
+    """The template deleted for real while the send freezes its seal: the send is written only while the template is not
+    being deleted (contracts.live_guard, one transaction) — never a link on a file the delete removed (N3)."""
+    db, bucket, t = _setup()
+    path = db.data[("tenants", "t1", "contractTemplates", t["id"], "versions", "1")]["fileId"]
+    real = client_signing.seal_mod.freeze
+
+    def freeze_then_delete(*a, **kw):
+        out = real(*a, **kw)
+        assert contracts.run(db, bucket, OWNER, {"action": "delete", "id": t["id"]}) == {"ok": True}
+        return out
+    monkeypatch.setattr(client_signing.seal_mod, "freeze", freeze_then_delete)
+    assert _send(db, bucket, OWNER, t) == {"error": signing.E_NO_TEMPLATE}
+    assert not _reqs(db) and path not in bucket.store
+    assert not [p for p in bucket.store if "/firmSeal/frozen/" in p]
+    assert not [k for k in db.data if k[0] == "clientSignTokens"]
+
+
+def test_a_client_signature_is_refused_on_a_template_being_deleted_or_a_changed_file():
+    """Nothing is kept from a signature that could never become a contract: the template marked deleted (the delete's
+    first step), or the file not the one sent — checked before the move to `signing` (N3)."""
+    db, bucket, t = _setup(seal=False)
+    r = _send(db, bucket, STAFF_SEAL, t, way="person")
+    path = _reqs(db)[r["id"]]["templatePath"]
+    sign = {"action": "clientSign", "id": r["id"], "signaturePng": base64.b64encode(PNG).decode()}
+    good = bucket.store[path]
+    bucket.store[path] = _client_pdf(pages=1)
+    assert signing.run(db, bucket, STAFF_SEAL, sign, build101) == {"error": signing.E_CONTRACT_BROKEN}
+    bucket.store[path] = good
+    db.data[("tenants", "t1", "contractTemplates", t["id"])]["deletedAt"] = "2026-12-07T10:00:00Z"
+    assert signing.run(db, bucket, STAFF_SEAL, sign, build101) == {"error": signing.E_NO_REQUEST}
+    assert _reqs(db)[r["id"]]["status"] == "sent" and not [k for k in bucket.store if "/signature/" in k]
