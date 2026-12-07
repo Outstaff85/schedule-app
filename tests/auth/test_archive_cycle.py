@@ -32,16 +32,7 @@ def _jpeg(w, h, shade):
 
 
 class CycleBucket(Bucket):
-    def list_blobs(self, prefix=""):
-        bucket = self
-
-        class Listed:
-            def __init__(self, name):
-                self.name = name
-
-            def delete(self):
-                bucket.store.pop(self.name)
-        return [Listed(k) for k in list(self.store) if k.startswith(prefix)]
+    """The stand-in bucket, its list_blobs and holds included (test_contracts.Bucket)."""
 
 
 def _lookup(db, wid):
@@ -112,7 +103,7 @@ def test_the_whole_cycle():
     # 4. the contract removed from the card: archived with its template and the scans, then deleted
     ctr = req["parts"]["contract"]["path"]
     assert _delete(db, b, ctr) == {"ok": True} and ctr not in b.store
-    base = "archive/Odinson/Avi Cohen 123456782/"
+    base = "archive/Odinson (t1)/Avi Cohen 123456782/"
     got = sorted(k[len(base):] for k in b.store if k.startswith(base))
     assert [g.split("/")[0] for g in got] == ["Contracts", "Contracts", "Contracts", "Scans"], got
     scans = pymupdf.open(stream=b.store[base + [g for g in got if g.startswith("Scans/")][0]])

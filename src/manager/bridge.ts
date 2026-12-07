@@ -641,7 +641,7 @@ export type AccountingSnapshot = {
 
 // ── Admin (stage 6f) ──
 
-export type AdminPane = 'punchlog' | 'firms' | 'users' | 'contracts' | 'errors' | 'timings' | 'scanner';
+export type AdminPane = 'punchlog' | 'firms' | 'users' | 'contracts' | 'errors' | 'timings' | 'scanner' | 'archive';
 
 /** A punch as the log shows it: as stored, with its site worked out (`punchSite`). */
 export type AdminPunch = {

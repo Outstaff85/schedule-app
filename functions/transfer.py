@@ -15,6 +15,18 @@ Moving to another firm, D6).
    they were, set Inactive with "Moved to another firm" (without the new firm's name). Each
    copy is logged in transferLog.
 
+Frozen when the new firm asks (documents plan N5, `atAsk`): the new firm's template version — its id, number, own file and
+that file's sha256 (computed when the version has none), a Word template's .docx and its sha256, the marks placed, the
+every-page tick and the name — and the old firm's scanned pages, copied at once under the new firm's
+tenants/<new>/firmSeal/frozen/transfers/<id>/pages/ (no browser reads firmSeal/), each with its sha256. A rescan or a delete
+in the old firm after the ask, or a new template version saved by the new firm, changes nothing of what the worker sees and
+signs. A template deleted after the ask, or its file gone or changed, refuses the signature (E_CONTRACT_BROKEN, told to the
+new firm in Admin → Errors): the new firm asks again. Pages that cannot be read strictly at the ask (a damaged or missing
+page) are not frozen (`atAsk.pages` None): the request is still sent, and the signature takes the pages as they are then,
+as before N5. A request asked before N5 has no `atAsk` and is signed as before (the template and pages at the signature).
+The staged pages of a request declined, expired or replaced are deleted with it; a done move keeps them (its signing's
+frozen inputs).
+
 Nothing reaches a signature that cannot become a document: `view` is a strict build and `sign` builds both once more with
 the signature. `sign` freezes everything the worker saw (`frozen`: the new firm's template version — its id, number, own file and that
 file's sha256, no copy (documents plan N3; a move signed before it has its own copy under firmSeal/frozen/transfers/) — the values, Form 101's
@@ -31,7 +43,9 @@ moves.move, so a Decline and a Sign at the same moment cannot overwrite each oth
 
 transferRequests/<id> (top level — it joins two firms; no client rule opens it): fromTenant,
 fromWorker, toTenant, toName, status (asked → signing → done; declined, expired, replaced),
-askedAt, askedBy, expiresAt, seal {signature, stamp} (the new firm's signature and stamp frozen
+askedAt, askedBy, expiresAt, atAsk {at, template {templateId, templateVersion, templatePath, templateSha256,
+templateDocxPath, templateDocxSha256, placed, everyPage, name} | None, pages [{fileId, kind, primary, sha256} | {sidecar,
+sha256}] | None}, seal {signature, stamp} (the new firm's signature and stamp frozen
 when it asks, under tenants/<new firm>/transfers/<id>/ — seal.py; drawn when the new firm's
 contract template has its every-page tick or marks), newWorkerId, signDate, signedAt, signedAtIso, sigPath, frozen, parts,
 buildErrors, copyClaimedAt, copyCreated, copyDone, discardPending.
@@ -144,6 +158,59 @@ def _freeze_seal(db, bucket, tenant, rid):
     return seal_mod.freeze(db, bucket, tenant, f"tenants/{tenant}/transfers/{rid}/")
 
 
+def _stage_prefix(tenant, rid):
+    """Where a request's pages are copied at the ask: under the new firm's firmSeal/frozen/, which no browser reads."""
+    return seal_mod.frozen_prefix(tenant, f"tenants/{tenant}/transfers/{rid}/pages/") + "/"
+
+
+def _template_at_ask(db, bucket, tenant):
+    """The new firm's template version as it is at the ask → the fields `_freeze` signs on, or None (no template yet, or
+    its file cannot be read: the signature then takes the template of its day, as before N5)."""
+    tid, tpl = _template(db, tenant)
+    if not tpl:
+        return None
+    try:
+        vf = contracts.version_files(db, tenant, tid, tpl)
+        tsha = vf["sha256"] or signing._sha(signing.template_bytes(bucket, vf["path"]))
+    except Exception:
+        return None
+    return {"templateId": tid, "templateVersion": int(tpl.get("version") or 1), "templatePath": vf["path"], "templateSha256": tsha,
+            "templateDocxPath": vf["docxPath"], "templateDocxSha256": vf["docxSha256"], "placed": tpl.get("placed") or [],
+            "everyPage": contracts.seal_every_page(tpl), "name": tpl.get("name") or "Contract"}
+
+
+def _pages_at_ask(bucket, tenant, rid, worker):
+    """The old firm's pages copied into the new firm's staging at the ask → refs (as read_pages' refs, the copies' paths),
+    or None when they cannot be read strictly (nothing copied, nothing left behind)."""
+    made = []
+    try:
+        refs = signing.read_pages(bucket, worker, strict=True)[1]
+        out = []
+        for r in refs:
+            src = r.get("sidecar") or r.get("fileId")
+            data = bucket.blob(str(src)).download_as_bytes()
+            if signing._sha(data) != r.get("sha256"):
+                raise signing.MissingPage(str(src))
+            dst = _stage_prefix(tenant, rid) + str(src).rsplit("/", 1)[-1]
+            bucket.blob(dst).upload_from_string(data, content_type="application/json" if r.get("sidecar") else "image/jpeg")
+            made.append(dst)
+            out.append(dict(r, sidecar=dst) if r.get("sidecar") else dict(r, fileId=dst))
+        return out
+    except Exception:
+        for p in made:
+            try:
+                bucket.blob(p).delete()
+            except Exception:
+                pass
+        return None
+
+
+def _freeze_at_ask(db, bucket, tenant, rid, worker):
+    """What a request freezes when it is asked (documents plan N5; see the module's text)."""
+    return {"at": _iso(_now()), "template": _template_at_ask(db, bucket, tenant),
+            "pages": _pages_at_ask(bucket, tenant, rid, worker)}
+
+
 def ask(db, claims, tenant, body, bucket=None):
     """The new firm's admin asks for a worker by their ID or passport number. Always "Request sent"."""
     if claims.get("role") not in ("superadmin", "tenant_admin"):
@@ -168,11 +235,16 @@ def ask(db, claims, tenant, body, bucket=None):
             x = d.to_dict() or {}
             if x.get("fromWorker") == h.id and x.get("fromTenant") == from_t and x.get("toTenant") == tenant and x.get("status") == "asked":
                 col.document(d.id).update({"status": "replaced"})
+                if bucket is not None:
+                    _discard(db, col.document(d.id), bucket, x)  # its staged pages
         rid = uuid.uuid4().hex[:20]
-        col.document(rid).set({
+        row = {
             "fromTenant": from_t, "fromWorker": h.id, "toTenant": tenant, "toName": to_name, "status": "asked",
             "askedAt": _iso(now), "askedBy": claims.get("uid", ""), "expiresAt": _iso(now + datetime.timedelta(days=EXPIRE_DAYS)),
-            "seal": _freeze_seal(db, bucket, tenant, rid)})
+            "seal": _freeze_seal(db, bucket, tenant, rid)}
+        if bucket is not None:
+            row["atAsk"] = _freeze_at_ask(db, bucket, tenant, rid, h.to_dict() or {})
+        col.document(rid).set(row)
     return {"ok": True, "message": E_SENT}
 
 
@@ -199,13 +271,21 @@ def _own_template_copy(path):
     return bool(path) and "/firmSeal/frozen/transfers/" in str(path)
 
 
+def _staged(path):
+    """A page copied at the ask (documents plan N5): the request's own, under firmSeal/frozen/transfers/<id>/pages/."""
+    return bool(path) and "/firmSeal/frozen/transfers/" in str(path) and "/pages/" in str(path)
+
+
 def _kept_paths(req):
-    """Every file a signing that will never be copied has made (never the template version's file it points at)."""
+    """Every file a request that will never be copied has made: its signature, parts and pages copied for the new worker,
+    and its pages staged at the ask (never the template version's file it points at)."""
     frozen = req.get("frozen") or {}
     tpl = frozen.get("templatePath")
     paths = [req.get("sigPath"), tpl if _own_template_copy(tpl) else None] + [p.get("path") for p in (req.get("parts") or {}).values()]
-    paths += [_page_copy(req, r) for r in frozen.get("pages") or [] if r.get("fileId")]
-    return [p for p in paths if p]
+    paths += [_page_copy(req, r) for r in frozen.get("pages") or [] if r.get("fileId") and req.get("newWorkerId")]
+    staged = [r.get("fileId") or r.get("sidecar") for r in ((req.get("atAsk") or {}).get("pages") or []) if isinstance(r, dict)]
+    paths += [p for p in staged if _staged(p)]
+    return list(dict.fromkeys(p for p in paths if p))
 
 
 def _discard(db, ref, bucket, req):
@@ -248,7 +328,8 @@ def current(db, tenant, wid, bucket=None):
         if x.get("status") not in ("asked", "signing"):
             continue
         if x.get("status") == "asked" and str(x.get("expiresAt") or "") < now:
-            db.collection("transferRequests").document(d.id).update({"status": "expired"})
+            if move(db, ref, lambda y: y.get("status") == "asked", {"status": "expired"}) and bucket is not None:
+                _discard(db, ref, bucket, x)  # its staged pages
             continue
         if x.get("status") == "signing" and _signing_over(x, now):
             was = move(db, ref, _may_end, {"status": "expired", "expiredWhy": "not built"})
@@ -261,26 +342,56 @@ def current(db, tenant, wid, bucket=None):
     return best
 
 
+def _asked_template(req):
+    return ((req.get("atAsk") or {}).get("template")) or None
+
+
+def _live_template(db, bucket, tenant):
+    """The new firm's template as it is now (a request asked before N5, or one whose template could not be read at the ask)."""
+    tid, tpl = _template(db, tenant)
+    vf = contracts.version_files(db, tenant, tid, tpl)
+    tsha = vf["sha256"] or signing._sha(signing.template_bytes(bucket, vf["path"]))  # one saved before the versions: as it is now
+    return {"templateId": tid, "templateVersion": int(tpl.get("version") or 1), "templatePath": vf["path"], "templateSha256": tsha,
+            "templateDocxPath": vf["docxPath"], "templateDocxSha256": vf["docxSha256"], "placed": tpl.get("placed") or [],
+            "everyPage": contracts.seal_every_page(tpl), "name": tpl.get("name") or "Contract"}
+
+
+def _check_asked_template(db, tenant, t):
+    """The template version frozen at the ask still stands: its template not deleted (a new version since is fine: the
+    asked version's file is kept). Else TemplateBroken — the new firm asks again."""
+    snap = db.collection("tenants").document(tenant).collection("contractTemplates").document(str(t.get("templateId"))).get()
+    d = snap.to_dict() if snap.exists else None
+    if not d or d.get("deletedAt"):
+        raise signing.TemplateBroken("the template asked on was deleted")
+
+
 def _freeze(db, bucket, req, worker, lang):
     """Everything this signature is given on (see the module's text): the new firm's template version's own file and its
-    sha256 (documents plan N3) — the same firm and bucket the builds run in, so no copy: a version's file is never
-    replaced, and kept while a signing points at it (contracts.signed_on counts a move's)."""
-    tid, from_tpl = _template(db, req["toTenant"])
-    vf = contracts.version_files(db, req["toTenant"], tid, from_tpl)
-    tpath, tsha = vf["path"], vf["sha256"]
-    if not tsha:  # a template saved before the versions: its file as it is now
-        tsha = signing._sha(signing.template_bytes(bucket, tpath))
+    sha256 (documents plan N3) — the one frozen at the ask (N5), else the current one — the same firm and bucket the builds
+    run in, so no copy: a version's file is never replaced, and kept while a signing points at it (contracts.signed_on
+    counts a move's). The pages: those copied at the ask, checked by their sha256 (else MissingPage), else the worker's now."""
+    t = _asked_template(req)
+    if t:
+        _check_asked_template(db, req["toTenant"], t)
+        signing.template_bytes(bucket, t["templatePath"], t.get("templateSha256"))  # there, and the very file asked on
+    else:
+        t = _live_template(db, bucket, req["toTenant"])
     # a Word template's version: its .docx too (filled in Word at every build), in the new firm's own templates
-    word = {"templateDocxPath": vf["docxPath"], "templateDocxSha256": vf["docxSha256"]} if vf["docxPath"] else {}
+    word = {"templateDocxPath": t["templateDocxPath"], "templateDocxSha256": t.get("templateDocxSha256")} if t.get("templateDocxPath") else {}
     profile = db.collection("tenants").document(req["toTenant"]).get().to_dict() or {}
     date, start = signing.today_il(), datetime.date.today().isoformat()
-    refs = signing.read_pages(bucket, worker, strict=True)[1]
+    asked_pages = (req.get("atAsk") or {}).get("pages")
+    if isinstance(asked_pages, list):
+        signing.frozen_pages(bucket, asked_pages)  # each copy there and unchanged, else MissingPage
+        refs = asked_pages
+    else:
+        refs = signing.read_pages(bucket, worker, strict=True)[1]
     personal = {k: worker[k] for k in PERSONAL if k in worker}
     personal["name"] = worker.get("name") or ""
     return {"today": date, "date": date, "start": start, "pages": refs, "personal": personal, "lang": lang, "builder": builders.BUILDER_VERSION if lang else "b1", "form101": form101_payload(worker, profile, date, start),
-            "values": contract_values(worker, profile, start), "templateId": tid, "templateVersion": int(from_tpl.get("version") or 1),
-            "templatePath": tpath, "templateSha256": tsha, **word, "placed": from_tpl.get("placed") or [],
-            "everyPage": contracts.seal_every_page(from_tpl), "contractName": (from_tpl.get("name") or "Contract") + " - " + (worker.get("name") or "").strip() + ".pdf"}
+            "values": contract_values(worker, profile, start), "templateId": t["templateId"], "templateVersion": t["templateVersion"],
+            "templatePath": t["templatePath"], "templateSha256": t["templateSha256"], **word, "placed": t.get("placed") or [],
+            "everyPage": t.get("everyPage"), "contractName": (t.get("name") or "Contract") + " - " + (worker.get("name") or "").strip() + ".pdf"}
 
 
 def _frozen_pdf(bucket, req, which, build101, signature, db=None):
@@ -303,6 +414,9 @@ def _frozen_pdf(bucket, req, which, build101, signature, db=None):
 def _pdf(db, bucket, req, worker, which, build101, signature=None, strict=False, lang=None):
     if req.get("frozen"):
         return _frozen_pdf(bucket, req, which, build101, signature, db)
+    if req.get("atAsk") and (_asked_template(req) or _template(db, req["toTenant"])[1]):
+        # asked since N5: the worker sees exactly what the signature freezes (the template and pages of the ask)
+        return _frozen_pdf(bucket, dict(req, frozen=_freeze(db, bucket, req, worker, builders.sheet_lang(lang))), which, build101, signature, db)
     profile = db.collection("tenants").document(req["toTenant"]).get().to_dict() or {}
     date = req.get("signDate") or signing.today_il()
     start = req.get("start") or datetime.date.today().isoformat()
@@ -324,10 +438,6 @@ def _pdf(db, bucket, req, worker, which, build101, signature=None, strict=False,
     return build101(p, strict=True) if strict else build101(p)
 
 
-def _download_url(bucket, blob, path):
-    return signing.download_url(bucket, blob, path)
-
-
 def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None):
     """The worker's own page: mine / view / sign / build / decline for a request of another firm."""
     action = str(body.get("action") or "")
@@ -340,6 +450,7 @@ def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None
     which = str(body.get("which") or "")
     if action == "decline":
         if move(db, ref, lambda x: x.get("status") == "asked", {"status": "declined", "answeredAt": _iso(_now())}):
+            _discard(db, ref, bucket, req)  # its pages staged at the ask
             return {"ok": True}
         # the status first: from here a late build keeps nothing and no copy can be claimed; then the files
         was = move(db, ref, _may_end, {"status": "declined", "answeredAt": _iso(_now())})
@@ -363,12 +474,14 @@ def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None
         sig = signing._sig_bytes(body.get("signaturePng"))
         if not sig or not signing.picture_ok(sig):
             return {"error": signing.E_SIG}
-        if _template(db, req["toTenant"])[1] is None:
+        if not _asked_template(req) and _template(db, req["toTenant"])[1] is None:
             return {"error": "The new firm has no contract template yet"}
         # The last gate: nothing is kept until both documents are built with this signature, from what it freezes.
         try:
             frozen = _freeze(db, bucket, req, worker, builders.sheet_lang(body.get("lang")))
-        except signing.TemplateBroken:
+        except signing.TemplateBroken as e:
+            if _asked_template(req):  # the template asked on is gone or changed: the new firm asks again
+                contracts.log_error(db, req.get("toTenant"), f"A worker's move cannot be signed: the contract template it was asked on is gone or changed — ask again (request {rid}): {e}", "transfer.sign")
             return {"error": signing.E_CONTRACT_BROKEN}
         except ValueError:
             return {"error": signing.E_PAGE_DAMAGED}
@@ -453,6 +566,11 @@ def _claim(db, ref):
                      and all(k in (x.get("parts") or {}) for k in signing.WHICH), {"copyClaimedAt": now}))
 
 
+def _copy_file(bucket, src, dst, content_type):
+    """One file copied (a plain upload: no download token is written on it)."""
+    bucket.blob(dst).upload_from_string(src.download_as_bytes(), content_type=content_type)
+
+
 def _copy(db, bucket, rid, req, worker, ref):
     """The copy, only after the worker's signed approval: the new record in the new firm, the old one set Inactive. It can
     be run again after a failure: the pages go to fixed paths, and the record, once made, is never written over."""
@@ -462,12 +580,13 @@ def _copy(db, bucket, rid, req, worker, ref):
     rec = {k: who[k] for k in PERSONAL if k in who}
     rec["name"] = " ".join(x for x in ((who.get("docGiven") or "").strip(), (who.get("docSurname") or "").strip()) if x) or who.get("name") or ""
     pages = []
+    # the pages frozen at the signature — since N5 the copies staged at the ask — into the new worker's own folder
     for p in (fz.get("pages") if "pages" in fz else worker.get("scanPages")) or []:
         src = bucket.blob(str(p.get("fileId") or ""))
         if not p.get("fileId") or not src.exists():
             continue
         dst = _page_copy(req, p)
-        bucket.blob(dst).upload_from_string(src.download_as_bytes(), content_type="image/jpeg")
+        _copy_file(bucket, src, dst, "image/jpeg")
         pages.append({k: v for k, v in dict(p, fileId=dst).items() if k != "sha256"})
     now = _iso(_now())
     f101, ctr = req["parts"]["form101"], req["parts"]["contract"]
@@ -475,11 +594,12 @@ def _copy(db, bucket, rid, req, worker, ref):
         "id": new_id, "status": "active", "clientIds": [], "schedule": [{"type": "off", "start": None, "end": None} for _ in range(7)],
         "colorIdx": 0, "token": hashlib.sha256(rid.encode()).hexdigest()[:8], "createdAt": now, "startDate": req.get("start"), "workStartDate": req.get("start"),
         "scanPages": pages, "sigFileId": req.get("sigPath"), "sigSavedAt": now,
-        "docFileId": f101["path"], "docUrl": _download_url(bucket, bucket.blob(f101["path"]), f101["path"]), "docSavedAt": now,
+        # no download-token links (documents plan N5): the documents open through worker_docs
+        "docFileId": f101["path"], "docUrl": "", "docSavedAt": now,
         "docHasSignature": True, "signedAt": now, "signDate": req.get("signDate"), "movedFromOtherFirm": True,
         "docs": [{"id": "d" + hashlib.sha256(rid.encode()).hexdigest()[:10], "type": "contract", "name": ctr["name"], "fileId": ctr["path"],
-                  "url": _download_url(bucket, bucket.blob(ctr["path"]), ctr["path"]), "mediaType": "application/pdf",
-                  "uploadedAt": now, "expiry": "", "signed": True}],
+                  "mediaType": "application/pdf", "uploadedAt": now, "expiry": "", "signed": True,
+                  "templateId": fz.get("templateId") or "", "templateVersion": fz.get("templateVersion"), "signRequestId": rid}],
         "docKeys": [k for k in (doc_key(who.get(f)) for f in ("docId", "passportNo", "israeliId")) if k],
         "sortIndex": 1e6 + int(time.time()) % 1000000,
     })

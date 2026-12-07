@@ -255,6 +255,12 @@ service cloud.firestore {
     // written by the owner's PC with its Admin credentials, read by a super-admin only. The rest of
     // scanTrainingStats (the counters, `current`) stays function-only (not matched: denied).
     match /scanTrainingStats/loop { allow read: if isSuper(); allow write: if false; }
+    // The super-admin's deletes from the signed archive (Admin → Archive, functions-auth/archive_admin.py; documents plan
+    // N5): written by the `archive` function alone, read by a super-admin only; nobody changes or deletes a row.
+    match /archiveLog/{id} { allow read: if isSuper(); allow write: if false; }
+    // Each firm's archive folder, "<company name> (<tenant id>)", frozen at its first archive write
+    // (functions-auth/signed_archive.py firm_folder): written by the server alone, read by a super-admin only.
+    match /archiveFirms/{tenant} { allow read: if isSuper(); allow write: if false; }
 
     // Telemetry: any signed-in caller may append, only a superadmin may read.
     // The super-admin reads them and may wipe them (Admin → Reset).

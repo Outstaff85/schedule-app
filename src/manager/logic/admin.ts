@@ -55,14 +55,14 @@ export function loadFirmsCache(): Rec[] | null { try { const v = JSON.parse(loca
 // The Admin sections this login sees (the React tabs, ManagerBridge.admin()):
 // Punch Log for everyone who reaches the tab (it needs the `workers`
 // section); Firms and Users for an owner or a super-admin; Errors and
-// Timings for a super-admin (gated server-side too).
-export function adminPanes(): ('punchlog' | 'firms' | 'users' | 'contracts' | 'errors' | 'timings' | 'scanner')[] {
+// Timings, the Scanner and the signed Archive for a super-admin (gated server-side too).
+export function adminPanes(): ('punchlog' | 'firms' | 'users' | 'contracts' | 'errors' | 'timings' | 'scanner' | 'archive')[] {
   const s = getSession(); if (!s) return [];
   const isSuper = s.role === 'superadmin', isAdminRole = isSuper || s.role === 'tenant_admin';
   // Contract templates: the firm's admin, or a super-admin inside a firm (docs/contracts.md).
   const contracts = s.role === 'tenant_admin' || (isSuper && !!s.viewingTenantId);
   return [...(['punchlog'] as const), ...(isAdminRole ? (['firms', 'users'] as const) : []), ...(contracts ? (['contracts'] as const) : []),
-    ...(isSuper ? (['errors', 'timings', 'scanner'] as const) : [])];
+    ...(isSuper ? (['errors', 'timings', 'scanner', 'archive'] as const) : [])];
 }
 /** The firm whose logins the Users section manages. */
 export function activeTenantIdForAdmin(): string | null {

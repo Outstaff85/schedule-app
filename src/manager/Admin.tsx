@@ -4,13 +4,14 @@
 // 6f-1: the figures, Log / By Client, the filters, a plate per punch — a tap
 // edits it, ⋮ / swipe, Delete through the Undo snack, Select —, "Load earlier
 // month", Export CSV and Clear Log behind the Alert Dialog), and Firms, Users,
-// Errors and Timings (stage 6f-2: Firms.tsx, Users.tsx, Logs.tsx). The data,
+// Errors and Timings (stage 6f-2: Firms.tsx, Users.tsx, Logs.tsx), and the
+// super-admin's Archive (Archive.tsx, documents plan N5). The data,
 // its saves and the server calls stay on the page (ManagerBridge).
 import * as React from 'react';
 import {
   IconAlertCircle, IconAlertTriangle, IconBuildingSkyscraper, IconClipboardText, IconDownload, IconEdit, IconHistory, IconMapPin,
   IconStopwatch, IconTrash, IconUsers,
-  IconAdjustmentsHorizontal, IconFlask, IconFileText,
+  IconAdjustmentsHorizontal, IconArchive, IconFlask, IconFileText,
 } from '@tabler/icons-react';
 import { tr, uiLocale } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -42,6 +43,7 @@ import { UsersPane } from './Users';
 import { LogsPane } from './Logs';
 import { ScanAdmin } from './ScanAdmin';
 import { ContractTemplatesPane } from './ContractTemplates';
+import { ArchivePane } from './Archive';
 
 const PANES: { k: AdminPane; label: string; icon: React.ReactNode }[] = [
   { k: 'punchlog', label: 'Punch Log', icon: <IconClipboardText /> },
@@ -51,6 +53,7 @@ const PANES: { k: AdminPane; label: string; icon: React.ReactNode }[] = [
   { k: 'errors', label: 'Errors', icon: <IconAlertCircle /> },
   { k: 'timings', label: 'Timings', icon: <IconStopwatch /> },
   { k: 'scanner', label: 'Scanner', icon: <IconAdjustmentsHorizontal /> },
+  { k: 'archive', label: 'Archive', icon: <IconArchive /> },
 ];
 /** The line under the tabs: what the open section is for (through tr()). */
 const SUBTITLES: Record<AdminPane, string> = {
@@ -61,10 +64,11 @@ const SUBTITLES: Record<AdminPane, string> = {
   errors: 'Client-side errors by period, every firm',
   timings: 'How long login, app open and scans take (real devices, every firm)',
   scanner: "The scanner's own models: their training, how they are used, the documents collected",
+  archive: "Signed documents kept after a worker's or firm's delete — only the super-admin opens or deletes them",
 };
 /** The large tiles while no section is chosen (the UI audit): the three sections an owner uses, and
- * the super-admin's Scanner (its bell notices open it too). */
-const TILES: AdminPane[] = ['punchlog', 'firms', 'users', 'contracts', 'scanner'];
+ * the super-admin's Scanner (its bell notices open it too) and Archive (the signed archive, documents plan N5). */
+const TILES: AdminPane[] = ['punchlog', 'firms', 'users', 'contracts', 'scanner', 'archive'];
 
 // The filters and the view stay while the app is open (the tab is drawn again on every render()).
 let keptFilters: LogFilters = NO_FILTERS;
@@ -106,6 +110,7 @@ export function Admin({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }
       {(pane === 'errors' || pane === 'timings') && <LogsPane key={pane} snap={snap} api={api} />}
       {pane === 'scanner' && <ScanAdmin snap={snap} api={api} />}
       {pane === 'contracts' && <ContractTemplatesPane api={api} />}
+      {pane === 'archive' && <ArchivePane api={api} />}
     </div>
   );
 }

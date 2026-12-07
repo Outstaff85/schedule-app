@@ -2,7 +2,7 @@
 
 The plan (owner's request, 2026-10-25; approved in principle, each stage still needs the owner's yes) for keeping each worker's documents as **data** and building the PDFs only when someone opens, downloads or bundles them. The documents as they are today are described in docs/contracts.md (the scanned pages, the signature, the contract templates, signing), docs/form101.md (the Form 101 build) and docs/workers.md (the worker card).
 
-Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07, N4 2026-12-07 (its migration not run yet — it needs the owner's yes). Next: N4's migration, then N5.
+Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07, N4 2026-12-07 (its migration not run yet — it needs the owner's yes), N5 2026-12-07 with the owner's decisions of that day (its migration `archive_holds` not run yet — it needs the owner's yes). Next: N4's and N5's migrations, then N6.
 
 ## What and why
 
@@ -402,19 +402,44 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
 - Status: built 2026-12-07; the migration not run (needs the owner's yes).
 
 ### N5 — the archive protected; the move to another firm on the new scheme
-- **The archive cannot be deleted for seven years** (Q4's retention): a retention rule on the `archive/` folder (an
-  object hold or a bucket retention policy on an archive bucket — the owner's choice, a cloud setting). After the seven
-  years, a deletion only on the owner's yes, never on its own.
-- **A forced delete stays possible** (owner, 2026-12-07): the super-admin can remove an archived worker's folder before
-  the seven years end (a deliberate action with a confirm, logged: who, when, which worker). So the protection is
-  **object holds that the server can release** (a temporary or event-based hold per file), never a locked bucket
-  retention policy — a locked policy cannot be undone by anyone, the owner included, until the term ends.
-- **Optional, the owner's choice:** Admin → Archive for the super-admin — the folders and files listed, a file opened or
-  a worker's folder downloaded as a zip (today only the Firebase console shows it).
-- **The move to another firm** (`functions/transfer.py`, the old S8): the new firm's template version frozen at ask time
-  (N3), the old firm's pages copied into the new firm's worker at ask time, so a rescan in the old firm after asking
-  changes nothing; `_copy` writes no token links.
-- Status: not started.
+**The owner's decisions of 2026-12-07** replace this stage's first text (a seven-year retention rule on `archive/`, then a
+deletion on the owner's yes; a forced delete kept for the super-admin):
+
+- **No fixed term.** The archive is protected with **no seven-year term, never a bucket retention policy and never a
+  locked policy**. Each archived object gets a **GCS temporary hold** (`temporary_hold = True`) set by the server as it is
+  written (`signed_archive._hold`, every document, template `.pdf` / `.docx`, scans sheet and `.json` note), so no
+  ordinary delete — a person's, a cleanup script's, a lifecycle rule's — can remove it. A copy already there is only held
+  again; a hold that fails stops the person's delete like a failed copy (`NotArchived`).
+- **Only the super-admin deletes from the archive:** a worker's archived folder, several, or a whole firm's, any time —
+  a deliberate action with a confirm in the app (an Alert Dialog; no Undo — the documented exception to "Delete never
+  asks"). The server releases the holds, then deletes; every delete is logged in Firestore `archiveLog` (who, when, the
+  firm and worker folders, every file and its bytes, done / partial), which only the super-admin reads. No other role —
+  tenant_admin, staff, hr, supplier, client — may list, read or delete the archive; `storage.rules` keep every browser,
+  the super-admin's too, out of `archive/` (reads go through the server).
+- **Admin → Archive** for the super-admin (`src/manager/Archive.tsx`, `archive.ts`; [admin.md](admin.md) → Archive pane):
+  the firms, their archived workers (name, ID number, archived on, files, size; "Not protected" while a file has no hold),
+  the files of a worker (each opened through the server, raw bytes), a worker's folder as one zip (built in memory, up to
+  30 MiB — beyond it a clear error), Delete with its confirm, and the log of deletes.
+- **The firm folder** is `<company name> (<tenant id>)`, frozen at the firm's first archive write (`archiveFirms`,
+  `signed_archive.firm_folder`; review of N5): a firm's admin edits its name, so a folder by the name alone could be
+  shared with another firm (and taken by that firm's whole-archive delete) or split by a rename. Folders written before
+  stay by their name (`legacy` in the list).
+- **The server:** a new function `archive` in `functions-auth` (`archive_admin.py`; 1 GB, 300 s, 1 CPU, 4 at once — its
+  file and zip answers are raw bytes, which `users_admin` does not give): `list`, `files`, `file`, `zip`, `delete`, `log`;
+  a non-super-admin is refused with "Not enough rights". A delete that fails after its hold was released puts the hold
+  back; one call stops at a 200 s budget and answers what is `left`, which the app deletes in further calls.
+- **The move to another firm** (`functions/transfer.py`, the old S8): the new firm's template version (N3's version path
+  and sha256, the `.docx` for a Word template) frozen **at the ask** (`atAsk.template`), and the old firm's pages copied
+  at the ask into the new firm's `firmSeal/frozen/transfers/<id>/pages/` (`atAsk.pages`, server-only), so a rescan in the
+  old firm after asking changes nothing; a template deleted after the ask refuses the signature (`E_CONTRACT_BROKEN`, told
+  to the new firm, which asks again); pages that cannot be read strictly at the ask leave the signature to the pages of its
+  day; a request asked before N5 is signed as before; `_copy` writes no download-token links (`docUrl` empty, no
+  `docs[].url`). The staged pages go with a request declined, expired or replaced; a done move keeps them (N6 may clean
+  them up — about 1–2 MB a move).
+- **The migration** `scripts/migrate/archive_holds.py` (dry-run / apply; `migrate-docs.yml`, `archive_holds-*`, an
+  optional archive firm folder): holds every object archived before N5; never deletes or rewrites anything.
+- Status: **built 2026-12-07**; the migration not run (needs the owner's yes). Open: whether the Storage emulator accepts
+  a temporary hold (the browser tests seed the archive without holds and archive nothing for real).
 
 ### N6 — cleanup and the read rule (the old S10's remainder)
 - **The leftovers found by the inventory**, each deleted only on the owner's yes, after a dry-run list: the 4 Form 101
@@ -444,7 +469,8 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
 - **Storage per worker:** `pages/*.jpg` once; `signature/*.png`; `form101/` and `docs/` — the signed PDFs and the
   uploaded documents; no unsigned Form 101 (N4), no per-send template copy (N3).
 - **Archive:** `archive/<firm>/<given surname ID>/Form 101 | Contracts | Scans` + a `.json` per document — made at a
-  person's delete, protected for seven years (N5). Built (the protection: N5).
+  person's delete, each object held (a GCS temporary hold, no fixed term) from its write; deleted only by the
+  super-admin, logged in `archiveLog` (N5). Built.
 
 ## Weight
 
@@ -466,7 +492,7 @@ Each signing send also stops adding a template copy, and each firm profile edit 
   - **B:** only the hashes and the manifest (S9b). This needs counsel and a library bump policy. If B, how many weeks of zero mismatches first?
 - **Q2 — keep earlier signed sets when a worker signs again? — answered (owner, 2026-10-31):** kept for Q4's period, held, read from the owner's "yes" (the safe reading: nothing is deleted). The 2026-10-20 rule is "no archive", and `adoptSigned` deletes them today. S0b stops that delete anyway (keeping is the safe default); the question is whether they are later deleted on purpose or kept for Q4's period, held.
 - **Q3 — a rescan after signing. Changed by the owner on 2026-11-03: a rescan overwrites the scans (an old passport replaced by the new one); the signed PDF keeps the photos it was signed with.** The earlier text: The signed photos stay, held, beside the new ones (two sets of the worker's photos in Storage). Acceptable? **Answered (owner, 2026-10-31):** every screen shows only the new photos (`scanPages`); the old ones stay hidden and held for the retention period, because Q1's slim copy holds no photos and they are the proof of what was signed.
-- **Q4 — retention and the legal question — the owner's answers (2026-10-31), checked on the web the same day; no lawyer has seen them:**
+- **Q4 — retention and the legal question — the owner's answers (2026-10-31), checked on the web the same day; no lawyer has seen them.** *Changed 2026-12-07 (owner): the archive has no fixed term — every archived object is held until the super-admin deletes it (N5); no seven-year rule is set in the cloud.*
   - **Retention: seven years, not the one year first answered** (owner's go after the check): at least seven years from the end of the tax year a document belongs to, or six from the filing of that year's report, whichever is later, counted from the worker's last year (Income Tax bookkeeping instructions, section 25(c)); a wage claim also runs seven years (Limitation Law, section 5). Whether a Form 101 is formally part of the accounting system was not found in a primary source; commercial sources say seven years.
   - **The Tax Authority does have conditions for a digital Form 101** (the rules for 2026, 12 January 2026, no. 2026-000058): a system approved by the Authority; the worker's personal password, entered again before sending; mandatory fields and attachments enforced; the worker's declaration in its set wording; the form locked; the employer's check, then a PDF locked and signed with an approved electronic signature; the worker told and given the signed form; every earlier version kept; an archive that retrieves them. A form not completed this way is defective, which means the maximum tax deduction for the worker. An employer's own system applies at least four months before the end of the tax year before the year of use. Nothing in this repo shows this app registered, and its signature is a drawn PNG: this is open, for the owner (see Risks).
   - A rebuilt PDF that matches its hash counts as the original, no outside timestamp and no copy to the worker, a slim copy is acceptable: the owner's own positions, not checked; the rules above speak of a locked signed PDF kept in the archive, so they are the ground to check before S9. The questions were:
@@ -479,9 +505,9 @@ Each signing send also stops adding a template copy, and each firm profile edit 
 - **Q6 — scanned contracts — put off (owner, 2026-10-31): they stay a PDF in `docs[]` for now.** Should the scanned contract photos (`saveScanContract`) become `scanPages` of kind `contract` in S6, or stay a PDF in `docs[]`?
 - **Q7 — the ID sheet layout — answered (owner, 2026-10-25):** the worker's document and the ספח on one A4 sheet — the ID card (front, and its back when scanned) or the passport, with the ספח on the same sheet. The exact placement (side by side or stacked) follows the pictures' shapes so each stays readable; a missing ספח leaves its box empty with a Hebrew caption.
 - **Q8 — the bundle's default ticks — answered (owner, 2026-10-25):** ticked by default: Form 101 and the ID sheet (the ID card or passport with the ספח); the contract and the other documents unticked. The summary page is always the first page and has no tick of its own.
-- **Q9 — deleting a firm — answered (owner, 2026-10-31):** its signed documents and template versions are kept as a preserved archive for Q4's seven years (first answered as up to one year; raised with Q4's retention), then deleted.
+- **Q9 — deleting a firm — answered (owner, 2026-10-31):** its signed documents and template versions are kept as a preserved archive for Q4's seven years (first answered as up to one year; raised with Q4's retention), then deleted. *Changed 2026-12-07 (owner): what its workers signed by hand is kept in the signed archive with no fixed term, held, until the super-admin deletes it (N5).*
 - **Q10 — the safety net — put off (owner, 2026-10-31).** It was to come before S3b; S3b does not depend on it technically, but until it is on, a deleted file or record is not recoverable. (Needs the owner's hands in the cloud console.) Turn on bucket soft delete (or object versioning) and Firestore point-in-time recovery or a scheduled export? Before S3b.
-- **Q11 — a person's delete of a signed file against the locks. Changed by the owner on 2026-11-03: a person's delete copies what was signed by hand to the signed archive, then deletes it (built in S3); no holds on the worker's files.** The earlier answer (owner, 2026-10-31): Remove and Delete worker take the document off every screen, and its file stays hidden and held for Q4's seven years. Hidden files go into compressed storage: a lossless archive whose unpacked bytes still match their hashes, in the cheapest storage class that keeps the hold (photos and PDFs barely shrink when zipped, so the class is most of the saving; S3b settles the format). After the seven years a sweep deletes them; its first run needs the owner's yes. The one exception: a super-admin may delete a file for real at once (a wrong person's document), confirmed and logged. Until S3b and S10 are built, a person's delete still deletes for real (S0b).
+- **Q11 — a person's delete of a signed file against the locks.** *Changed again 2026-12-07 (owner): the archive's objects are held with no term; only the super-admin deletes them, logged (N5).* **Changed by the owner on 2026-11-03: a person's delete copies what was signed by hand to the signed archive, then deletes it (built in S3); no holds on the worker's files.** The earlier answer (owner, 2026-10-31): Remove and Delete worker take the document off every screen, and its file stays hidden and held for Q4's seven years. Hidden files go into compressed storage: a lossless archive whose unpacked bytes still match their hashes, in the cheapest storage class that keeps the hold (photos and PDFs barely shrink when zipped, so the class is most of the saving; S3b settles the format). After the seven years a sweep deletes them; its first run needs the owner's yes. The one exception: a super-admin may delete a file for real at once (a wrong person's document), confirmed and logged. Until S3b and S10 are built, a person's delete still deletes for real (S0b).
 
 ## Risks still open
 

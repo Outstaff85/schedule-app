@@ -14,17 +14,25 @@ name: Workers' documents (inventory and migrations)
 # back (before cleanup), cleanup deletes the files apply took off; signed workers
 # are never touched. Each write only with the owner's yes, after every manager
 # device has reloaded the app of N4 (tests/auth/test_migrate_unsigned_docs.py).
+# archive_holds (N5): scripts/migrate/archive_holds.py puts a temporary hold on
+# every object archived before N5 (archive/ only) — dry-run lists, apply holds;
+# it never deletes or rewrites anything (tests/auth/test_migrate_archive_holds.py).
+# Run only with the owner's yes.
 on:
   workflow_dispatch:
     inputs:
       task:
-        description: 'inventory (read-only report) | template_versions-dry-run | template_versions-apply (S3, adds only) | unsigned_docs-dry-run | unsigned_docs-apply | unsigned_docs-restore | unsigned_docs-cleanup (N4)'
+        description: 'inventory (read-only report) | template_versions-dry-run | template_versions-apply (S3, adds only) | unsigned_docs-dry-run | unsigned_docs-apply | unsigned_docs-restore | unsigned_docs-cleanup (N4) | archive_holds-dry-run | archive_holds-apply (N5)'
         required: true
         default: 'inventory'
         type: choice
-        options: ['inventory', 'template_versions-dry-run', 'template_versions-apply', 'unsigned_docs-dry-run', 'unsigned_docs-apply', 'unsigned_docs-restore', 'unsigned_docs-cleanup']
+        options: ['inventory', 'template_versions-dry-run', 'template_versions-apply', 'unsigned_docs-dry-run', 'unsigned_docs-apply', 'unsigned_docs-restore', 'unsigned_docs-cleanup', 'archive_holds-dry-run', 'archive_holds-apply']
       tenant:
         description: 'One firm id only (empty: every firm)'
+        required: false
+        default: ''
+      firm:
+        description: 'archive_holds only: one archive firm folder name (empty: the whole archive)'
         required: false
         default: ''
 
@@ -67,3 +75,12 @@ jobs:
         run: |
           pip install -q firebase-admin
           if [ -n "$TENANT" ]; then python scripts/migrate/unsigned_docs.py "$MODE" --tenant "$TENANT"; else python scripts/migrate/unsigned_docs.py "$MODE"; fi
+      - name: Holds on the signed archive (N5)
+        if: ${{ startsWith(inputs.task, 'archive_holds-') }}
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/gcp-sa.json
+          FIRM: ${{ inputs.firm }}
+          MODE: ${{ inputs.task == 'archive_holds-apply' && 'apply' || 'dry-run' }}
+        run: |
+          pip install -q firebase-admin
+          if [ -n "$FIRM" ]; then python scripts/migrate/archive_holds.py "$MODE" --firm "$FIRM"; else python scripts/migrate/archive_holds.py "$MODE"; fi

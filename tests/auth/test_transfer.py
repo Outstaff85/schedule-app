@@ -199,12 +199,18 @@ def test_the_new_firms_seal_is_frozen_when_it_asks():
     v = w(db, bucket, {"action": "view", "which": "contract"})
     widths = [i[2] for i in pymupdf.open(stream=base64.b64decode(v["pdfBase64"]))[0].get_images()]
     assert widths == [120]
-    # a template saved before the every-page tick (no field) draws it too; only an explicit false leaves it out
+    # a template saved before the every-page tick (no field) draws it too; only an explicit false leaves it out — the tick
+    # is frozen with the template at the ask (documents plan N5), so the new firm asks again after each change
     (tkey,) = [p for p in db.data if p[:3] == ("tenants", "t2", "contractTemplates") and len(p) == 4]
+    bucket.store["tenants/t2/firmSeal/stamp-1.png"] = b.getvalue()
     db.data[tkey].pop("sealEveryPage", None)
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
     v = w(db, bucket, {"action": "view", "which": "contract"})
     assert [i[2] for i in pymupdf.open(stream=base64.b64decode(v["pdfBase64"]))[0].get_images()] == [120]
     db.data[tkey]["sealEveryPage"] = False
+    v = w(db, bucket, {"action": "view", "which": "contract"})
+    assert [i[2] for i in pymupdf.open(stream=base64.b64decode(v["pdfBase64"]))[0].get_images()] == [120]  # asked with it
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
     v = w(db, bucket, {"action": "view", "which": "contract"})
     assert [i[2] for i in pymupdf.open(stream=base64.b64decode(v["pdfBase64"]))[0].get_images()] == []
 
@@ -399,7 +405,7 @@ def test_a_failed_copy_resumes_and_is_made_once(monkeypatch):
     db, bucket = _asked()
     assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
     _call(db, bucket, action="build", which="form101")
-    real = transfer._download_url
+    real = transfer._copy_file
     fail = [1]
 
     def flaky(*a):
@@ -408,7 +414,7 @@ def test_a_failed_copy_resumes_and_is_made_once(monkeypatch):
             raise ConnectionError("no storage")
         return real(*a)
 
-    monkeypatch.setattr(transfer, "_download_url", flaky)
+    monkeypatch.setattr(transfer, "_copy_file", flaky)
     assert _call(db, bucket, action="build", which="contract") == {"error": signing.E_NOT_BUILT}
     r = _req(db)
     assert r["status"] == "signing" and not r.get("copyClaimedAt") and not r.get("copyDone")
@@ -580,3 +586,141 @@ def test_a_signature_while_the_new_firm_s_template_is_being_deleted_is_refused(m
     r = _req(db)
     assert r["status"] == "asked" and not r.get("sigPath") and path not in bucket.store
     assert not [p for p in bucket.store if p.startswith("tenants/t2/workers/") and "/signature/" in p]
+
+
+# ---- documents plan N5: the template version and the pages frozen when the new firm asks ----
+
+PAGE = "tenants/t1/workers/w1/pages/1-0-id_front.jpg"
+
+
+def _rid(db):
+    return next(k[1] for k, v in db.data.items() if k[0] == "transferRequests" and v.get("status") == "asked")
+
+
+def _staged_paths(bucket):
+    return sorted(p for p in bucket.store if "/firmSeal/frozen/transfers/" in p and "/pages/" in p)
+
+
+def test_the_ask_freezes_the_template_version_and_copies_the_pages_where_no_browser_reads():
+    db, bucket = _asked()
+    rid, r, tid = _rid(db), _req(db), _tid(db)
+    ver = db.data[("tenants", "t2", "contractTemplates", tid, "versions", "1")]
+    t = r["atAsk"]["template"]
+    assert (t["templateId"], t["templateVersion"], t["templatePath"], t["templateSha256"]) == (tid, 1, ver["fileId"], ver["sha256"])
+    assert t["templateDocxPath"] is None and t["name"] == "New contract" and r["atAsk"]["at"].endswith("Z")
+    staged = f"tenants/t2/firmSeal/frozen/transfers/{rid}/pages/1-0-id_front.jpg"
+    assert r["atAsk"]["pages"] == [{"fileId": staged, "kind": "id_front", "primary": True, "sha256": signing._sha(b"\xff\xd8jpeg")}]
+    assert bucket.store[staged] == b"\xff\xd8jpeg" and _staged_paths(bucket) == [staged]
+
+
+def test_a_rescan_or_delete_in_the_old_firm_after_the_ask_changes_nothing_of_the_move():
+    db, bucket = _asked()
+    seen = []
+
+    def build(p, strict=False):
+        seen.append(base64.b64decode(p["extraPages"][0]["b64"]))
+        return build101(p, strict)
+
+    # the old firm rescans: the page replaced, its old file deleted
+    del bucket.store[PAGE]
+    bucket.store["tenants/t1/workers/w1/pages/9-0-id_front.jpg"] = b"\xff\xd8rescan"
+    db.data[("tenants", "t1", "workers", "w1")]["scanPages"] = [{"fileId": "tenants/t1/workers/w1/pages/9-0-id_front.jpg", "kind": "id_front", "primary": True}]
+    assert _call(db, bucket, build, action="view", which="form101")["ok"]
+    assert _call(db, bucket, build, action="sign", signaturePng=SIG)["ok"]
+    for which in signing.WHICH:
+        assert _call(db, bucket, build, action="build", which=which)["part"]
+    assert _req(db)["status"] == "done" and seen and all(x == b"\xff\xd8jpeg" for x in seen)
+    moved = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t2", "workers"))
+    assert [bucket.store[p["fileId"]] for p in moved["scanPages"]] == [b"\xff\xd8jpeg"]
+    assert moved["scanPages"][0]["fileId"].startswith("tenants/t2/workers/" + moved["id"] + "/pages/")
+    assert _staged_paths(bucket)  # a done move keeps its staged pages: its signing's frozen inputs
+
+
+def test_a_staged_page_changed_after_the_ask_is_refused():
+    db, bucket = _asked()
+    (staged,) = _staged_paths(bucket)
+    bucket.store[staged] = b"\xff\xd8other"
+    assert _call(db, bucket, action="sign", signaturePng=SIG) == {"error": signing.E_PAGE_DAMAGED}
+    assert _req(db)["status"] == "asked"
+
+
+def test_a_new_template_version_after_the_ask_does_not_change_the_move():
+    db, bucket = _asked()
+    tid = _tid(db)
+    v1 = db.data[("tenants", "t2", "contractTemplates", tid, "versions", "1")]["fileId"]
+    assert contracts.run(db, bucket, ADMIN2, {"action": "save", "pdfBase64": _b64(_pdf(picture=True)), "replaceId": tid})["ok"]
+    assert db.data[("tenants", "t2", "contractTemplates", tid)]["version"] == 2
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    fz = _req(db)["frozen"]
+    assert fz["templatePath"] == v1 and fz["templateVersion"] == 1
+    for which in signing.WHICH:
+        assert _call(db, bucket, action="build", which=which)["part"]
+    assert len(pymupdf.open(stream=bucket.store[_req(db)["parts"]["contract"]["path"]])) == 1  # v1: one page, v2 has two
+
+
+def test_the_template_deleted_after_the_ask_refuses_the_signature_and_tells_the_new_firm():
+    db, bucket = _asked()
+    assert contracts.run(db, bucket, ADMIN2, {"action": "delete", "id": _tid(db)}) == {"ok": True}
+    # another template now: still not the one asked on
+    p = contracts.run(db, bucket, ADMIN2, {"action": "prepare", "pdfBase64": _b64(_pdf()), "name": "Another"})
+    contracts.run(db, bucket, ADMIN2, {"action": "save", "pdfBase64": p["lightBase64"], "name": "Another"})
+    assert _call(db, bucket, action="sign", signaturePng=SIG) == {"error": signing.E_CONTRACT_BROKEN}
+    assert _req(db)["status"] == "asked" and not [k for k in bucket.store if "/signature/" in k]
+    assert any(d.get("tenantId") == "t2" and "ask again" in d.get("message", "") for k, d in db.data.items() if k[0] == "errors")
+    # asking again takes the template of the day
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+
+
+def test_staged_pages_go_with_a_request_declined_expired_or_replaced():
+    db, bucket = _asked()
+    assert len(_staged_paths(bucket)) == 1
+    assert _call(db, bucket, action="decline") == {"ok": True} and _staged_paths(bucket) == []
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    first = _staged_paths(bucket)
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)  # replaces it
+    assert len(_staged_paths(bucket)) == 1 and _staged_paths(bucket) != first
+    _req_asked = next(v for k, v in db.data.items() if k[0] == "transferRequests" and v["status"] == "asked")
+    _req_asked["expiresAt"] = "2000-01-01T00:00:00.000Z"
+    assert _call(db, bucket, action="mine")["transfer"] is None and _staged_paths(bucket) == []
+    # a signing declined: its staged pages too
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    assert _call(db, bucket, action="decline") == {"ok": True} and _staged_paths(bucket) == []
+
+
+def test_a_request_asked_before_n5_still_signs_and_copies_on_the_live_template_and_pages():
+    db, bucket = _asked()
+    r = _req(db)
+    for p in _staged_paths(bucket):
+        del bucket.store[p]
+    r.pop("atAsk")
+    assert _call(db, bucket, action="view", which="contract")["ok"]
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    assert _req(db)["frozen"]["pages"][0]["fileId"] == PAGE
+    for which in signing.WHICH:
+        assert _call(db, bucket, action="build", which=which)["part"]
+    assert _req(db)["status"] == "done"
+
+
+def test_the_copy_writes_no_download_token_links():
+    db, bucket = _asked()
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    for which in signing.WHICH:
+        _call(db, bucket, action="build", which=which)
+    rid = next(k[1] for k in db.data if k[0] == "transferRequests")
+    moved = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t2", "workers"))
+    assert moved["docUrl"] == "" and "url" not in moved["docs"][0] and not hasattr(signing, "download_url")
+    assert moved["docs"][0]["signRequestId"] == rid and moved["docs"][0]["templateId"] == _tid(db) and moved["docs"][0]["templateVersion"] == 1
+    assert "token=" not in str(moved)
+
+
+def test_a_damaged_page_at_the_ask_still_sends_and_the_signature_takes_the_pages_of_its_day():
+    db, bucket = _setup()
+    good = bucket.store.pop(PAGE)
+    assert signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101) == {"ok": True, "message": transfer.E_SENT}
+    r = _req(db)
+    assert r["atAsk"]["pages"] is None and r["atAsk"]["template"] and _staged_paths(bucket) == []
+    assert _call(db, bucket, action="sign", signaturePng=SIG) == {"error": signing.E_PAGE_DAMAGED}
+    bucket.store[PAGE] = good  # scanned again
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"] and _req(db)["frozen"]["pages"][0]["fileId"] == PAGE

@@ -362,6 +362,11 @@ class MemBucket:
 
             def delete(self):
                 bucket.store.pop(path, None)
+
+            temporary_hold = False
+
+            def patch(self):  # the archive's hold (documents plan N5): kept by the object, nothing else to model here
+                pass
         return B()
 
     def list_blobs(self, prefix=""):

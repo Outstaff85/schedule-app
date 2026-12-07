@@ -27,21 +27,12 @@ REQ = {"_id": "r1abcdef", "workerId": "w1", "status": "signed", "way": "person",
 WORKER = {"id": "w1", "name": "Avi", "docGiven": "Avi", "docSurname": "Cohen", "docId": "123456782", "signedAt": "x",
           "docFileId": F101, "sigFileId": SIG, "scanPages": [{"fileId": NEWPAGE}],
           "docs": [{"id": "d1", "fileId": CTR, "signed": True}, {"id": "d2", "fileId": UPL}]}
-BASE = "archive/Odinson Ltd/Avi Cohen 123456782/"
+BASE = "archive/Odinson Ltd (t1)/Avi Cohen 123456782/"  # <company name> (<tenant id>), frozen at the first write
 ADMIN = {"role": "tenant_admin", "tenantId": T}
 
 
 class ListBucket(Bucket):
-    def list_blobs(self, prefix=""):
-        bucket = self
-
-        class Listed:
-            def __init__(self, name):
-                self.name = name
-
-            def delete(self):
-                bucket.store.pop(self.name)
-        return [Listed(k) for k in list(self.store) if k.startswith(prefix)]
+    """The stand-in bucket, its list_blobs and holds included (test_contracts.Bucket)."""
 
 
 def _jpeg(w, h, shade):
@@ -242,3 +233,94 @@ def test_delete_worker_deletes_nothing_when_a_copy_fails():
     except signed_archive.NotArchived:
         pass
     assert b.store == before and t.collection("workers").document("w1").get().exists
+
+
+# ---- documents plan N5 (owner, 2026-12-07): every archived object held from its write, no fixed term ----
+
+def _held(b):
+    return sorted(k[len(BASE):] for k in b.holds if k.startswith(BASE))
+
+
+def test_every_archived_object_is_held_as_it_is_written():
+    db, b = _world()
+    docx = W + "/sign/r1abcdef/contract-template.docx"
+    b.store[docx] = b"PK docx"
+    reqs = (dict(REQ, templateDocxPath=docx),)
+    assert _delete(db, b, CTR, reqs=reqs) == {"ok": True} and _delete(db, b, F101, reqs=reqs) == {"ok": True}
+    got = _archived(b)
+    assert any(g.endswith(".docx") for g in got) and any(g.endswith(".json") for g in got) and any(g.startswith("Scans/") for g in got)
+    assert _held(b) == got  # the PDFs, the template's PDF and .docx, the scans and every .json note
+    assert not [k for k in b.holds if not k.startswith("archive/")]  # nothing of the firm's own files is held
+
+
+def test_a_second_delete_holds_the_copy_already_there_and_never_overwrites_it():
+    db, b = _world()
+    assert _delete(db, b, F101) == {"ok": True}
+    pdf = BASE + "Form 101/2026-11-03 f101 Avi r1abcd.pdf"
+    b.holds.discard(pdf)  # as one archived before N5
+    b.store[F101] = b"changed"
+    assert _delete(db, b, F101) == {"ok": True}
+    assert b.store[pdf] == ("bytes of " + F101).encode() and pdf in b.holds
+
+
+def test_a_hold_that_fails_stops_the_delete_and_nothing_is_deleted():
+    db, b = _world()
+    b.fail_patch = lambda path: path.startswith("archive/")
+    assert _delete(db, b, CTR) == {"error": files.E_NOT_ARCHIVED} and CTR in b.store
+    t = db.collection("tenants").document(T)
+    t.collection("workers").document("w1").set({k: v for k, v in WORKER.items() if k != "id"})
+    before = dict(b.store)
+    try:
+        signed_archive.delete_worker(db, b, T, "w1")
+        assert False, "should stop"
+    except signed_archive.NotArchived:
+        pass
+    assert {k: v for k, v in b.store.items() if not k.startswith("archive/")} == {k: v for k, v in before.items() if not k.startswith("archive/")}
+    assert t.collection("workers").document("w1").get().exists
+    try:
+        signed_archive.archive_tenant(db, b, T)
+        assert False, "should stop"
+    except signed_archive.NotArchived:
+        pass
+
+
+def test_a_held_archive_object_refuses_a_plain_delete_and_an_overwrite():
+    db, b = _world()
+    assert _delete(db, b, CTR) == {"ok": True}
+    pdf = BASE + "Contracts/2026-11-03 Hourly - Avi r1abcd.pdf"
+    for act in (lambda: b.blob(pdf).delete(), lambda: b.blob(pdf).upload_from_string(b"x")):
+        try:
+            act()
+            assert False, "held"
+        except Exception as e:
+            assert "403" in str(e)
+    assert b.store[pdf] == ("bytes of " + CTR).encode()
+
+
+def test_no_delete_of_a_worker_or_a_firm_touches_the_archive():
+    db, b = _world()
+    t = db.collection("tenants").document(T)
+    t.collection("workers").document("w1").set({k: v for k, v in WORKER.items() if k != "id"})
+    t.collection("signRequests").document("r1abcdef").set({k: v for k, v in REQ.items() if k != "_id"})
+    b.store["archive/Other Firm/Someone 987654321/Contracts/a.pdf"] = b"%PDF"
+    signed_archive.delete_worker(db, b, T, "w1")
+    kept = {k: v for k, v in b.store.items() if k.startswith("archive/")}
+    signed_archive.archive_tenant(db, b, T)
+    files.delete_tenant_files(b, T)
+    assert {k: v for k, v in b.store.items() if k.startswith("archive/")} == kept and len(kept) == 7
+
+
+def test_a_firm_s_folder_carries_its_tenant_id_and_is_frozen_at_its_first_write():
+    """Review of N5: a firm's admin edits companyName, so a folder by the name alone could be shared with another firm
+    (and taken by its firm-wide delete) or split by a rename. "<name> (<tenant id>)", frozen in archiveFirms."""
+    db, b = _world()
+    assert signed_archive.firm_folder(db, T) == "Odinson Ltd (t1)"
+    assert db.data[("archiveFirms", T)] == dict(db.data[("archiveFirms", T)], folder="Odinson Ltd (t1)", tenantId=T, name="Odinson / Ltd")
+    db.collection("tenants").document(T).set({"companyName": "Renamed"})
+    assert signed_archive.firm_folder(db, T) == "Odinson Ltd (t1)"  # one firm, one folder after a rename
+    db.collection("tenants").document("t2").set({"companyName": "Odinson / Ltd"})  # another firm takes the same name
+    assert signed_archive.firm_folder(db, "t2") == "Odinson Ltd (t2)"
+    assert signed_archive.firm_folder(db, "t9") == "firm (t9)"  # no firm record, no name
+    # a worker of the other, same-named firm never lands in this firm's folder
+    _delete(db, b, CTR)
+    assert _archived(b) and not [k for k in b.store if k.startswith("archive/") and not k.startswith("archive/Odinson Ltd (t1)/")]

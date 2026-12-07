@@ -38,13 +38,13 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
       if (u.startsWith('http://127.0.0.1')) return r.continue();
       if (u === FB + 'firebase-app.js') return r.fulfill({status:200, contentType:'application/javascript', headers:{'Access-Control-Allow-Origin':'*'}, body:BUNDLE});
       if (u.startsWith(FB)) return r.fulfill({status:200, contentType:'application/javascript', headers:{'Access-Control-Allow-Origin':'*'}, body:`export * from '${FB}firebase-app.js';`});
-      const fn = (u.match(/cloudfunctions\.net\/(login|users_admin|punch|supplier|hours|ai_read|weather|contract_templates|sign_documents|worker_docs)$/) || [])[1];
+      const fn = (u.match(/cloudfunctions\.net\/(login|users_admin|punch|supplier|hours|ai_read|weather|contract_templates|sign_documents|worker_docs|archive)$/) || [])[1];
       if (fn) {
         if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'POST'}});
         const h = r.request().headers();
         const res = await fetch('http://127.0.0.1:5055/' + fn, {method:'POST', body:r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
-        if (fn === 'worker_docs') {
-          // a raw PDF with its headers, read by the page through CORS (Access-Control-Expose-Headers), as the function answers it
+        if (fn === 'worker_docs' || fn === 'archive') {
+          // a raw PDF (or an archive's file or zip) with its headers, read by the page through CORS (Access-Control-Expose-Headers), as the function answers it
           const headers = {'Access-Control-Allow-Origin':'*'};
           res.headers.forEach((v, k) => { if (/^(x-|content-type$|access-control-expose-headers$)/i.test(k)) headers[k] = v; });
           return r.fulfill({status:res.status, headers, body: Buffer.from(await res.arrayBuffer())});
@@ -2605,8 +2605,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     const back = __adminPane === null && !!document.querySelector('#adminRoot [data-testid="admin-tiles"]');
     switchAdminPane('punchlog'); await new Promise(r => setTimeout(r, 250)); // the checks below go on in the Punch Log
     return back; });
-  // A super-admin also gets the Scanner lab tile (it opens /scan-lab/ in a new tab).
-  ok(at.tiles === 'punchlog,firms,users,contracts' + (at.superadmin ? ',scanner,scanlab' : '') && at.crumb0 === 'Admin' && at.noRows && !at.oldBar && at.opened && at.crumb && at.figs === 'Total IN,Total OUT,Today,Total' && at.back,
+  // A super-admin also gets the Scanner, the Archive and the Scanner lab tile (it opens /scan-lab/ in a new tab).
+  ok(at.tiles === 'punchlog,firms,users,contracts' + (at.superadmin ? ',scanner,archive,scanlab' : '') && at.crumb0 === 'Admin' && at.noRows && !at.oldBar && at.opened && at.crumb && at.figs === 'Total IN,Total OUT,Today,Total' && at.back,
     'admin: four tiles while no section is chosen — Contract templates the fourth (and the Scanner and the Scanner lab for a super-admin), a tile opens its section (no breadcrumb), the figures, back to the tiles on entering the tab again ' + JSON.stringify(at));
   // The filters: Radix selects for the worker, client and type; the client filter uses the punch's own clientId.
   const pickFilter = async (k, label) => {
@@ -3914,6 +3914,46 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     return {dialogGone: !document.querySelector('[data-testid="reset-logs"]'), timings: (t.rows || []).length, errors: (e.rows || []).length, shown: ((ManagerBridge.admin().logs || {}).rows || []).length, empty: !!document.querySelector('#adminRoot [data-testid="timings-empty"]')};
   });
   ok(rst.dialogGone && rst.timings === 0 && rst.errors === 0 && rst.shown === 0 && rst.empty, 'timings: Reset deletes every error and measurement ' + JSON.stringify(rst));
+  // Admin → Archive (documents plan N5): the super-admin's alone — the firms and their archived workers, a worker's
+  // files (each opened through the `archive` function), the folder as one zip, Delete behind the Alert Dialog, the log.
+  await p.evaluate(() => { switchTab('admin'); switchAdminPane(null); }); await sleep(300);
+  const ar = await p.evaluate(() => ({tab: !!document.querySelector('#adminTabs [data-k="archive"]'), tile: !!document.querySelector('#adminRoot [data-testid="admin-tile"][data-k="archive"]')}));
+  await p.evaluate(() => switchAdminPane('archive'));
+  const AW = '#adminRoot [data-testid="archive-firm"][data-firm="Firm Gone"] [data-testid="archive-worker"][data-folder="Avi Cohen 123456782"]';
+  ar.listed = await p.waitForSelector(AW, {timeout: 15000}).then(() => true).catch(() => false);
+  ar.plate = await p.evaluate(sel => (document.querySelector(sel) || {}).innerText || '', AW);
+  await p.evaluate(() => { window.__opened = []; window.__origOpen2 = window.open; window.open = u => { const w = {location: {}, close() {}}; window.__opened.push(w); return w; }; });
+  await p.click(AW + ' [role="button"]');
+  ar.files = await p.waitForSelector('[data-testid="archive-window"] [data-testid="archive-file"]', {timeout: 15000}).then(() => p.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="archive-window"] [data-testid="archive-file"]')].map(x => x.dataset.path.split('/').slice(3).join('/')).sort().join(','))).catch(() => '');
+  await p.click('[data-testid="archive-window"] [data-testid="archive-file"][data-path$="abc123.pdf"][data-path*="/Form 101/"] [role="button"]');
+  ar.openedTab = await waitFor(p, () => window.__opened.length === 1 && /^blob:/.test(String(window.__opened[0].location.href || '')), 10000);
+  // a signing record (.json, answered 200 application/json) opens too — the status alone tells an error from a file
+  await p.click('[data-testid="archive-window"] [data-testid="archive-file"][data-path$="abc123.json"] [role="button"]');
+  ar.openedNote = await waitFor(p, () => window.__opened.length === 2 && /^blob:/.test(String(window.__opened[1].location.href || '')), 10000);
+  Object.assign(ar, await p.evaluate(async () => {
+    const tok = await (await loadFirestoreBackend()).idToken();
+    const call = body => fetch('https://europe-west3-schedule-odinson.cloudfunctions.net/archive', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok}, body: JSON.stringify(body)});
+    const f = await call({action: 'file', path: 'archive/Firm Gone/Avi Cohen 123456782/Form 101/2026-11-03 f101 Avi abc123.pdf'});
+    const z = await call({action: 'zip', firm: 'Firm Gone', worker: 'Avi Cohen 123456782'});
+    const zb = new Uint8Array(await z.arrayBuffer());
+    const out = await call({action: 'file', path: 'tenants/tenant-one/workers/w1/x.pdf'});
+    return {file: f.status + ' ' + f.headers.get('Content-Type') + ' ' + (await f.text()).slice(0, 8), zip: z.status + ' ' + z.headers.get('Content-Type') + ' ' + z.headers.get('X-Files') + ' ' + String.fromCharCode(zb[0], zb[1]),
+      outside: (await out.json()).error};
+  }));
+  await p.evaluate(() => { window.open = window.__origOpen2; });
+  await p.click('[data-testid="archive-delete"]');
+  ar.confirm = await p.waitForSelector('[data-testid="archive-confirm"]', {timeout: 8000}).then(() => p.evaluate(() => document.querySelector('[data-testid="archive-confirm"]').innerText)).catch(() => '');
+  await p.click('[data-testid="archive-confirm-delete"]');
+  ar.gone = await waitFor(p, () => !document.querySelector('#adminRoot [data-testid="archive-worker"]') && !!document.querySelector('#adminRoot [data-testid="archive-empty"]'), 15000);
+  await p.click('#adminRoot [data-testid="archive-view"] [data-v="deletes"]');
+  ar.log = await p.waitForSelector('#adminRoot [data-testid="archive-log-row"]', {timeout: 10000}).then(() => p.evaluate(() =>
+    [...document.querySelectorAll('#adminRoot [data-testid="archive-log-row"]')].map(r => r.dataset.firm + '|' + r.dataset.worker + '|' + r.querySelector('[data-testid="archive-log-by"]').textContent + '|' + r.querySelector('[data-testid="archive-log-bytes"]').textContent).join(' / '))).catch(() => '');
+  ok(ar.tab && ar.tile && ar.listed && /Avi Cohen/.test(ar.plate) && /123456782/.test(ar.plate) && /3 files/.test(ar.plate)
+    && ar.files === 'Contracts/2026-11-03 Hourly - Avi abc123.json,Contracts/2026-11-03 Hourly - Avi abc123.pdf,Form 101/2026-11-03 f101 Avi abc123.pdf'
+    && ar.openedTab && ar.openedNote && /^200 application\/pdf %PDF-1\.4/.test(ar.file) && /^200 application\/zip 3 PK$/.test(ar.zip) && ar.outside === 'Not an archived file'
+    && /cannot be undone/.test(ar.confirm) && ar.gone && /^Firm Gone\|Avi Cohen 123456782\|by boss\|\d+ KB$/.test(ar.log),
+    'Admin → Archive (super-admin): the firm\'s archived worker with its number and files, its window, a file and a signing record opened through the server, the zip, Delete behind the Alert Dialog, the log by boss ' + JSON.stringify(ar));
   // The punch cache is per firm: opening Firm Two after Firm One shows none of Firm One's punches.
   ok(await waitFor(p, () => getPunchLog().some(e => e.workerId === 'w1' || e.workerId === 'w2')), 'boss: Firm One\'s punches are in its cache');
   await p.evaluate(() => ManagerBridge.openFirm('tenant-two'));
@@ -4168,6 +4208,16 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   await login(q, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
   await q.waitForNavigation().catch(()=>{});
   await waitFor(q, () => typeof workers !== 'undefined' && workers.length === 2);
+  // Admin → Archive is the super-admin's alone: no tab, no tile for a firm's owner, and the function refuses its token.
+  const noArc = await q.evaluate(async () => {
+    switchTab('admin'); switchAdminPane(null); await T.tick(300);
+    const tok = await (await loadFirestoreBackend()).idToken();
+    const r = await fetch('https://europe-west3-schedule-odinson.cloudfunctions.net/archive', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok}, body: JSON.stringify({action: 'list'})});
+    return {tab: !!document.querySelector('#adminTabs [data-k="archive"]'), tile: !!document.querySelector('#adminRoot [data-testid="admin-tile"][data-k="archive"]'),
+      status: r.status, error: (await r.json()).error, opened: (switchAdminPane('archive'), __adminPane)};
+  });
+  ok(!noArc.tab && !noArc.tile && noArc.status === 403 && noArc.error === 'Not enough rights' && noArc.opened === null,
+    'Admin → Archive: a firm\'s owner gets no tab or tile, and the archive function answers "Not enough rights" ' + JSON.stringify(noArc));
   // Accounting → Approvals (React): opening the tab reads the month's documents afresh.
   const appr = async (until) => q.evaluate(async until => { switchTab('dashboard'); switchTab('accounting'); await ManagerBridge.setPeriod('month'); setAccTab('approvals');
     const t = () => (document.querySelector('#accountingRoot [data-testid=hour-approvals]') || {}).innerText || '';

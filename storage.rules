@@ -12,6 +12,9 @@ rules_version = '2';
 // download URL after an upload); other reads and deletes go through
 // users_admin (files.py), which checks the worker's hrId — these rules can't
 // see Firestore without a cross-service lookup.
+// The signed archive (archive/<firm>/<worker>/…, functions-auth/signed_archive.py) is matched by no rule, so every
+// browser — the super-admin's too — is kept out of it: listed, read, written and deleted only by the server (the
+// super-admin's Admin → Archive goes through the `archive` function, archive_admin.py; documents plan N5).
 service firebase.storage {
   match /b/{bucket}/o {
 
