@@ -171,13 +171,6 @@ export function sameFields(fields: Partial<WorkerRecord>, prev: WorkerRecord): b
   return Object.keys(fields).every(k => norm(fields[k]) === norm(base[k]));
 }
 
-/** The fields printed on the Form 101: a change rebuilds the stored PDF. */
-export const FORM101_WATCHED = ['docId', 'address', 'houseNumber', 'city', 'incomeType', 'otherIncomeType',
-  'docSurname', 'docGiven', 'maritalStatus', 'healthFund', 'workStartDate', 'phone', 'docSex', 'docDob', 'docChildren',
-  'spouseSurname', 'spouseGiven', 'spouseId', 'spouseDob', 'spouseIncome'];
-export const form101Changed = (prev: WorkerRecord, next: WorkerRecord) =>
-  FORM101_WATCHED.some(f => JSON.stringify(prev[f]) !== JSON.stringify(next[f]));
-
 /** The form's own defaults (a new worker's), which a merge into a duplicate never copies. */
 const DEFAULTED = ['startDate', 'workStartDate', 'expiryEnabled', 'expiryMonths', 'expiryWarnMonths', 'incomeType', 'otherIncomeType', 'maritalStatus'];
 

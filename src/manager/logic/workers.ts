@@ -79,14 +79,13 @@ export function currentContractDoc(w: Rec): {doc: Rec; date: Date} | null {
 // ── Worker document completeness ──
 // One status per worker, used by the Workers list badge, the worker card and
 // the "Documents incomplete" filter. A firm with a default contract template also expects a contract.
-//   missing — ID/passport number (workerDocId), Form 101 PDF (hasForm101), the
-//     scan (workerHasScan: its stored pages, or the old sidecar), signature and, for an Israeli ID, the ספח page. Signature /
-//     ספח are only known for documents saved since these flags existed
-//     (w.docHasSignature / w.docExtraPages, set by aiFillForm101()); older
-//     records are treated as unknown, not missing.
+//   missing — ID/passport number (workerDocId), Form 101 (hasForm101: nothing of it stored yet), the
+//     scan (workerHasScan: its stored pages, or the old sidecar), the signature (form101Signature) and, for an Israeli
+//     ID, the ספח page (sefachMissing). All read from data — the stored pages, the signature, a signing — never from a
+//     stored unsigned PDF, which no longer exists (documents plan N4); what the data cannot tell (the old sidecar) is
+//     treated as unknown, not missing.
 //   expiry — w.docExpiry (ID/passport validity) already past → error; within
 //     DOC_EXPIRY_WARN_MONTHS → warning.
-//   failed — w.docUploadFailed (last upload failed) → error.
 export const DOC_EXPIRY_WARN_MONTHS = 3;
 // Worker documents uploaded from the worker card (w.docs):
 // [{id, type, name, fileId, url, mediaType, uploadedAt, expiry:'YYYY-MM-DD'|''}] — a contract has no expiry:
@@ -138,21 +137,63 @@ export function workerDocExpiryMap(w: Rec): Record<string, {level: 'error' | 'wa
   for (const d of currentDocs(w)) { const x = byKey.get(d.type + '|' + d.expiry); if (x) out[String(d.id)] = {level: x.level, text: x.text}; }
   return out;
 }
-/** Whether the worker has a stored Form 101 — its file (`docFileId`), a link kept from before N2b, or a signed set —
- *  read from data, never from a link (N2b, docs/documents-plan.md → N2). */
-export const hasForm101 = (w: { docFileId?: unknown; docUrl?: unknown; signedAt?: unknown } | null | undefined): boolean =>
-  !!(w && (w.docFileId || w.docUrl || w.signedAt));
+/** The worker's scanned pages stored as files (`scanPages`; not the old sidecar). */
+const pageFiles = (w: Rec): Rec[] => (Array.isArray(w.scanPages) ? (w.scanPages as Rec[]).filter(p => p && p.fileId) : []);
+/** Whether the worker has its Form 101 — a signed set, or what the form is built from on request (documents plan N4):
+ *  a scanned page or the signature stored under the worker (or the old sidecar); a file stored before N4 (`docFileId`,
+ *  an older `docUrl`) counts until the migration removes it. Read from data, never from a link. */
+export const hasForm101 = (w: Rec | null | undefined): boolean =>
+  !!(w && (w.signedAt || w.sigFileId || w.assetsFileId || pageFiles(w).length || w.docFileId || w.docUrl));
+/** An unsigned Form 101 stored before N4 that holds what is stored nowhere else: no scanned pages and no sidecar, or
+ *  (no sidecar) a signature with no `sigFileId`, or more extra pages than the stored non-primary pages. The migration
+ *  keeps such a file (scripts/migrate/unsigned_docs.py `kept_in_file`), the app opens it as it is, and its flags
+ *  (`docHasSignature`, `docExtraPages`) stay the statuses' source — the same rule as `kept_in_file` in
+ *  functions/workerdocs.py (kept equal by hand). */
+export function form101KeptInFile(w: Rec | null | undefined): boolean {
+  if (!w || w.signedAt || w.signed || w.signedRequestId || !w.docFileId || w.assetsFileId) return false;
+  const pages = pageFiles(w);
+  if (!pages.length) return true;
+  if (w.docHasSignature === true && !w.sigFileId) return true;
+  const n = w.docExtraPages;
+  return typeof n === 'number' && n > pages.filter(p => !p.primary).length;
+}
+/** Whether the worker's Form 101 carries a signature, from data: a signing or a stored signature → true; a file kept
+ *  from before N4 (`form101KeptInFile`) → its flag (`docHasSignature`); stored pages with no signature → false; the
+ *  old sidecar → the flag its file was stored with, if any; nothing stored → null (not known: not counted as
+ *  missing). */
+export function form101Signature(w: Rec): boolean | null {
+  if (w.signedAt || w.sigFileId) return true;
+  const flag = typeof w.docHasSignature === 'boolean' ? w.docHasSignature : null;
+  if (form101KeptInFile(w) || w.assetsFileId) return flag;
+  if (pageFiles(w).length) return false;
+  return flag;
+}
+/** An Israeli ID's ספח page missing, from data: stored pages with none besides the ID card. A file kept from before
+ *  N4, the old sidecar, or nothing stored: the stored file's count (`docExtraPages === 0`), else not known (false). */
+export function sefachMissing(w: Rec): boolean {
+  if ((w.docType || 'israeli_id') !== 'israeli_id') return false;
+  const pages = pageFiles(w);
+  if (pages.length && !form101KeptInFile(w)) return !pages.some(p => !p.primary);
+  return w.docExtraPages === 0;
+}
+/** When what the worker's Form 101 is made of was last saved — its scanned pages, its signature, its signing (or a
+ *  file stored before N4) — or null. */
+export function form101SavedAt(w: Rec): Date | null {
+  const at = [...pageFiles(w).map(p => p.savedAt), w.sigSavedAt, w.signedAt, w.docSavedAt]
+    .map(x => (x ? new Date(String(x)) : null)).filter((d): d is Date => !!d && !isNaN(d.getTime()));
+  return at.length ? new Date(Math.max(...at.map(d => d.getTime()))) : null;
+}
 
 export function workerDocStatus(w: Rec) {
   const missing: string[] = [];
-  // idMissing: what a new scan supplies (the ID / Passport line's Upload); f101Missing: the Form 101 line's (it is built
-  // on save, the signature drawn in the worker window — a photo supplies neither)
+  // idMissing: what a new scan supplies (the ID / Passport line's Upload); f101Missing: the Form 101 line's (nothing of
+  // it stored yet, the signature drawn in the worker window — a photo supplies neither)
   const idMissing: string[] = [], f101Missing: string[] = [];
   if (!workerDocId(w as Parameters<typeof workerDocId>[0])) { missing.push(tr('ID/passport no.')); idMissing.push(tr('ID/passport no.')); }
   if (!hasForm101(w)) { missing.push(tr('Form 101')); f101Missing.push(tr('Form 101')); }
   if (!workerHasScan(w)) { missing.push(tr('document scan')); idMissing.push(tr('document scan')); }
-  if (w.docHasSignature === false) { missing.push(tr('signature')); f101Missing.push(tr('signature')); }
-  if ((w.docType || 'israeli_id') === 'israeli_id' && w.docExtraPages === 0) { missing.push(tr('ספח (ID appendix)')); idMissing.push(tr('ספח (ID appendix)')); }
+  if (form101Signature(w) === false) { missing.push(tr('signature')); f101Missing.push(tr('signature')); }
+  if (sefachMissing(w)) { missing.push(tr('ספח (ID appendix)')); idMissing.push(tr('ספח (ID appendix)')); }
   // Only a firm with a default contract template expects a contract (state.firmDefaultContract, false until the server says
   // so and for every login that never asks: a supplier's, a client's). Any current contract counts — signed, added or
   // scanned, the documents currentContractDoc reads, here with or without a readable date.
@@ -166,14 +207,12 @@ export function workerDocStatus(w: Rec) {
     if (d < today) expiry = {level: 'error', date: d, text: tr('ID/passport expired {0}', {0: d.toLocaleDateString('en-GB')})};
     else if (d <= warnAt) expiry = {level: 'warn', date: d, text: tr('ID/passport expires {0}', {0: d.toLocaleDateString('en-GB')})};
   }
-  const failed = !!w.docUploadFailed;
   const docExpiries = workerDocExpiries(w);
   const docExpired = docExpiries.find(x => x.level === 'error') || null;
-  const level: 'error' | 'warn' | 'ok' = (failed || (expiry && expiry.level === 'error') || docExpired) ? 'error' : ((missing.length || expiry || docExpiries.length) ? 'warn' : 'ok');
+  const level: 'error' | 'warn' | 'ok' = ((expiry && expiry.level === 'error') || docExpired) ? 'error' : ((missing.length || expiry || docExpiries.length) ? 'warn' : 'ok');
   const lines: string[] = [];
-  if (failed) lines.push(tr('Last upload to {0} failed', {0: DOC_STORE}));
   if (missing.length) lines.push(tr('Missing: {0}', {0: missing.join(', ')}));
   if (expiry) lines.push(expiry.text);
   for (const x of docExpiries) lines.push(x.text);
-  return {level, missing, idMissing, f101Missing, contractMissing, expiry, docExpiries, docExpired, failed, lines};
+  return {level, missing, idMissing, f101Missing, contractMissing, expiry, docExpiries, docExpired, lines};
 }

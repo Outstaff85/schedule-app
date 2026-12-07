@@ -1,7 +1,7 @@
-// The values a Form 101 is built from (functions/main.py `fill_form_101`,
+// The values a Form 101 is built from (the builders of functions/builders/, called by worker_docs and the signing;
 // docs/form101.md): the worker record's fields, the firm's employer block and
-// the signing date — moved out of the page's aiFillForm101 (React migration
-// 8f; the same values in the same shape). Pure: it never draws or calls.
+// the signing date — sent with the preview, Download data and a send to sign (no unsigned Form 101 is stored,
+// documents plan N4). Pure: it never draws or calls.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { workerAddress, workerDocId } from './workers';
 

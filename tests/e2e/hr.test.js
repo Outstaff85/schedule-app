@@ -505,10 +505,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(!ro.newBtn && !ro.save && ro.name && ro.tick && ro.edits === 'editSchedule,editWorkers,editPunches,approveHours,disputeHours,fixHours' && /1 login/.test(ro.count), 'owner: the permission templates read-only, with the firm\'s logins on each ' + JSON.stringify(ro));
   // Sign-out leaves nothing of the firm on the device (purgeDeviceData); a different login signing in on it
   // (an owner's session that ended without Sign out, with unsaved changes left) starts with no cache (adoptLogin).
-  // Kept: the punch page's own history and worker cache (the same origin: a foreman's phone) and a Form 101
-  // rebuild flag (no firm data; the rebuild it promises must still run when that firm is opened).
+  // Kept: the punch page's own history and worker cache (the same origin: a foreman's phone).
   await p.evaluate(() => {
-    localStorage.setItem('form101Regen:tenant-zz', '1');
     localStorage.setItem('punchLog', JSON.stringify([{id: 1, workerId: 'w1', workerName: 'Own punch', type: 'in', ts: new Date().toISOString(), time: '08:00'}]));
     localStorage.setItem('punchWorkers_v1', JSON.stringify({workers: [{id: 'w1', name: 'Own worker', token: 't'}]}));
     localStorage.setItem('schedMgr_v1', JSON.stringify({workers: [{id: 'wOld', name: 'Old unscoped copy'}]}));
@@ -517,11 +515,11 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   await p.waitForSelector('#loginScreen', {state: 'visible', timeout: 15000});
   const purged = await p.evaluate(() => Object.keys(localStorage).filter(k => /^schedMgr_v1|^punchLog:/.test(k)));
   const kept = await p.evaluate(() => {
-    const r = {flag: localStorage.getItem('form101Regen:tenant-zz') === '1', punchLog: /Own punch/.test(localStorage.getItem('punchLog') || ''), punchWorkers: /Own worker/.test(localStorage.getItem('punchWorkers_v1') || '')};
-    localStorage.removeItem('form101Regen:tenant-zz'); localStorage.removeItem('punchLog'); localStorage.removeItem('punchWorkers_v1');
+    const r = {punchLog: /Own punch/.test(localStorage.getItem('punchLog') || ''), punchWorkers: /Own worker/.test(localStorage.getItem('punchWorkers_v1') || '')};
+    localStorage.removeItem('punchLog'); localStorage.removeItem('punchWorkers_v1');
     return r;
   });
-  ok(kept.flag && kept.punchLog && kept.punchWorkers, "sign-out: the punch page's punchLog and worker cache and the Form 101 rebuild flags stay on the device " + JSON.stringify(kept));
+  ok(kept.punchLog && kept.punchWorkers, "sign-out: the punch page's punchLog and worker cache stay on the device " + JSON.stringify(kept));
   await p.evaluate(() => {
     localStorage.setItem('schedMgr_v1_tenant-one', JSON.stringify({workers: [{id: 'wX', name: 'Leaked Owner Worker', clientIds: []}], clients: [{id: 'c1', name: 'Site A'}], suppliers: []}));
     localStorage.setItem('schedMgr_v1_tenant-one_unsaved', String(Date.now()));

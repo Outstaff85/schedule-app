@@ -736,12 +736,12 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(hd.times === '08:30-17:00,08:00-16:30,abc-12:00' && hd.redTime && hd.timeNotSent && hd.serverRefusesTime,
     'upload hours: times in other forms become HH:MM, a day with no times is dropped, a time that is not one is red and nothing is sent ' + JSON.stringify(hd));
   // The worker window's save (docs/workers.md → Saving): closed with nothing changed it writes nothing; an edited
-  // number that another worker has is refused for every login; a rescan that finds a passport builds Form 101 as one.
+  // number that another worker has is refused for every login; a rescan that finds a passport stores its scan as one.
   const ws4 = await p.evaluate(async () => {
-    const r = {}, B = ManagerBridge, keep = {commit: B.commitEdit, regen: B.regenerateDoc, alert: window.alert, upload: window.autoUploadWithRetry};
-    let commits = 0, regens = 0; const alerts = [], uploads = [];
+    const r = {}, B = ManagerBridge, keep = {commit: B.commitEdit, sig: B.saveSignature, alert: window.alert, upload: window.autoUploadWithRetry};
+    let commits = 0, sigs = 0; const alerts = [], uploads = [];
     B.commitEdit = (...a) => { commits++; return keep.commit.apply(B, a); };
-    B.regenerateDoc = () => { regens++; return Promise.resolve(true); };
+    B.saveSignature = () => { sigs++; return Promise.resolve(true); };
     window.alert = m => alerts.push(String(m));
     window.autoUploadWithRetry = async (isId, id) => { uploads.push([isId, id]); return true; };
     const off = () => [0, 1, 2, 3, 4, 5, 6].map(() => ({type: 'off', start: null, end: null}));
@@ -752,10 +752,10 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
       {id: 'wa4s', name: 'Eight Digits', docGiven: 'Eight', docSurname: 'Digits', docId: '33333334', docType: 'israeli_id', clientIds: [], schedule: off()});
     const idx = id => workers.findIndex(w => w.id === id), rec = id => workers[idx(id)];
     try {
-      // 1. opened and closed: no save, no start date of today, no Form 101 rebuild
+      // 1. opened and closed: no save, no start date of today, nothing stored
       openEditWorker(idx('wa4n')); await T.tick(50);
       await saveWorker({auto: true}); await T.tick(100);
-      r.noop = commits === 0 && regens === 0 && !rec('wa4n').startDate && !document.getElementById('workerOverlay').classList.contains('open');
+      r.noop = commits === 0 && sigs === 0 && uploads.length === 0 && !rec('wa4n').startDate && !document.getElementById('workerOverlay').classList.contains('open');
       // 2. an edited number (typed without its leading 0) that worker B has: refused, the record keeps its number
       openEditWorker(idx('wa4a')); await T.tick(50);
       T.fill('wDocId', '22222222'); await T.tick(20);
@@ -766,9 +766,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
       openEditWorker(idx('wa4s')); await T.tick(50);
       T.fill('wPhone', '0501234567'); await T.tick(20);
       await saveWorker({auto: true}); await T.tick(100);
-      r.keepId = commits === 1 && rec('wa4s').docId === '33333334' && rec('wa4s').phone === '0501234567';
+      r.keepId = commits === 1 && rec('wa4s').docId === '33333334' && rec('wa4s').phone === '0501234567' && sigs === 0 && uploads.length === 0;
       closeModal('workerOverlay');
-      // 3. a worker added by hand (Israeli ID), rescanned: the passport found builds a passport Form 101 and the type is kept
+      // 3. a worker added by hand (Israeli ID), rescanned: the passport found is stored as its scan and the type is kept
       window.__aiRescanWorkerId = 'wa4p';
       openWorkerModalFromScan({type: 'passport', given: 'HAND', surname: 'ADDED', passportNo: 'AB1234567'});
       await T.tick(100);
@@ -783,7 +783,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
       r.idEmpty = !(document.getElementById('wMaritalStatus') || {}).dataset?.value;
       closeModal('workerOverlay');
     } finally {
-      B.commitEdit = keep.commit; B.regenerateDoc = keep.regen; window.alert = keep.alert; window.autoUploadWithRetry = keep.upload;
+      B.commitEdit = keep.commit; B.saveSignature = keep.sig; window.alert = keep.alert; window.autoUploadWithRetry = keep.upload;
       window.__aiRescannedWorkerId = null; window.__aiRescanWorkerId = null;
       document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
       for (const id of ['wa4n', 'wa4a', 'wa4b', 'wa4p', 'wa4s']) { const i = idx(id); if (i >= 0) workers.splice(i, 1); }
@@ -792,10 +792,10 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.alerts = alerts; r.uploads = uploads;
     return r;
   });
-  ok(ws4.noop, 'worker window: opened and closed with nothing changed — nothing saved, no start date set, no Form 101 rebuild ' + JSON.stringify(ws4));
+  ok(ws4.noop, 'worker window: opened and closed with nothing changed — nothing saved, no start date set, nothing stored ' + JSON.stringify(ws4));
   ok(ws4.dup, 'worker window: an edited document number that another worker has is refused (the number matched without its leading 0) ' + JSON.stringify(ws4));
-  ok(ws4.keepId, 'worker window: an older 8-digit ID is kept as stored when another field is edited (no new signature asked) ' + JSON.stringify(ws4));
-  ok(ws4.passport, 'worker window: a hand-added worker rescanned with a passport builds Form 101 as a passport and keeps the type ' + JSON.stringify(ws4));
+  ok(ws4.keepId, 'worker window: an older 8-digit ID is kept as stored when another field is edited (no new signature asked, no Form 101 stored or rebuilt) ' + JSON.stringify(ws4));
+  ok(ws4.passport, 'worker window: a hand-added worker rescanned with a passport stores its scan as a passport and keeps the type ' + JSON.stringify(ws4));
   ok(ws4.single && ws4.idEmpty, 'worker window: a new worker from a foreign passport is single (רווק) unless set; from an ID card the status is left for its ספח ' + JSON.stringify(ws4));
   // Scan again from the worker modal: typed values stay, empty ones take the scan's
   const rs = await p.evaluate(async () => {
@@ -1634,7 +1634,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   // A worker whose only missing document is the signature: its notice's action opens the worker window (the signature pad), not the camera.
   const so = await p.evaluate(async () => {
     const w = workers[1], keep = JSON.stringify(w);
-    Object.assign(w, {docId: w.docId || '123456782', docUrl: 'https://x/f.pdf', scanPages: [{fileId: 'tenants/tenant-one/workers/' + w.id + '/pages/p.jpg', kind: 'id_front', primary: true}], docExtraPages: 1, docHasSignature: false});
+    // from data (documents plan N4): the ID card and its ספח stored, no signature
+    Object.assign(w, {docId: w.docId || '123456782', scanPages: [{fileId: 'tenants/tenant-one/workers/' + w.id + '/pages/p.jpg', kind: 'id_front', primary: true},
+      {fileId: 'tenants/tenant-one/workers/' + w.id + '/pages/s.jpg', kind: 'sefach'}], sigFileId: '', docFileId: '', assetsFileId: ''});
     const n = workerNotices(w).find(x => x.title === 'Missing documents');
     const r = {detail: n && n.detail, label: n && n.act && n.act.label};
     if (n && n.act) { n.act.fn(); await T.tick(300); }
@@ -1647,15 +1649,16 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(so.detail === 'signature' && so.label === 'Sign' && so.window && so.noScanner,
     'notices: only the signature missing — Sign opens the worker window, not the scanner ' + JSON.stringify(so));
   // The worker window's Documents section (docs/workers.md → Documents): the ID / Passport line shows only the ID's own
-  // problems (red expired or failed, amber missing or expiring, Upload for any of them — a 2-digit year counts too);
-  // the Form 101 line its own (Sign when only the signature is missing); every file of a multi-file document warns;
-  // the document lines page by 10.
+  // problems (red expired, amber missing or expiring, Upload for any of them — a 2-digit year counts too);
+  // the Form 101 line its own, from data (Sign when only the signature is missing; nothing stored yet); every file of a
+  // multi-file document warns; the document lines page by 10.
   const dsx = await p.evaluate(async () => {
     const i = 1, w = workers[i]; window.__dsKeep = JSON.stringify(w);
     const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return localYMD(d); };
     const dmy = n => { const d = new Date(); d.setDate(d.getDate() + n); return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear(); };
-    const full = {docId: w.docId || '123456782', docUrl: 'https://x/f.pdf', scanPages: [{fileId: 'tenants/tenant-one/workers/' + w.id + '/pages/p.jpg', kind: 'id_front', primary: true}],
-      docType: 'israeli_id', docExtraPages: 1, docHasSignature: true, docUploadFailed: false, docExpiry: '', docs: []};
+    const P = 'tenants/tenant-one/workers/' + w.id + '/';
+    const full = {docId: w.docId || '123456782', scanPages: [{fileId: P + 'pages/p.jpg', kind: 'id_front', primary: true}, {fileId: P + 'pages/s.jpg', kind: 'sefach'}],
+      sigFileId: P + 'signature/s.png', docFileId: '', assetsFileId: '', docType: 'israeli_id', docExpiry: '', docs: []};
     const row = k => document.querySelector(`#workerModal [data-testid="editor-doc"][data-doc="${k}"]`);
     const look = async more => {
       document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(80);
@@ -1670,9 +1673,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.expiring = await look({docExpiry: dmy(20)});
     r.twoDigit = await look({docExpiry: dmy(-3).slice(0, 6) + dmy(-3).slice(8)});
     r.isoShort = parseDocDate('2027-2-1') && localYMD(parseDocDate('2027-2-1'));
-    r.failed = await look({docUploadFailed: true});
-    r.sig = await look({docHasSignature: false});
-    r.noF101 = await look({docUrl: '', docFileId: '', signedAt: ''});
+    r.sig = await look({sigFileId: ''});
+    r.noSefach = await look({scanPages: full.scanPages.slice(0, 1)});
+    r.noF101 = await look({scanPages: [], sigFileId: '', docUrl: '', docFileId: '', signedAt: ''});
     const at = new Date().toISOString();
     const visa = id => ({id, type: 'visa', name: id + '.jpg', fileId: 'f', url: 'u', mediaType: 'image/jpeg', uploadedAt: at, expiry: day(-2)});
     await look({docs: [visa('vfront'), visa('vback')]});
@@ -1688,9 +1691,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   });
   const OK = 'var(--ok)', WARN = 'var(--warn)', BAD = 'var(--bad)';
   ok(dsx.ok === OK + ' / ' + OK && dsx.expired === BAD + '+upload / ' + OK && dsx.expiring === WARN + '+upload / ' + OK && dsx.twoDigit === BAD + '+upload / ' + OK
-    && dsx.isoShort === '2027-02-01' && dsx.failed === BAD + '+upload / ' + OK && dsx.sig === OK + ' / ' + WARN + '+sign' && dsx.noF101 === OK + ' / ' + WARN
+    && dsx.isoShort === '2027-02-01' && dsx.sig === OK + ' / ' + WARN + '+sign' && dsx.noSefach === WARN + '+upload / ' + OK && dsx.noF101 === WARN + '+upload / ' + WARN
     && dsx.map === 'vback,vfront' && dsx.renews === 2 && dsx.paged === 10 && dsx.more,
-    'worker window → Documents: the ID line red / amber with Upload for its own expiry, failure or gap (a 2-digit year read), the Form 101 line amber with Sign for the signature, '
+    'worker window → Documents: the ID line red / amber with Upload for its own expiry or gap (a 2-digit year read; the ספח from the stored pages), the Form 101 line amber with Sign for the signature (from data), amber with nothing stored, '
     + 'both files of a visa warn with Renew, the lines page by 10 ' + JSON.stringify(dsx));
   // Renew opens Add document on the row's type; an upload from the worker window goes back to it (no card over it),
   // its new document listed at once.
@@ -1866,17 +1869,20 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   await p.evaluate(async () => { ManagerBridge.removeDocs('w1', ['dv']); closeModal('workerCardOverlay'); await T.tick(100); });
   ok(wfo.status === 200 && /application\/pdf/.test(wfo.type || '') && wfo.body === 'application/pdf %PDF-1.4 visa' && wfo.popup,
     'worker documents: Open goes through worker_docs `file` (no token link) and opens the stored file in a new tab ' + JSON.stringify(wfo));
-  // Scan pages (docs/contracts.md → Scanned pages, D1): each page its own JPEG, the signature a PNG.
-  await p.route(/cloudfunctions\.net\/fill_form_101$/, r => r.fulfill({status: 200, contentType: 'application/json',
-    body: JSON.stringify({pdfBase64: btoa('%PDF-1.4 test'), fileName: 'f101.pdf', firmMissing: []})}));
+  // Scan pages (docs/contracts.md → Scanned pages, D1): each page its own JPEG, the signature a PNG. No Form 101 is built
+  // or stored on the way (documents plan N4): fill_form_101 is never called, no docFileId / docUrl is written.
+  const f101Calls = [];
+  await p.route(/cloudfunctions\.net\/fill_form_101$/, r => { f101Calls.push(r.request().postData() || ''); return r.fulfill({status: 410, contentType: 'application/json',
+    headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify({error: 'E_RELOAD'})}); });
   const sp = await p.evaluate(async ([jpg, jpg2]) => {
     const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
     const load = async ids => (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerPages', fileIds: ids})})).json();
     // saveScanPages deletes the replaced files (and the old sidecar) without awaiting it: poll up to ~5 s
     const settle = async f => { for (let i = 0; i < 25; i++) { if (await f()) return true; await new Promise(res => setTimeout(res, 200)); } return !!(await f()); };
     const id = 'wpages' + Date.now();
-    workers.push({id, name:'Pages Test', docType:'israeli_id', docGiven:'Pages', docSurname:'Test', clientIds:[], schedule:[]});
+    workers.push({id, name:'Pages Test', docType:'israeli_id', docGiven:'Pages', docSurname:'Test', docId:'123456782', clientIds:[], schedule:[]});
     const w = () => workers.find(x => x.id === id);
+    const noDoc = () => !w().docFileId && !w().docUrl && !w().docSavedAt && w().docHasSignature === undefined && w().docExtraPages === undefined && w().docUploadFailed === undefined;
     // 1. a new worker from a scan: the front, the ספח and the signature
     window.__aiScanImage = {b64: jpg, mediaType:'image/jpeg', kind:'id_front'};
     window.__aiPacketOtherPages = [{b64: jpg2, mediaType:'image/jpeg', kind:'sefach'}];
@@ -1884,7 +1890,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     const ok1 = await autoUploadWithRetry(true, id);
     const r = {ok1, kinds: (w().scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join(','), sig: !!w().sigFileId && !!w().sigSavedAt,
       noSidecar: !w().assetsFileId, paths: (w().scanPages || []).every(x => /\/workers\/wpages\d+\/pages\/\d+-\d-(id_front|sefach)\.jpg$/.test(x.fileId)),
-      sigPath: /\/signature\/\d+-signature\.png$/.test(w().sigFileId || ''), hasSig: w().docHasSignature, extra: w().docExtraPages};
+      sigPath: /\/signature\/\d+-signature\.png$/.test(w().sigFileId || ''), noDoc1: noDoc(),
+      status: workerDocStatus(w()).f101Missing.join() + '|' + workerDocStatus(w()).idMissing.join()};
     const first = w().scanPages.slice(), firstSig = w().sigFileId;
     const back = await load([...first.map(x => x.fileId), firstSig]);
     r.back = back.ok && back.pages.length === 3 && back.pages[0].b64 === jpg && back.pages[1].b64 === jpg2 && back.pages[2].mediaType === 'image/png' && back.pages[2].b64 === PNG;
@@ -1893,22 +1900,22 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     window.__aiPacketOtherPages = [];
     const ok2 = await autoUploadWithRetry(true, id);
     const now = w().scanPages;
-    r.rescan = ok2 && now.length === 2 && now[0].fileId !== first[0].fileId && now[1].fileId === first[1].fileId && w().sigFileId === firstSig && w().docHasSignature === true;
+    r.rescan = ok2 && now.length === 2 && now[0].fileId !== first[0].fileId && now[1].fileId === first[1].fileId && w().sigFileId === firstSig && noDoc();
     r.oldFrontGone = await settle(async () => { const gone = await load([first[0].fileId]); return gone.ok && gone.missing.length === 1; });
-    // 3. a worker still on the old sidecar is split into pages on its rebuild; the sidecar goes
+    // 3. a worker still on the old sidecar: a signature drawn for it splits the sidecar into pages (the sidecar deleted)
     window.__aiScanImage = null; window.__aiPacketOtherPages = [];
     const a = await uploadWorkerFile({action:'saveWorkerAssets', workerId:id, scanB64:jpg, scanMediaType:'image/jpeg', sigPng:'data:image/png;base64,' + PNG, extraPages:[{b64:jpg2, mediaType:'image/jpeg'}], fileNameBase:'x'}, ()=>{});
     const before = w().scanPages.map(x => x.fileId).concat(w().sigFileId);
     delete w().scanPages; delete w().sigFileId; delete w().sigSavedAt; w().assetsFileId = a.id;
     // the card's field search reads the old sidecar too
     r.legacyRead = !!(await ManagerBridge.findScanFields(id, ['city'], 'israeli_id'));
-    const ok3 = await regenerateWorkerDoc(id);
+    const ok3 = await storeWorkerSignature(id, 'data:image/png;base64,' + PNG);
     const sidecarGone = await settle(async () => (await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerAssets', fileId:a.id})})).json()).error === 'File not found');
     r.split = ok3 && !w().assetsFileId && (w().scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join(',') === 'id_front*,other' && !!w().sigFileId && sidecarGone;
-    // the split pages are readable; a rebuild of a split worker reads them and stores nothing new
-    const keep = w().scanPages.map(x => x.fileId).join();
-    const ok4 = await regenerateWorkerDoc(id);
-    r.rebuild = ok4 && w().scanPages.map(x => x.fileId).join() === keep;
+    // a signature drawn again keeps the split pages as they are and replaces only the signature
+    const keep = w().scanPages.map(x => x.fileId).join(), sig1 = w().sigFileId;
+    const ok4 = await storeWorkerSignature(id, 'data:image/png;base64,' + PNG);
+    r.sigAgain = ok4 && w().scanPages.map(x => x.fileId).join() === keep && !!w().sigFileId && w().sigFileId !== sig1 && noDoc();
     r.newRead = !!(await ManagerBridge.findScanFields(id, ['city'], 'israeli_id'));
     // 4. deleting the worker deletes its pages and signature
     const all = w().scanPages.map(x => x.fileId).concat(w().sigFileId);
@@ -1919,45 +1926,33 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.before = before.length;
     return r;
   }, [JPG, JPG2]);
-  await p.unroute(/cloudfunctions\.net\/fill_form_101$/);
-  // A background rebuild while a merged save replaces every worker object (applyData): the new PDF's link
-  // lands on the worker the list holds now, not on the replaced object (which the save would drop).
-  await p.route(/cloudfunctions\.net\/fill_form_101$/, async r => { await sleep(1500); await r.fulfill({status: 200, contentType: 'application/json',
-    body: JSON.stringify({pdfBase64: btoa('%PDF-1.4 test'), fileName: 'f101.pdf', firmMissing: []})}); });
+  // A signature still uploading while a merged save replaces every worker object (applyData): it lands on the worker
+  // the list holds now, not on the replaced object (which the save would drop).
+  const slowSig = async r => { await sleep(1500); await r.continue(); };
+  await p.route(/:9199\/v0\/b\/[^?]+\/o\?.*signature/, slowSig);
   const rpl = await p.evaluate(async () => {
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
     const id = 'wrepl' + Date.now();
-    workers.push({id, name: 'Replaced Test', docType: 'israeli_id', docGiven: 'Replaced', docSurname: 'Test', clientIds: [], schedule: [], docFileId: 'old-file', docUrl: 'https://old.example/f.pdf'});
-    const run = regenerateWorkerDoc(id);
+    workers.push({id, name: 'Replaced Test', docType: 'israeli_id', docGiven: 'Replaced', docSurname: 'Test', clientIds: [], schedule: []});
+    const run = storeWorkerSignature(id, 'data:image/png;base64,' + PNG);
     await T.tick(400);
     applyData(JSON.parse(JSON.stringify(getDataObj())));
     const done = await run;
     const w = workers.find(x => x.id === id);
-    const r = {done, file: !!w.docFileId && w.docFileId !== 'old-file', noNewUrl: w.docUrl === 'https://old.example/f.pdf', at: !!w.docSavedAt, type: w.docType};
+    const r = {done, sig: /\/signature\//.test(w.sigFileId || ''), at: !!w.sigSavedAt, noDoc: !w.docFileId && !w.docUrl};
     ManagerBridge.deleteWorkers([id]);
     await T.until(() => !workers.some(x => x.id === id), 5000);
     return r;
   });
+  await p.unroute(/:9199\/v0\/b\/[^?]+\/o\?.*signature/, slowSig);
   await p.unroute(/cloudfunctions\.net\/fill_form_101$/);
-  // A page the build could not place (fill_form_101's X-Dropped): the app says so.
-  await p.route(/cloudfunctions\.net\/fill_form_101$/, r => r.fulfill({status: 200, contentType: 'application/json',
-    headers: {'X-Dropped': '2', 'Access-Control-Expose-Headers': 'X-Dropped', 'Access-Control-Allow-Origin': '*'},
-    body: JSON.stringify({pdfBase64: btoa('%PDF-1.4 test'), fileName: 'f101.pdf'})}));
-  const dropNote = await p.evaluate(async () => {
-    const id = 'wdrop' + Date.now(), toastEl = document.getElementById('toast'), notes = [];
-    const seen = new MutationObserver(() => notes.push(toastEl.textContent)); seen.observe(toastEl, {childList: true, subtree: true, characterData: true});
-    workers.push({id, name: 'Dropped Test', docType: 'israeli_id', docGiven: 'Dropped', docSurname: 'Test', clientIds: [], schedule: [], docFileId: 'old-file', docUrl: 'https://old.example/f.pdf'});
-    await regenerateWorkerDoc(id); await T.tick(200); seen.disconnect();
-    ManagerBridge.deleteWorkers([id]);
-    await T.until(() => !workers.some(x => x.id === id), 5000);
-    return notes.join(' | ');
-  });
-  await p.unroute(/cloudfunctions\.net\/fill_form_101$/);
-  ok(/2 scanned pages could not be placed/.test(dropNote), 'form 101: a page the build left out of the stored form is told in a note ' + dropNote);
-  ok(rpl.done && rpl.file && rpl.noNewUrl && rpl.at && rpl.type === 'israeli_id', 'form 101: a rebuild finishing after a merged save replaced the worker objects writes the new PDF onto the live worker ' + JSON.stringify(rpl));
-  ok(sp.ok1 && sp.kinds === 'id_front*,sefach' && sp.sig && sp.noSidecar && sp.paths && sp.sigPath && sp.hasSig === true && sp.extra === 1 && sp.back,
+  ok(rpl.done && rpl.sig && rpl.at && rpl.noDoc, 'scan pages: a signature saved while a merged save replaced the worker objects lands on the live worker ' + JSON.stringify(rpl));
+  ok(sp.ok1 && sp.kinds === 'id_front*,sefach' && sp.sig && sp.noSidecar && sp.paths && sp.sigPath && sp.back,
     'scan pages: a new worker from a scan stores each page as its own JPEG (with its kind, the ID card first) and the signature as a PNG, read back in one call ' + JSON.stringify(sp));
+  ok(sp.noDoc1 && f101Calls.length === 0 && sp.status === '|',
+    'scan pages: no Form 101 is built or stored (no fill_form_101 call, no docFileId / docUrl / flags); its status comes from the stored pages and signature ' + JSON.stringify({sp, f101Calls: f101Calls.length}));
   ok(sp.rescan && sp.oldFrontGone, 'scan pages: a rescan of the front keeps the stored ספח and signature, the replaced front is deleted ' + JSON.stringify(sp));
-  ok(sp.legacyRead && sp.split && sp.rebuild && sp.newRead, 'scan pages: a worker on the old sidecar is read, and split into pages on its rebuild (the sidecar deleted); a later rebuild reads the pages ' + JSON.stringify(sp));
+  ok(sp.legacyRead && sp.split && sp.sigAgain && sp.newRead, 'scan pages: a worker on the old sidecar is read, and split into pages when a signature is saved for it (the sidecar deleted); a signature drawn again keeps the pages ' + JSON.stringify(sp));
   ok(sp.deleted, 'scan pages: deleting the worker deletes its pages and signature ' + JSON.stringify(sp));
   // Contract templates (docs/contracts.md → Contract templates, D2): Admin → Contract templates, a PDF made light, its marks, the sample, Save.
   const cpdf2 = Buffer.from(await (await fetch('http://127.0.0.1:5055/contractPdf', {method: 'POST'})).arrayBuffer());
@@ -2060,29 +2055,30 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     const w = workers.find(x => x.id === 'w1');
     const signedDoc = (w.docs || []).find(d => d.signed);
     const r = {docFile: /\/form101\//.test(w.docFileId || ''), noUrl: !w.docUrl, contract: !!signedDoc && /\/docs\//.test(signedDoc.fileId) && !signedDoc.url, signedAt: !!w.signedAt, signDate: w.signDate, sig: /\/signature\//.test(w.sigFileId || '')};
-    const before = w.docFileId;
-    r.regen = await regenerateWorkerDoc('w1');
-    r.kept = w.docFileId === before;
+    // a signature drawn later for a signed worker changes nothing: its signing's signature and Form 101 stay
+    const before = w.docFileId, sigBefore = w.sigFileId;
+    r.regen = await storeWorkerSignature('w1', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+    r.kept = w.docFileId === before && w.sigFileId === sigBefore;
     openWorkerCard(workers.findIndex(x => x.id === 'w1')); await T.tick(200);
     r.chip = (document.querySelector('[data-testid="card-sign-state"]') || {}).innerText || '';
     closeModal('workerCardOverlay');
     return r;
   });
   ok(sgTook.docFile && sgTook.noUrl && sgTook.contract && sgTook.signedAt && sgTook.sig && sgTook.regen && sgTook.kept && /Signed/.test(sgTook.chip),
-    'signing: the manager app puts the signed Form 101 and contract on the worker (and the signature); a rebuild leaves the signed Form 101 as it is; the card says Signed with the date ' + JSON.stringify(sgTook));
+    'signing: the manager app puts the signed Form 101 and contract on the worker (and the signature); a signature drawn later leaves them as they are; the card says Signed with the date ' + JSON.stringify(sgTook));
   // A firm with a default contract template expects a contract: Missing and Documents incomplete, the signed, added or scanned one counting.
   const ctMiss = await p.evaluate(async () => {
     await ManagerBridge.reloadSignRequests();
     const w = workers[1], keep = JSON.stringify(w);
-    const full = {docId: '123456782', docUrl: 'https://x/f.pdf', scanPages: [{fileId: 'x/p.jpg', kind: 'id_front', primary: true}], docExtraPages: 1, docHasSignature: true, docExpiry: '', docUploadFailed: false};
+    const full = {docId: '123456782', scanPages: [{fileId: 'x/p.jpg', kind: 'id_front', primary: true}, {fileId: 'x/s.jpg', kind: 'sefach'}], sigFileId: 'x/s.png', docExpiry: ''};
     Object.assign(w, full, {docs: []});
     const st = workerDocStatus(w), n = workerNotices(w).find(x => x.title === 'Missing documents');
     const r = {missing: st.missing.join(), level: st.level, line: st.lines.join(), act: n && n.act && n.act.label};
     const counted = t => { w.docs = [{id: 'dx', type: 'contract', name: 'c', uploadedAt: '2026-01-01T00:00:00.000Z', ...t}]; return workerDocStatus(w).missing.length; };
     r.signed = counted({signed: true}); r.added = counted({}); r.noDate = counted({uploadedAt: ''});
     w.docs = [];
-    // a saved Form 101 with no signature and no contract: Sign, as with the signature alone; the Missing line names both
-    Object.assign(w, {docHasSignature: false});
+    // stored pages with no signature and no contract: Sign, as with the signature alone; the Missing line names both
+    Object.assign(w, {sigFileId: ''});
     const n2 = workerNotices(w).find(x => x.title === 'Missing documents');
     r.both = {act: n2 && n2.act && n2.act.label, detail: n2 && n2.detail};
     Object.keys(w).forEach(k => delete w[k]); Object.assign(w, JSON.parse(keep));
@@ -2934,8 +2930,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   const wp = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     const w1 = workers.find(w => w.id === 'w1');
-    window.__wpKeep = {failed: w1.docUploadFailed, status: w1.status};
-    w1.docUploadFailed = true;
+    window.__wpKeep = {failed: w1.contractUploadFailed, status: w1.status};
+    w1.contractUploadFailed = true;
     // A clean start: an earlier step's window (the worker form opened from a card) can still be on its way back
     // (__returnTo brings the card back ~60 ms after it closes) and would open the card under this step.
     await wait(300);
@@ -2960,7 +2956,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     // closing the card brings the notices sheet back; on a slow runner that takes longer than a fixed 200 ms, so up to 3 s
     closeModal('workerCardOverlay');
     for (let i = 0; i < 20 && !document.getElementById('noticesOverlay').classList.contains('open'); i++) await wait(150);
-    r.backToNotices = document.getElementById('noticesOverlay').classList.contains('open'); closeModal('noticesOverlay'); w1.docUploadFailed = window.__wpKeep.failed;
+    r.backToNotices = document.getElementById('noticesOverlay').classList.contains('open'); closeModal('noticesOverlay'); if (window.__wpKeep.failed === undefined) delete w1.contractUploadFailed; else w1.contractUploadFailed = window.__wpKeep.failed;
     workers.push({id:'wtmp', name:'Temp Worker Del', colorIdx:1, clientIds:[], schedule:[]}); render(); await wait(100);
     return r;
   });
@@ -2986,7 +2982,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   await p.click('[data-testid="sel-vacation"]'); await sleep(150);
   wp.vac = await p.evaluate(sel => workers.find(w => w.id === 'w1').status === 'vacation' && !document.querySelector('[data-testid="select-bar"]') && /^Select$/.test(document.querySelector(sel).innerText.trim()), wsel);
   await p.evaluate(() => { workers.find(w => w.id === 'w1').status = window.__wpKeep.status; render(); autoSave(); });
-  ok(wp.chip === 'red' && wp.more && wp.bar === 'var(--red)' && wp.sheet && wp.notices.includes('Upload failed') && wp.head === 'Avi Cohen' && wp.card && wp.backToNotices, 'worker plate: a red notice chip opens the notices sheet; "Open worker card" opens the card, closing it goes back to the sheet ' + JSON.stringify(wp));
+  ok(wp.chip === 'red' && wp.more && wp.bar === 'var(--red)' && wp.sheet && wp.notices.includes('Contract not saved') && wp.head === 'Avi Cohen' && wp.card && wp.backToNotices, 'worker plate: a red notice chip opens the notices sheet; "Open worker card" opens the card, closing it goes back to the sheet ' + JSON.stringify(wp));
   ok(wp.onePage && wp.hoursStatus && wp.edit, 'worker card: one page — no Info / Docs / Hours switch; the facts, the Documents and Hours sent boxes and the documents box all on it; one Edit button ' + JSON.stringify({onePage: wp.onePage, hoursStatus: wp.hoursStatus, edit: wp.edit}));
   ok(wp.menu === 'Edit,Open card,Pay,Punch link,Delete' && wp.pendingHidden && wp.stillThere && wp.undone && wp.leftOut && wp.notYet && wp.deleted, 'workers: Delete never asks — Undo keeps the worker, otherwise it is removed after 5 s ' + JSON.stringify(wp));
   ok(wp.selHead && wp.selOn && wp.sel === '1 selected' && wp.vac, 'workers: a Select button, boxes only after it; a tick, the bulk bar sets Vacation and Select ends ' + JSON.stringify({selHead: wp.selHead, selOn: wp.selOn, sel: wp.sel, vac: wp.vac}));
@@ -3969,8 +3965,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   const tabTo = async label => { await p.click(`[data-testid="shell-menu"] button:has-text("${label}")`); await sleep(250); };
   const sched = () => JSON.parse((supReplies.filter(x => x.action === 'loadSchedule').pop() || {text: '{}'}).text);
   const s0 = sched();
-  ok((s0.workers || []).length === 1 && s0.workers[0].name === 'Avi Cohen' && !('token' in s0.workers[0]) && !('docUrl' in s0.workers[0]) && s0.workers[0].hourlyRate === 50 && s0.showPay === true
-    && !JSON.stringify(s0.clients).includes('billRate') && !supReplies.some(x => /tok-|billRate|gpsAccuracy|"lat"/.test(x.text)), 'supplier: own worker only; no token or file link; sees pay by default (own rate), never client billing or GPS');
+  ok((s0.workers || []).length === 1 && s0.workers[0].name === 'Avi Cohen' && !('token' in s0.workers[0]) && !['docUrl', 'docFileId', 'sigFileId', 'scanPages', 'assetsFileId', 'docs'].some(k => k in s0.workers[0]) && s0.workers[0].hourlyRate === 50 && s0.showPay === true
+    && !JSON.stringify(s0.clients).includes('billRate') && !supReplies.some(x => /tok-|billRate|gpsAccuracy|"lat"|\/form101\/|\/signature\//.test(x.text)), 'supplier: own worker only; no token or file link; sees pay by default (own rate), never client billing or GPS');
   const s_sp0 = await p.evaluate(() => ({tabs: [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim()).join()}));
   ok(s_sp0.tabs === 'Today,Workers,Commission,Hours', 'supplier: its tabs in the manager frame (Hours with an hours tick) ' + JSON.stringify(s_sp0));
   // Dashboard: figures (on site, my workers, punches today) and today's punches.
@@ -4150,7 +4146,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     tabs: [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim()).join(), plate: !!document.querySelector('[data-day-key] .og-plate')}));
   const avi = await p.evaluate(() => [...document.querySelectorAll('[data-day-key]')].map(d => d.dataset.dayKey).find(k => k.startsWith('w1|')));
   const acts = await menuOf(avi); await p.keyboard.press('Escape'); await sleep(150);
-  ok(cp.workers.includes('Avi Cohen') && acts.join() === 'Approve this day,Dispute this day,Propose a fix' && hoursReplies.length >= 1 && !/₪|Agency|hourlyRate|billRate|gpsAccuracy|"dist"|tok-|supplier|docUrl|0501/i.test(cp.text + hoursReplies.join('')),
+  ok(cp.workers.includes('Avi Cohen') && acts.join() === 'Approve this day,Dispute this day,Propose a fix' && hoursReplies.length >= 1 && !/₪|Agency|hourlyRate|billRate|gpsAccuracy|"dist"|tok-|supplier|docUrl|docFileId|sigFileId|scanPages|\/form101\/|\/signature\/|0501/i.test(cp.text + hoursReplies.join('')),
     'client: only hours of its workers, per-day approve / dispute / fix under ⋮ — no money, supplier, GPS, files or tokens ' + JSON.stringify({workers: cp.workers, acts, replies: hoursReplies.length}));
   ok(cp.inApp && cp.workersLoaded === 0 && cp.tabs === 'Hours' && /Site B/.test(cp.text) && cp.plate, 'client: in the manager app with one tab, Hours (its client named on top), no firm data, days as plates ' + JSON.stringify({inApp: cp.inApp, w: cp.workersLoaded, tabs: cp.tabs, plate: cp.plate}));
   // Select mode: Select shows the tick boxes, a tap ticks a day, the glass bar approves the ticked days.

@@ -57,8 +57,7 @@ export function STORAGE_KEY(): string {
 // the next login never sees (or saves back) what the last one was allowed to
 // see. Kept: the punch page's own keys (its history 'punchLog', its worker
 // cache 'punchWorkers_v1', src/punch/core.ts — the same origin, a foreman's
-// phone may hold both) and the Form 101 rebuild flags (form101Regen:<firm>:
-// no firm data, and the rebuild they promise must still run). The firm-wide
+// phone may hold both). The firm-wide
 // 'punchLog' older manager builds wrote is removed once (SHARED_PUNCHLOG_DONE).
 export const LAST_UID_KEY = 'schedMgr_lastUid';
 const SHARED_PUNCHLOG_DONE = 'schedMgr_sharedPunchLogCleared';

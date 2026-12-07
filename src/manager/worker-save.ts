@@ -3,13 +3,14 @@
 // outside (auto): an edit with nothing changed just closes; an empty name
 // closes without saving (an edit says so, a new worker is not created). It
 // reads the form, guards against a second record for the same document
-// number, then updates the worker (rebuilding the Form 101 when a field
-// printed on it changed or a signature was drawn) or adds the new one and
-// builds its Form 101 while the window shows the progress. The page's data and
-// uploads come through the bridge.
+// number, then updates the worker or adds the new one, and stores what a scan
+// of this session or the signature pad gave it (the pages and the signature)
+// while the window shows the progress. No Form 101 is stored: it is built on
+// request from the record and those files (documents plan N4). The page's data
+// and uploads come through the bridge.
 import { tr } from '@/lib/i18n';
 import type { Child, DayShift, ManagerBridge, WorkerRecord } from './bridge';
-import { commonFields, docIdKey, form101Changed, keepStoredDocId, mergeIntoDuplicate, sameFields, workerDocId, type WorkerForm } from './worker';
+import { commonFields, docIdKey, keepStoredDocId, mergeIntoDuplicate, sameFields, workerDocId, type WorkerForm } from './worker';
 
 export type EditorState = { values: WorkerForm; clientIds: string[]; children: Child[]; roster: DayShift[] | null; sig: string | null };
 
@@ -55,7 +56,7 @@ export async function saveWorker(api: ManagerBridge, o: {
       editId = dup.id;
       // No HR picked in the form: the existing worker keeps its HR.
       if (!values.hrId) hrPicked = undefined;
-      // A live scan in this session → the Form 101 is built from the fresh images.
+      // A live scan in this session → its pages are stored on that worker.
       if (api.liveScan()) api.setRescanned(dup.id);
     }
   }
@@ -80,36 +81,32 @@ export async function saveWorker(api: ManagerBridge, o: {
     const isId = (fields.docType || prev.docType || 'israeli_id') !== 'passport';
     // Closed with nothing changed: nothing to save.
     if (o.auto && sameFields(fields, prev) && !sig && (hrPicked === undefined || (prev.hrId || null) === hrPicked) && api.rescannedId() !== prev.id) { close(); return; }
-    const changed = form101Changed(prev, { ...prev, ...fields });
     api.commitEdit(editId, fields, hrPicked);
     api.toast(tr('{0} updated!', { 0: name }));
-    // A fresh rescan of this worker in this session: the PDF is rebuilt from the new photos.
+    // A fresh rescan of this worker in this session: its new pages (and a signature drawn) are stored.
     const justRescanned = api.rescannedId() === editId;
     api.setRescanned(null);
     if (justRescanned) {
       api.sendScanDocument(editId, fields); // the scan with what the user saved, for the field reader model (H8a)
-      o.progress(tr('Building the PDF, please do not close…'), 0);
       await api.uploadForm101(isId, editId, sig ?? undefined);
       close();
       return;
     }
     close();
-    // Otherwise from the stored pages (the scan in memory could be another worker's).
-    // A worker with signed documents: they are never built again — a change waits for a new signing (docs/contracts.md).
-    if ((changed || sig) && !prev.signedAt) {
-      const id = editId;
-      api.regenerateDoc(id, sig).then(ok => api.toast(ok ? tr("{0}'s document was updated", { 0: name }) : tr("Updating {0}'s document failed", { 0: name })));
+    // Otherwise only a signature drawn is stored (never the scan in memory: it could be another worker's). A worker
+    // with signed documents keeps its signing's signature — a change waits for a new signing (docs/contracts.md).
+    if (sig && !prev.signedAt) {
+      api.saveSignature(editId, sig).then(ok => { if (!ok) api.toast(tr("Saving {0}'s signature failed", { 0: name })); });
     }
     return;
   }
 
   // A new worker: its token and createdAt (the Form 101 signature date), saved at once; the window
-  // stays open with the progress until the Form 101 is built and uploaded.
+  // stays open with the progress until its scan's pages and the signature are stored.
   const rec: WorkerRecord = { id: api.newId(), ...fields, token: api.genToken(), createdAt: new Date().toISOString() } as WorkerRecord;
   api.addRecord(rec, hrPicked);
   if (api.liveScan()) api.sendScanDocument(rec.id, fields); // the scan with what the user saved, for the field reader model (H8a)
   api.toast(tr('{0} added!', { 0: name }));
-  o.progress(tr('Building the PDF, please do not close…'), 0);
   await api.uploadForm101(rec.docType !== 'passport', rec.id, sig);
   close();
 }

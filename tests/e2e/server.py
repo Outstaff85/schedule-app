@@ -115,7 +115,7 @@ def seed():
     t1.collection('clients').document('c2').set({'id': 'c2', 'name': 'Site B', 'sortIndex': 1})
     t1.collection('suppliers').document('s-1').set({'id': 's-1', 'name': 'Agency', 'color': '#4f8ef7', 'sortIndex': 0})
     t1.collection('workers').document('w1').set({'id': 'w1', 'name': 'Avi Cohen', 'token': 'tok-avi', 'clientIds': ['c1'], 'supplierId': 's-1',
-        'hourlyRate': 50, 'docUrl': 'https://x/doc.pdf', 'docFileId': 'tenants/t/w/form101/x.pdf', 'colorIdx': 0, 'schedule': [], 'sortIndex': 0})
+        'hourlyRate': 50, 'colorIdx': 0, 'schedule': [], 'sortIndex': 0})
     t1.collection('workers').document('w2').set({'id': 'w2', 'name': 'Dana Levi', 'token': 'tok-dana', 'clientIds': ['c2'], 'hourlyRate': 40, 'colorIdx': 1, 'schedule': [], 'sortIndex': 1})
     # E2E_NOW (run.sh: a Wednesday or Thursday from the 3rd, 12:00 UTC) — the
     # browser's clock is set to it too, so "yesterday", "this week" and

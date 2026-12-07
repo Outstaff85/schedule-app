@@ -438,3 +438,46 @@ def test_signed_gives_a_signed_request_s_part():
     assert out["pdf"] == bucket.store[P + "docs/s-c.pdf"] and out["name"] == "Contract.pdf"
     for rid, which in (("r2", "form101"), ("r3", "form101"), ("r1", "scans"), ("nope", "form101"), ("a/b", "form101")):
         assert call(db, bucket, OWNER, action="signed", requestId=rid, which=which) == {"error": workerdocs.E_NO_FILE, "status": 404}
+
+
+def test_a_file_kept_from_before_n4_is_shown_as_it_is():
+    """An unsigned Form 101 stored before N4 that holds what is stored nowhere else (workerdocs.kept_in_file):
+    Download data takes it whole, not a preview without its photos or signature."""
+    kept = workerdocs.kept_in_file
+    assert kept({"docFileId": "x"}) and not kept({"docFileId": "x", "assetsFileId": "a"})
+    assert not kept({"docFileId": "x", "signedAt": "2026-01-01"}) and not kept({})
+    pages = [{"fileId": P + "pages/1-0-id_front.jpg", "kind": "id_front", "primary": True}]
+    assert kept({"docFileId": "x", "scanPages": pages, "docHasSignature": True})
+    assert not kept({"docFileId": "x", "scanPages": pages, "docHasSignature": True, "sigFileId": "s"})
+    assert kept({"docFileId": "x", "scanPages": pages, "docExtraPages": 1})
+    assert not kept({"docFileId": "x", "scanPages": pages, "docExtraPages": 0, "docHasSignature": False})
+    # no pages, no sidecar: the stored file, whole
+    db, bucket = setup(scanPages=[], docFileId=P + "form101/1-f.pdf", docHasSignature=True)
+    bucket.store[P + "form101/1-f.pdf"] = one_page("STORED UNSIGNED")
+    out = call(db, bucket, OWNER, {"form101": True})
+    assert out["parts"] == ["summary", "form101-stored"] and "STORED UNSIGNED" in text(out)[0][1]
+    # its pages and signature stored on their own: the preview (the old file is not shown any more)
+    db, bucket = setup(docFileId=P + "form101/1-f.pdf", docHasSignature=False, docExtraPages=3)
+    bucket.store[P + "form101/1-f.pdf"] = one_page("STORED UNSIGNED")
+    assert call(db, bucket, OWNER, {"form101": True})["parts"] == ["summary", "form101-preview"]
+
+
+def test_the_old_sidecar_s_signature_reaches_the_preview():
+    import json
+    side = P + "assets/1-x.json"
+    db, bucket = setup(scanPages=[], assetsFileId=side)
+    bucket.store[side] = json.dumps({"scanB64": base64.b64encode(CARD).decode(), "scanMediaType": "image/jpeg",
+                                     "sigPng": "data:image/png;base64," + base64.b64encode(PNG).decode(),
+                                     "extraPages": []}).encode()
+    texts, doc = text(call(db, bucket, OWNER, action="form101"))
+    assert "SIGNED" in texts[0] and doc.page_count == 3  # the two form pages and the ID sheet
+    # a signed worker: never
+    db, bucket = setup(scanPages=[], assetsFileId=side, signedAt="2026-09-01T10:00:00Z")
+    bucket.store[side] = json.dumps({"sigPng": "data:image/png;base64," + base64.b64encode(PNG).decode()}).encode()
+    assert "SIGNED" not in text(call(db, bucket, OWNER, action="form101"))[0][0]
+
+
+def test_an_old_device_with_no_stored_form101_is_told_to_reload():
+    db, bucket = setup()  # nothing stored (N4): the old bundle sends no values to build a preview
+    r = signing.run(db, bucket, OWNER, {"action": "bundle", "workerId": "w1"}, build101)
+    assert r == {"error": workerdocs.E_NO_FORM101}

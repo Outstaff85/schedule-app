@@ -10,7 +10,7 @@ import { byId } from './dom';
 import { decideShiftRequest, filterByClient, loadShiftRequests, pruneDateShifts, shiftOn, workerTotalHours } from '../logic/schedule';
 import { currentDict, currentLang, tr, uiLocale } from '../logic/i18n';
 import { ALL_PUNCHES_FROM, ensureAllPunches, ensurePunchesSince, getPunchLog, periodPunchStart, punchWindowStart, savePunchLog, syncPunchesFromGS } from '../data/punches';
-import { WORKER_DOC_TYPES, hasForm101, isActiveWorker, workerDocExpiryMap, workerDocId, workerDocStatus, workerExpiryStatus } from '../logic/workers';
+import { WORKER_DOC_TYPES, form101KeptInFile, hasForm101, isActiveWorker, workerDocExpiryMap, workerDocId, workerDocStatus, workerExpiryStatus } from '../logic/workers';
 import { docIdKey } from '../worker';
 import { canChange, hasEditPay, hasPermission, hrPayOnly, isAccTab, isFirmAdminSession, isHrSession, staffPayEdit } from '../logic/access';
 import { isDailyPay, localYMD, salaryPeriodKey, wOwnRate } from '../logic/pay';
@@ -46,7 +46,7 @@ import { canSeePay, canSetSignDate } from '../logic/access';
 import { contractValues } from '../logic/contract-values';
 import { form101Payload } from '../logic/form101';
 import { loadSignRequests, signRequestOf } from '../logic/signing';
-import { workerDocsCall } from '../logic/workerdocs';
+import { openPdfInTab, openWorkerFile, workerDocsCall } from '../logic/workerdocs';
 import { openPdfBlob } from '../contracts';
 // The WhatsApp text of "Documents to sign" (owner 2026-10-27): in the sender's language — the worker's full
 // name, the ID or passport number, what to do, then the link to the worker's personal account.
@@ -192,11 +192,11 @@ provideBridge({
     return {
       ready:__dataReady,
       workers:workers.map((w?: any)=>{ const td=workerToday(w,log), st=workerDocStatus(w), ex=workerExpiryStatus(w);
-        const badge=st.level==='ok'?'':st.failed?tr('UPLOAD FAILED'):(st.expiry&&st.expiry.level==='error')?tr('ID EXPIRED')
+        const badge=st.level==='ok'?'':(st.expiry&&st.expiry.level==='error')?tr('ID EXPIRED')
           :st.docExpired?tr('{0} EXPIRED',{0:tr(WORKER_DOC_TYPES[st.docExpired.doc.type]||'Document').toUpperCase()}):tr('DOCS');
         return {id:w.id, name:w.name||'', docGiven:w.docGiven||'', docSurname:w.docSurname||'', phone:w.phone||'', docId:String(workerDocId(w)||''),
           status:w.status==='vacation'||w.status==='fired'?w.status:'active', clientIds:w.clientIds||[], supplierId:w.supplierId||'', startDate:w.startDate||'',
-          createdAt:w.createdAt||'', docFileId:hasForm101(w)?String(w.docFileId||''):'', site:workerSiteName(w), today:{k:td.k, time:td.time||''},
+          createdAt:w.createdAt||'', form101:hasForm101(w), site:workerSiteName(w), today:{k:td.k, time:td.time||''},
           notices:workerNotices(w,td).map((n?: any)=>({lvl:n.lvl, word:n.word, title:n.title})), monthHours:hours[w.id]||0,
           docLevel:st.level, docLines:st.lines, docBadge:badge, docExpiring:!!st.expiry||st.docExpiries.length>0,
           contract:ex?{overdue:ex.level==='overdue', deadline:ex.deadline.toLocaleDateString('en-GB')}:null, canPay:!!canEditPay(w)}; }),
@@ -409,9 +409,9 @@ provideBridge({
       isFirmAdmin:isFirmAdminSession(), hrUsers:isFirmAdminSession()?hrUsers().map((u?: any)=>({id:u.id, name:u.fullName||u.username})):[],
       hasScan:workerHasScanPages(rec||null),
       liveOthers:workerScanLive(rec||null)?(window.__aiPacketOtherPages||[]).filter((x?: any)=>x&&x.b64).length:null,
-      docLevel:st.level, docLines:st.lines, docMissing:st.missing, docIdMissing:st.idMissing, docF101Missing:st.f101Missing, docFailed:st.failed,
+      docLevel:st.level, docLines:st.lines, docMissing:st.missing, docIdMissing:st.idMissing, docF101Missing:st.f101Missing,
       docExpiryText:st.expiry?st.expiry.text:'', docExpiryLevel:st.expiry?st.expiry.level:null,
-      docProblems:st.missing.length+(st.expiry?1:0)+st.docExpiries.length+(st.failed?1:0), docExpiry:workerDocExpiryMap(rec||w),
+      docProblems:st.missing.length+(st.expiry?1:0)+st.docExpiries.length, docExpiry:workerDocExpiryMap(rec||w),
       punchLink:buildPunchLink({token:(rec||w).token||''})};
   },
   closeModal:(id?: any)=>closeModal(id),
@@ -439,7 +439,20 @@ provideBridge({
     if(key==='docGiven'||key==='docSurname') w.name=((w.docGiven||'')+' '+(w.docSurname||'')).trim();
     autoSave(); render();
   },
-  regenerateDoc:(id?: any,sig?: any)=>regenerateWorkerDoc(id,sig||undefined),
+  saveSignature:(id?: any,sig?: any)=>storeWorkerSignature(id,sig),
+  // The worker's Form 101 in a new tab, opened on the tap itself (openPdfInTab): the signed one as stored, or a file
+  // from before N4 that holds photos or a signature stored nowhere else (form101KeptInFile) as it is, else the
+  // preview built on request from the record, the stored pages and the signature (documents plan N4).
+  openForm101(workerId?: any){
+    const w=workers.find((x?: any)=>x.id===workerId);
+    if(!w) return Promise.reject(new Error(tr('Worker not found')));
+    if((w.signedAt||form101KeptInFile(w))&&w.docFileId) return openWorkerFile({workerId, fileId:String(w.docFileId)});
+    if(w.signedAt&&w.signedRequestId) return openWorkerFile({workerId, requestId:String(w.signedRequestId), which:'form101'});
+    return openPdfInTab(async()=>{
+      const profile=await refreshTenantProfile(5*60*1000);
+      return workerDocsCall({action:'form101', workerId, form101:form101Payload(w,w.docType!=='passport',profile)});
+    });
+  },
   signContext:async(workerId?: any)=>{
     const w=workers.find((x?: any)=>x.id===workerId); if(!w) return null;
     const profile=await refreshTenantProfile(5*60*1000);

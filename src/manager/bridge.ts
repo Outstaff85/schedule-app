@@ -118,8 +118,8 @@ export type WorkerRow = {
   /** YYYY-MM-DD or '' */
   startDate: string;
   createdAt?: string | number;
-  /** the stored Form 101's file (opened through worker_docs `file`); '' when none */
-  docFileId: string;
+  /** the worker has a Form 101 to open (`hasForm101`, from data): the signed one as stored, else built on request */
+  form101: boolean;
   site: string;
   today: WorkerToday;
   notices: Notice[];
@@ -203,8 +203,6 @@ export type WorkerRecord = {
   spouseId?: string;
   spouseDob?: string;
   spouseIncome?: string;
-  docUrl?: string;
-  docSavedAt?: string;
   /** the old scan sidecar (one JSON with the pictures), read until it is split into `scanPages` */
   assetsFileId?: string;
   scanPages?: ScanPage[];
@@ -278,9 +276,8 @@ export type EditorInfo = WorkerHead & {
   docMissing: string[];
   /** what a new scan supplies (the ID / Passport line): the ID number, the scan, the ספח */
   docIdMissing: string[];
-  /** the Form 101 line's gaps: the PDF, the signature */
+  /** the Form 101 line's gaps: nothing of it stored yet, the signature */
   docF101Missing: string[];
-  docFailed: boolean;
   docExpiryText: string;
   docExpiryLevel: 'error' | 'warn' | null;
   docProblems: number;
@@ -316,8 +313,11 @@ export type WorkerBridge = {
   removeDocs(workerId: string, docIds: string[]): void;
   /** a scan field found from the card: saved on the worker (`name` rebuilt) */
   setScanField(workerId: string, key: string, value: string): void;
-  /** rebuilds the Form 101 from the stored pages and signature (`regenerateWorkerDoc`) */
-  regenerateDoc(workerId: string, sig?: string | null): Promise<boolean>;
+  /** stores a signature drawn in the worker window of a worker not rescanned now (`storeWorkerSignature`): its pages kept */
+  saveSignature(workerId: string, sig: string): Promise<boolean>;
+  /** opens the worker's Form 101 in a new tab (call it on the tap itself): a signed one as stored, else the preview
+   * built on request by `worker_docs` from the record (`form101Payload`), the stored pages and the signature */
+  openForm101(workerId: string): Promise<void>;
   /** what the sign window needs (docs/contracts.md → Signing): the saved worker, Form 101's values and the contract's marks
    * (the firm's profile refreshed first), whether this login sees pay and sets the signing date, the worker's punch link */
   signContext(workerId: string): Promise<SignContext | null>;
@@ -352,7 +352,7 @@ export type WorkerBridge = {
   commitEdit(id: string, fields: Partial<WorkerRecord>, hrPicked: string | null | undefined): void;
   /** adds the new worker (its HR: an HR login's own uid, else the pick); render(), saved */
   addRecord(rec: WorkerRecord, hrPicked: string | null | undefined): void;
-  /** builds and uploads the Form 101 from the live scan (`autoUploadWithRetry`); `sig` the signature drawn */
+  /** stores the live scan's pages and the signature drawn on the worker (`autoUploadWithRetry`); `sig` the signature drawn */
   uploadForm101(isId: boolean, workerId: string, sig: string | null | undefined): Promise<void>;
   genToken(): string;
   newId(): string;

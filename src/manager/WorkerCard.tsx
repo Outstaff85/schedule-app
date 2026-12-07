@@ -27,7 +27,7 @@ import { undoDelete } from '@/components/shared/undo';
 import type { CardSnapshot, ManagerBridge, SignRequestView, WorkerDoc } from './bridge';
 import { SignWindow, takeSign } from './SignWindow';
 import { isStuck, signCall } from './logic/signing';
-import { contractDocDate, hasForm101, statusFromSwitch, statusSwitchOn } from './logic/workers';
+import { contractDocDate, form101SavedAt, hasForm101, statusFromSwitch, statusSwitchOn } from './logic/workers';
 import { openWorkerFile } from './logic/workerdocs';
 import { WORKER_DOCS_FN_URL, warmCloudFunctions } from './logic/functions';
 import { DownloadData } from './DownloadData';
@@ -81,7 +81,6 @@ function MissingScanRows({ snap, api }: { snap: CardSnapshot; api: ManagerBridge
     if (!r || !r.value) { setState(s => ({ ...s, [key]: 'none' })); return; }
     api.setScanField(w.id, key, r.value);
     api.toast(scanLabel(key, w.docType) + ': ' + r.value + (r.unsure ? ' — ' + tr('check it') : ''), r.unsure ? 5000 : undefined);
-    api.regenerateDoc(w.id).then(ok => api.toast(ok ? tr('Form 101 updated') : tr('Form 101 update failed')));
   };
   return (
     <div className="col-span-2 flex flex-col gap-1.5" data-testid="card-missing">
@@ -216,6 +215,8 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
 
   const docId = workerDocId(w);
   const street = [workerAddress(w), w.houseNumber].filter(Boolean).join(' ');
+  // when the worker's Form 101 inputs were last saved: its scan pages, its signature, a signing (documents plan N4)
+  const savedAt = form101SavedAt(w);
   const edit = () => api.editFromCard(w.id);
   const control = (t: EventTarget) => !!(t as HTMLElement).closest?.('button, a, input, select, textarea, label, [role="button"], [role="radio"], [role="switch"], [data-slot="plate"]');
   const more = [
@@ -293,7 +294,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
 
       <div className="mt-3 flex shrink-0 items-end justify-between gap-2 border-t border-white/10 pt-3" data-testid="card-actions">
         <span className="pb-1 font-mono text-[11px] text-faint min-[701px]:text-xs" data-testid="card-saved">
-          {tr('Saved: {0}', { 0: w.docSavedAt ? new Date(w.docSavedAt).toLocaleDateString('en-GB') : '—' })}
+          {tr('Saved: {0}', { 0: savedAt ? savedAt.toLocaleDateString('en-GB') : '—' })}
         </span>
         <div className="flex items-center gap-2">
           {can && <Button variant="primary" id="workerCardEdit" data-testid="card-edit" onClick={edit}><IconPencil className="size-[18px]" />{tr('Edit')}</Button>}

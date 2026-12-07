@@ -54,14 +54,13 @@ export function storeInclude(v: DownloadInclude): void {
   try { localStorage.setItem(PICKS_KEY, JSON.stringify(v)); } catch { /* not kept: the default next time */ }
 }
 
-/** One stored file of a worker opened in a new tab through the server (N2b, docs/documents-plan.md → N2: no token
- *  link is kept): `file` — its Form 101 (`docFileId`) or a document (`docs[].fileId`) —, or `signed` — a signed
- *  request's part. The tab is opened at once (a browser lets a tab open only on the tap itself) and given the file
- *  when it comes; with the tab blocked the file is saved instead. Throws the server's error (the tab closed). */
-export async function openWorkerFile(body: { workerId: string; fileId: string } | { workerId: string; requestId: string; which: 'form101' | 'contract' }): Promise<void> {
+/** A PDF (or a stored file) of a worker opened in a new tab: the tab is opened at once (a browser lets a tab open only
+ *  on the tap itself) and given the file when `get` brings it; with the tab blocked the file is saved instead. Throws
+ *  `get`'s error (the tab closed). */
+export async function openPdfInTab(get: () => Promise<WorkerPdf>): Promise<void> {
   const win = window.open('', '_blank');
   try {
-    const r = await workerDocsCall({ action: 'fileId' in body ? 'file' : 'signed', ...body });
+    const r = await get();
     const url = URL.createObjectURL(r.blob);
     if (win) win.location.href = url;
     else { const a = document.createElement('a'); a.href = url; a.download = r.name; document.body.appendChild(a); a.click(); a.remove(); }
@@ -70,4 +69,11 @@ export async function openWorkerFile(body: { workerId: string; fileId: string } 
     if (win) win.close();
     throw e;
   }
+}
+
+/** One stored file of a worker opened in a new tab through the server (N2b, docs/documents-plan.md → N2: no token
+ *  link is kept): `file` — a signed Form 101 (`docFileId`) or a document (`docs[].fileId`) —, or `signed` — a signed
+ *  request's part. An unsigned Form 101 is never stored (N4): it is built on request (`openForm101` of the bridge). */
+export function openWorkerFile(body: { workerId: string; fileId: string } | { workerId: string; requestId: string; which: 'form101' | 'contract' }): Promise<void> {
+  return openPdfInTab(() => workerDocsCall({ action: 'fileId' in body ? 'file' : 'signed', ...body }));
 }

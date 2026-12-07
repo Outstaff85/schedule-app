@@ -155,19 +155,13 @@ class Reader:
 
 def _pages_of(w, reader):
     """The worker's scanned pages [{kind, data}], the ID card or passport first: scanPages, or the old sidecar."""
-    pages = w.get("scanPages") if isinstance(w.get("scanPages"), list) else []
-    pages = [p for p in pages if isinstance(p, dict) and p.get("fileId")]
+    pages = _page_files(w)
     pages = [p for p in pages if p.get("primary")] + [p for p in pages if not p.get("primary")]
     if pages:
         got = reader.read([p["fileId"] for p in pages])
         return [{"kind": p.get("kind") or "other", "data": got[p["fileId"]]} for p in pages if got.get(p["fileId"])]
     if w.get("assetsFileId"):
-        import json
-        raw = reader.read([w["assetsFileId"]]).get(w["assetsFileId"])
-        try:
-            d = json.loads(raw.decode("utf-8")) if raw else {}
-        except Exception:
-            d = {}
+        d = _sidecar(w, reader)
         out = []
         if d.get("scanB64"):
             out.append({"kind": "passport" if w.get("docType") == "passport" else "id_front", "data": base64.b64decode(d["scanB64"])})
@@ -187,11 +181,55 @@ def _clean_form101(p):
     return out if len(json.dumps(out, default=str)) < 30000 else None
 
 
+def _sidecar(w, reader):
+    """The old sidecar's JSON (`assetsFileId`: scanB64, extraPages, sigPng), {} when none or unreadable."""
+    import json
+    if not w.get("assetsFileId"):
+        return {}
+    raw = reader.read([w["assetsFileId"]]).get(w["assetsFileId"])
+    try:
+        d = json.loads(raw.decode("utf-8")) if raw else {}
+    except Exception:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def _page_files(w):
+    pages = w.get("scanPages") if isinstance(w.get("scanPages"), list) else []
+    return [p for p in pages if isinstance(p, dict) and p.get("fileId")]
+
+
+def kept_in_file(w):
+    """Whether a worker's unsigned Form 101 stored before N4 holds what is stored nowhere else — no scanned pages and
+    no sidecar, or (no sidecar) a signature with no `sigFileId`, or more extra pages than its stored non-primary
+    pages: the migration keeps such a file (scripts/migrate/unsigned_docs.py `kept_in_file`) and it is shown as it is
+    (`form101KeptInFile` in src/manager/logic/workers.ts — the same rule, kept equal by hand)."""
+    if _signed(w) or not w.get("docFileId") or w.get("assetsFileId"):
+        return False
+    pages = _page_files(w)
+    if not pages:
+        return True
+    if w.get("docHasSignature") is True and not w.get("sigFileId"):
+        return True
+    n = w.get("docExtraPages")
+    return isinstance(n, int) and not isinstance(n, bool) and n > len([p for p in pages if not p.get("primary")])
+
+
 def preview_signature(w, requests, reader):
-    """The signature a preview may carry: one captured from a scan (`sigFileId`) of a worker with no signed set,
-    and that no sign request kept — never a signing's own. → PNG bytes or None."""
+    """The signature a preview may carry: one captured from a scan (`sigFileId`, else the old sidecar's `sigPng`) of
+    a worker with no signed set, and that no sign request kept — never a signing's own. → PNG bytes or None."""
+    if _signed(w):
+        return None
     sig = str(w.get("sigFileId") or "")
-    if not sig or _signed(w) or any(str(r.get("sigPath") or "") == sig for r in requests):
+    if not sig:
+        if _page_files(w):
+            return None
+        png = str(_sidecar(w, reader).get("sigPng") or "")
+        try:
+            return base64.b64decode(png.split(",")[-1]) if png else None
+        except Exception:
+            return None
+    if any(str(r.get("sigPath") or "") == sig for r in requests):
         return None
     return reader.read([sig]).get(sig)
 
@@ -318,7 +356,7 @@ def _pdf_or_page(out, data, writer, caption):
 
 def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101, old_device=False, lang=None):
     """The bundle (see the module's text). old_device: the old `signing.bundle` — no values are sent, so Form 101
-    is the stored `docFileId` whatever it is. lang: the sheet's language, the viewer's (English when none is sent). → {pdf, name, pages, parts (keys), labels (Hebrew), dropped, withheld}."""
+    is the stored `docFileId` whatever it is, else a signed request's (none: E_NO_FORM101, "reload the app"). lang: the sheet's language, the viewer's (English when none is sent). → {pdf, name, pages, parts (keys), labels (Hebrew), dropped, withheld}."""
     import pymupdf
     from signing import may_see_pay
     reader = Reader(bucket, tenant, wid)
@@ -330,7 +368,10 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     stored_101 = False
 
     if include.get("form101"):
-        stored = w.get("docFileId") if old_device else _signed_form101_path(w, requests)
+        if old_device:
+            stored = w.get("docFileId") or _signed_form101_path(w, requests)
+        else:
+            stored = _signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)
         if stored:
             data = reader.read([stored]).get(stored)
             if data:
@@ -340,9 +381,13 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                     stored_101 = True
                 except Exception:
                     dropped += 1
-        elif not old_device and _signed(w):
+        elif old_device:
+            # nothing stored (N4 stores no unsigned Form 101) and an old device sends no values to build one: it is
+            # told to reload, never given the bundle without Form 101 in silence
+            raise Refused(400, E_NO_FORM101)
+        elif _signed(w):
             dropped += 1  # signed, but its signed copy is not found: never a preview in its place
-        elif not old_device:
+        else:
             if payload is None:
                 raise Refused(400, E_NO_FORM101)
             doc, d = _form101_preview(w, payload, requests, reader, build101, with_pages=not include.get("scans"), lang=lang)

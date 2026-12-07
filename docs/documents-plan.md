@@ -2,7 +2,7 @@
 
 The plan (owner's request, 2026-10-25; approved in principle, each stage still needs the owner's yes) for keeping each worker's documents as **data** and building the PDFs only when someone opens, downloads or bundles them. The documents as they are today are described in docs/contracts.md (the scanned pages, the signature, the contract templates, signing), docs/form101.md (the Form 101 build) and docs/workers.md (the worker card).
 
-Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07. Next: N4.
+Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07, N4 2026-12-07 (its migration not run yet — it needs the owner's yes). Next: N4's migration, then N5.
 
 ## What and why
 
@@ -77,7 +77,7 @@ Each stage is one PR from the work branch, with its own checks and a green Tests
   - the old `assets/` sidecars;
   - the template files under `contracts/`;
   - the workers still on a sidecar;
-  - the workers with `docFileId` but no `scanPages` and no `assetsFileId` (their photos and signature may exist only inside that PDF, S7);
+  - the workers with `docFileId` but no `scanPages` and no `assetsFileId` (their photos and signature may exist only inside that PDF, S7; as built, N4: also a signature or extra pages only inside it — `kept_in_file`);
   - the legacy signing requests not yet applied (no `appliedAt`, S5).
 - These figures size the saving and set the order of S6–S10. The estimate below is replaced by them.
 - **The owner's answers:** Q1 before S9; Q2 and Q3 before S4; Q10 before S3b; Q4 and Q9 before S10; the rest at their stage. **Counsel** (Q4) before S9's option B.
@@ -364,7 +364,42 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
 - **Migration** `scripts/migrate/unsigned_docs.py` (dry-run / apply / restore; cleanup on the owner's yes): the unsigned
   `docFileId` / `docUrl` fields of unsigned workers removed, the file kept until cleanup. Signed workers never touched.
 - Tests and docs as the old S6 + S7 listed them.
-- Status: not started.
+- **As built (2026-12-07):**
+  - **The app** stores no Form 101: `aiFillForm101` (`src/manager/page/form101.ts`) saves only the scan's pages and the
+    signature (a part the scan did not bring kept as stored, nothing downloaded; a worker on the old sidecar split
+    then); a signature drawn for a worker not rescanned is stored alone (`storeWorkerSignature`,
+    `ManagerBridge.saveSignature`; nothing for a signed worker). Gone: `regenerateWorkerDoc`, `regenerateAllWorkerDocs`,
+    `maybeRegenAfterFirmEdit` and the `form101Regen:` flags, `FORM101_WATCHED` / `form101Changed`, the bridge's
+    `regenerateDoc`, the "Building the PDF" progress, `FORM101_FN_URL` (and its warm-ups), every write of `docUrl` /
+    `docFileId` / `docSavedAt` / `docHasSignature` / `docExtraPages` / `docUploadFailed`.
+  - **Status from data** (`src/manager/logic/workers.ts`): `hasForm101` (a signing, a stored page or signature, the old
+    sidecar; a file stored before N4 until the migration), `form101Signature` (the signature), `sefachMissing` (the
+    ספח from the stored pages), `form101SavedAt` (the card's Saved date); the old flags are read for the old sidecar
+    (the migration keeps them there), a file kept from before N4 (`form101KeptInFile`) and a record with no pages; the
+    "upload failed" status (`docUploadFailed`, the UPLOAD FAILED badge and notice) is gone —
+    a failed save is a toast, and what it left missing shows from data. The Workers list's Form 101 button opens the
+    signed one as stored, or a file from before N4 that holds what is stored nowhere else (`form101KeptInFile`: no
+    pages and no sidecar, or with no sidecar a signature with no `sigFileId` or more extra pages than stored) as it is,
+    else the preview built on request (`ManagerBridge.openForm101`, `worker_docs` `form101`); Download data takes such a
+    file too (`kept_in_file`), the preview's signature is the scan's `sigFileId` or the old sidecar's `sigPng`, and an
+    old device's `signing.bundle` with nothing stored is told to reload (`E_NO_FORM101`).
+  - **The server:** `fill_form_101` answers `{"error":"E_RELOAD"}` (410) to every call but `{ping}` / `{ping, selftest}`;
+    `storage.rules` refuse a browser write under `workers/{w}/form101/`.
+  - **The migration** `scripts/migrate/unsigned_docs.py` in `migrate-docs.yml` (dry-run / apply / restore / cleanup, an
+    optional firm), as the old S7 describes it, with `fields` (every removed field's value) in the record and a worker
+    carrying another file than its record's listed, not migrated over it; skipped and listed: every worker whose file
+    holds what is stored nowhere else (`kept_in_file`, the app's rule); a worker on the old sidecar keeps
+    `docHasSignature` / `docExtraPages`. Not built: the extract step for those workers (listed by every run; the owner
+    decides). **Not run** — it needs the owner's yes for each step,
+    after every manager device has reloaded.
+  - Tests: `tests/auth/test_builder_determinism.py` (`E_RELOAD`, the ping and self-check unchanged),
+    `tests/auth/test_migrate_unsigned_docs.py`, `tests/rules` (no browser write under `form101/`), `tests/build/check.js`
+    (no rebuild code or `fill_form_101` call left in `src/`), e2e (a scan stores pages and the signature, no
+    `docFileId`, no `fill_form_101` call; the editor's and the notices' status from data; a signature drawn later for a
+    signed worker changes nothing; the fixture worker without `docUrl` / `docFileId`).
+  - Left: Q6 (`saveScanContract`, the scanned contract a PDF in `docs[]`), put off by the owner; the `saveWorkerDoc`
+    upload kind and `fill_form_101` itself (N6).
+- Status: built 2026-12-07; the migration not run (needs the owner's yes).
 
 ### N5 — the archive protected; the move to another firm on the new scheme
 - **The archive cannot be deleted for seven years** (Q4's retention): a retention rule on the `archive/` folder (an

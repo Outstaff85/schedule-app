@@ -9,7 +9,7 @@
 import { normHoursDate, normHoursTime } from '../logic/dates';
 import { byId } from './dom';
 import { getPunchLog } from '../data/punches';
-import { DOC_STORE, WORKER_DOC_TYPES, isActiveWorker, workerDocStatus, workerExpiryStatus } from '../logic/workers';
+import { WORKER_DOC_TYPES, form101Signature, isActiveWorker, workerDocStatus, workerExpiryStatus } from '../logic/workers';
 import { shiftOn } from '../logic/schedule';
 import { loadSignRequests } from '../logic/signing';
 import { contractValues, printHash } from '../logic/contract-values';
@@ -58,7 +58,7 @@ export function workerToday(w?: any, todayLog?: any){
   return {k:''};
 }
 export function workerSiteName(w?: any){ const c=(w.clientIds||[]).map((id?: any)=>clients.find((x?: any)=>x.id===id)).filter(Boolean)[0]; return c?c.name:''; }
-// A worker's notices, urgent (red) first: a failed upload (Form 101, or the scanned contract), the ID / passport
+// A worker's notices, urgent (red) first: the scanned contract not saved, the ID / passport
 // or a document (visa, permit, contract file) expired or expiring, missing
 // documents, the contract ending, no punch on today's shift. Each has a short
 // word (its chip), a title and a detail line (the notices sheet) and, with the
@@ -78,7 +78,6 @@ export function workerNotices(w?: any, today?: any){
   const go=(fn?: any)=>()=>{ closeModal('noticesOverlay'); fn(); };
   const days=(d?: any)=>Math.max(0,Math.ceil((d-new Date().setHours(0,0,0,0))/864e5));
   const rescan=can?{label:tr('Upload'), icon:'ti-scan', fn:go(()=>rescanFromWorkerCard(idx()))}:null;
-  if(st.failed) out.push({lvl:'red', icon:'ti-cloud-off', word:tr('Upload failed'), title:tr('Upload failed'), detail:tr('Last upload to {0} failed',{0:DOC_STORE}), act:rescan});
   // the scanned contract could not be saved (saveScanContract): until a contract document is added
   if(w.contractUploadFailed) out.push({lvl:'red', icon:'ti-file-alert', word:tr('Contract'), title:tr('Contract not saved'), detail:tr('The scanned contract could not be saved — add it from Add document'),
     act:can?{label:tr('Add document'), icon:'ti-upload', fn:go(()=>openWorkerDocUpload(id))}:null});
@@ -87,7 +86,7 @@ export function workerNotices(w?: any, today?: any){
     out.push({lvl:bad?'red':'amber', icon:'ti-id-badge-2', word:bad?tr('{0} expired',{0:label}):tr('{0} {n}d',{0:label,n:days(x.date)}), title:label, detail:x.text,
       act:can?{label:tr('Renew'), icon:'ti-refresh', fn:go(()=>openWorkerDocUpload(id,x.doc.type))}:null}); });
   // only the signature missing, a missing contract aside: drawn in the worker window (Form 101 → its signature pad), not photographed
-  const sigOnly=st.missing.length-(st.contractMissing?1:0)===1&&w.docHasSignature===false;
+  const sigOnly=st.missing.length-(st.contractMissing?1:0)===1&&form101Signature(w)===false;
   // only the contract missing: added as a document, not photographed as the ID
   const contractOnly=st.missing.length===1&&st.contractMissing;
   if(st.missing.length) out.push({lvl:'amber', icon:'ti-file-alert', word:tr('Documents'), title:tr('Missing documents'), detail:st.missing.join(', '),

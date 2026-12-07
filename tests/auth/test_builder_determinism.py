@@ -342,13 +342,16 @@ def test_the_self_check_needs_no_login_and_answers_hashes(functions_main, monkey
     assert out["builder"] == builders.BUILDER_VERSION and {v: set(h) for v, h in out["builders"].items()} == {v: set(selftest.cases(v)) for v in builders.BUILDERS}
 
 
-def test_fill_form_101_keeps_its_answer_and_prints_this_year(functions_main, monkeypatch):
+def test_fill_form_101_answers_reload_to_a_build_call(functions_main, monkeypatch):
+    """N4: no unsigned Form 101 is stored — a device that has not reloaded gets E_RELOAD, never a PDF, and no gate call."""
+    monkeypatch.setattr(functions_main, "_gate_response", lambda req: pytest.fail("no build: the gate is not reached"))
+    import flask
     p = dict(selftest.FORM, signDate="15/03/2019", extraPages=[{"b64": BROKEN, "caption": "Document"}])
-    r = _call(functions_main, p, monkeypatch)
-    out = json.loads(r.get_data())
-    assert set(out) == {"pdfBase64", "fileName"} and r.headers["X-Dropped"] == "1"
-    doc = _doc(base64.b64decode(out["pdfBase64"]))
-    assert functions_main._this_year() in doc[0].get_text().replace(" ", "").replace("\n", "")
+    with flask.Flask(__name__).test_request_context("/", method="POST", json=p):
+        r = functions_main.fill_form_101(flask.request)
+    assert r.status_code == 410 and json.loads(r.get_data()) == {"error": "E_RELOAD"}
+    with flask.Flask(__name__).test_request_context("/", method="POST", json={}):
+        assert json.loads(functions_main.fill_form_101(flask.request).get_data()) == {"error": "E_RELOAD"}
 
 
 def test_the_self_check_is_built_once_at_a_time_and_a_failure_is_kept(functions_main, monkeypatch):
@@ -368,11 +371,6 @@ def test_the_self_check_is_built_once_at_a_time_and_a_failure_is_kept(functions_
         t.join()
     assert len(calls) == 1 and got == [{"ok": False, "error": "RuntimeError"}] * 8  # no message: the caller has no login
     assert builder_selfcheck.differences(got[0], {"builders": {}})
-
-
-def test_the_dropped_count_is_readable_by_the_app(functions_main, monkeypatch):
-    r = _call(functions_main, dict(selftest.FORM), monkeypatch)
-    assert r.headers["Access-Control-Expose-Headers"] == "X-Dropped"
 
 
 def test_a_ping_alone_stays_a_ping(functions_main, monkeypatch):
@@ -458,9 +456,10 @@ def test_russian_lives_only_in_its_dictionary():
         assert not any("\u0400" <= c <= "\u04ff" for c in path.read_text(encoding="utf-8"))
 
 
-def test_a_caller_cannot_pick_the_builder_of_the_stored_form(functions_main, monkeypatch):
+def test_a_caller_cannot_pick_a_builder_either(functions_main, monkeypatch):
+    """A builder or sheet language named by an old device builds nothing (N4): the same E_RELOAD."""
     r = _call(functions_main, dict(selftest.FORM, builder="b9", sheetLang="he"), monkeypatch)
-    assert r.status_code == 200 and set(json.loads(r.get_data())) == {"pdfBase64", "fileName"}
+    assert r.status_code == 410 and json.loads(r.get_data()) == {"error": "E_RELOAD"}
 
 
 # ---- a passport's two pages on one sheet (builder b3, owner 2026-12-07) ----

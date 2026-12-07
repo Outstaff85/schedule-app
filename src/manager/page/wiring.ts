@@ -50,7 +50,6 @@ ManagerData.on('punches', ()=>{ if(currentTab==='dashboard') renderDashboard(); 
 ManagerData.on('hours', ()=>{ updateHoursBadge(); refreshBell(); if(island()) island()!.refreshWindows(); if(isAccTab(currentTab)) renderAccounting(); });
 ManagerData.on('save', (s?: any)=>setSaveStatus(s));
 ManagerData.on('notice', ({msg, ms}: any)=>showToast(typeof msg==='string'?msg:tr(msg.text, msg.vars), ms));
-ManagerData.on('loaded', ()=>{ maybeRegenAfterFirmEdit(); });
 ManagerData.on('requests', ()=>{ if(currentTab==='schedule') renderSchedulePage(); if(currentTab==='workers') renderWorkersPage(); if(island()) island()!.refreshWindows(); });
 export function setSaveStatus(s?: any){ setFrame({save:s==='saving'?'saving':'saved'}); }
 // The count of hours batches waiting for a decision, on the Accounting tab.

@@ -7,18 +7,22 @@ name: Workers' documents (inventory and migrations)
 # tests/auth/test_migrate_docs_inventory.py). It still reads real workers' data,
 # so it is run only with the owner's yes. template_versions (S3):
 # scripts/migrate/template_versions.py gives every template its current
-# version's record; it only adds, never deletes (dry-run lists, apply writes). The later
-# stages' migrations (hold_signed, unsigned_docs, sign_copies) are added here
-# as their own choices, each with its dry-run.
+# version's record; it only adds, never deletes (dry-run lists, apply writes).
+# unsigned_docs (N4): scripts/migrate/unsigned_docs.py takes the stored unsigned
+# Form 101 off the workers — dry-run reports, apply records and removes the
+# fields and strips the file's download token (the file kept), restore puts them
+# back (before cleanup), cleanup deletes the files apply took off; signed workers
+# are never touched. Each write only with the owner's yes, after every manager
+# device has reloaded the app of N4 (tests/auth/test_migrate_unsigned_docs.py).
 on:
   workflow_dispatch:
     inputs:
       task:
-        description: 'inventory (read-only report) | template_versions-dry-run | template_versions-apply (S3, adds only)'
+        description: 'inventory (read-only report) | template_versions-dry-run | template_versions-apply (S3, adds only) | unsigned_docs-dry-run | unsigned_docs-apply | unsigned_docs-restore | unsigned_docs-cleanup (N4)'
         required: true
         default: 'inventory'
         type: choice
-        options: ['inventory', 'template_versions-dry-run', 'template_versions-apply']
+        options: ['inventory', 'template_versions-dry-run', 'template_versions-apply', 'unsigned_docs-dry-run', 'unsigned_docs-apply', 'unsigned_docs-restore', 'unsigned_docs-cleanup']
       tenant:
         description: 'One firm id only (empty: every firm)'
         required: false
@@ -54,3 +58,12 @@ jobs:
         run: |
           pip install -q firebase-admin
           if [ -n "$TENANT" ]; then python scripts/migrate/template_versions.py "$MODE" --tenant "$TENANT"; else python scripts/migrate/template_versions.py "$MODE"; fi
+      - name: The stored unsigned Form 101 (N4)
+        if: ${{ startsWith(inputs.task, 'unsigned_docs-') }}
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/gcp-sa.json
+          TENANT: ${{ inputs.tenant }}
+          MODE: ${{ inputs.task == 'unsigned_docs-apply' && 'apply' || inputs.task == 'unsigned_docs-restore' && 'restore' || inputs.task == 'unsigned_docs-cleanup' && 'cleanup' || 'dry-run' }}
+        run: |
+          pip install -q firebase-admin
+          if [ -n "$TENANT" ]; then python scripts/migrate/unsigned_docs.py "$MODE" --tenant "$TENANT"; else python scripts/migrate/unsigned_docs.py "$MODE"; fi
