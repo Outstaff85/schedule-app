@@ -24,14 +24,15 @@ if str(FN) not in sys.path:
     sys.path.append(str(FN))
 
 import builders  # noqa: E402
-from builders import contract_b1, form101_b1, form101_b2, manifest, selftest, sheets_b1, sheets_b2  # noqa: E402
+from builders import contract_b1, form101_b1, form101_b2, form101_b3, manifest, selftest, sheets_b1, sheets_b2, sheets_b3  # noqa: E402
 import idsheet  # noqa: E402
 
 sys.path.append(str(ROOT / "scripts"))
 import builder_selfcheck  # noqa: E402
 
 GOLDEN = json.loads((ROOT / "tests" / "auth" / "builder_golden.json").read_text(encoding="utf-8"))
-FROZEN = {"b1": ("form101_b1.py", "contract_b1.py", "sheets_b1.py"), "b2": ("form101_b2.py", "contract_b1.py", "sheets_b2.py")}
+FROZEN = {"b1": ("form101_b1.py", "contract_b1.py", "sheets_b1.py"), "b2": ("form101_b2.py", "contract_b1.py", "sheets_b2.py"),
+          "b3": ("form101_b3.py", "contract_b1.py", "sheets_b3.py")}
 ID_JPEG, TALL = base64.b64decode(selftest.ID_JPEG), base64.b64decode(selftest.TALL_JPEG)
 PNG = base64.b64decode(selftest.SIGNATURE_PNG)
 SHA = hashlib.sha256(b"a manifest").hexdigest()
@@ -441,21 +442,48 @@ def test_a_payload_names_its_builder_and_the_name_changes_no_byte():
     p = _with_pages()
     assert builders.build_form101(dict(p, builder="b1"))[0] == form101_b1.build_form101_pdf(p)[0]
     assert builders.build_form101(dict(p, sheetLang="en", builder="b2"))[0] == form101_b2.build_form101_pdf(dict(p, sheetLang="en"))[0]
-    assert builders.build_form101(dict(p, sheetLang="en"))[0] == form101_b2.build_form101_pdf(dict(p, sheetLang="en"))[0]  # none named: the current one
+    assert builders.build_form101(dict(p, sheetLang="en", builder="b3"))[0] == form101_b3.build_form101_pdf(dict(p, sheetLang="en"))[0]
+    assert builders.build_form101(dict(p, sheetLang="en"))[0] == form101_b3.build_form101_pdf(dict(p, sheetLang="en"))[0]  # none named: the current one
 
 
 def test_the_sheet_s_words_are_the_dictionary_s():
     he = json.loads((ROOT / "i18n" / "he.json").read_text(encoding="utf-8"))
-    assert sheets_b2.CAPTIONS == idsheet.CAPTIONS
+    assert sheets_b2.CAPTIONS == idsheet.CAPTIONS == sheets_b3.CAPTIONS
     for key, english in sheets_b2.CAPTIONS["en"].items():
         assert he[english] == sheets_b2.CAPTIONS["he"][key], english
 
 
 def test_russian_lives_only_in_its_dictionary():
-    for path in (FN / "idsheet.py", FN / "builders" / "sheets_b2.py"):
+    for path in (FN / "idsheet.py", FN / "builders" / "sheets_b2.py", FN / "builders" / "sheets_b3.py"):
         assert not any("\u0400" <= c <= "\u04ff" for c in path.read_text(encoding="utf-8"))
 
 
 def test_a_caller_cannot_pick_the_builder_of_the_stored_form(functions_main, monkeypatch):
     r = _call(functions_main, dict(selftest.FORM, builder="b9", sheetLang="he"), monkeypatch)
     assert r.status_code == 200 and set(json.loads(r.get_data())) == {"pdfBase64", "fileName"}
+
+
+# ---- a passport's two pages on one sheet (builder b3, owner 2026-12-07) ----
+def _sheet_pics(pdf):
+    return [len(pg.get_images()) for pg in _doc(pdf)]
+
+
+def test_b3_lays_a_passport_s_second_page_on_the_sheet_and_leaves_the_id_card_as_b2():
+    two = [{"kind": "passport", "data": ID_JPEG}, {"kind": "passport", "data": ID_JPEG}, {"kind": "other", "data": ID_JPEG}]
+    # b2: the second passport page went on an A4 of its own; b3 and the live sheet: both on the first A4
+    assert _sheet_pics(sheets_b2.sheet_pdf(two, True, SHA, "en")[0]) == [1, 1, 1]
+    assert _sheet_pics(sheets_b3.sheet_pdf(two, True, SHA, "en")[0]) == [2, 1]
+    items, others = idsheet.split(two, True)
+    assert [i["kind"] for i in items] == ["passport", "passport"] and len(others) == 1
+    # with a ספח too: the passport, its second page, the ספח on the sheet
+    items, _o = sheets_b3.split(two[:2] + [{"kind": "sefach", "data": ID_JPEG}], True)
+    assert [i["kind"] for i in items] == ["passport", "passport", "sefach"]
+    # an ID card worker: as in b2 (a passport page goes with the other pages)
+    idw = [{"kind": "id_front", "data": ID_JPEG}, {"kind": "id_back", "data": ID_JPEG}, {"kind": "passport", "data": ID_JPEG}, {"kind": "passport", "data": ID_JPEG}]
+    assert [i["kind"] for i in sheets_b3.split(idw, False)[0]] == [i["kind"] for i in sheets_b2.split(idw, False)[0]] == ["id_front", "id_back", "sefach"]
+    assert len(sheets_b3.split(idw, False)[1]) == len(sheets_b2.split(idw, False)[1]) == 2
+    b2, b3 = selftest.run("b2"), selftest.run("b3")
+    assert {k: b3[k] for k in b2} == b2  # every case b2 has (an ID card, a one-page passport, the contracts) is b2's to the byte
+    assert set(b3) - set(b2) == {"form101_passport_two_pages", "sheet_passport_two_pages"}
+    assert builders.BUILDERS["b3"]["contract"] is contract_b1.fill
+

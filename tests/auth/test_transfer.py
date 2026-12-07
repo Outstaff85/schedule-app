@@ -476,11 +476,11 @@ def test_a_move_is_viewed_and_signed_in_the_signer_s_language_and_a_retry_keeps_
         return build101(p, strict)
 
     assert _call(db, bucket, build, action="view", which="form101", lang="he")["ok"]
-    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", "b2")
+    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", "b3")
     assert _call(db, bucket, build, action="sign", signaturePng=SIG, lang="he")["ok"]
     r = _req(db)
-    assert (r["frozen"]["lang"], r["frozen"]["builder"]) == ("he", "b2")
-    assert _call(db, bucket, build, action="build", which="form101", lang="en")["part"]["builder"] == "b2"
+    assert (r["frozen"]["lang"], r["frozen"]["builder"]) == ("he", "b3")
+    assert _call(db, bucket, build, action="build", which="form101", lang="en")["part"]["builder"] == "b3"
     assert seen[-1]["sheetLang"] == "he"
 
 

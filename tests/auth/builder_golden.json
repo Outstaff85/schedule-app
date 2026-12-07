@@ -42,6 +42,11 @@
       "contract_b1.py": "d584a9c388eb6a42d8de2517860ebd01c4df898c2465db14126cad225657086f",
       "form101_b2.py": "15829a480bcbde628489a8352680040e6d8b31fb0e151a5ac97800a8099e8dd0",
       "sheets_b2.py": "c341d44c9b325c92dff55f4657c104e457ac7ec63e035a9be84e1a945e9d08a6"
+    },
+    "b3": {
+      "contract_b1.py": "d584a9c388eb6a42d8de2517860ebd01c4df898c2465db14126cad225657086f",
+      "form101_b3.py": "e7a95f0dbc5d3c481661946fa4eea6185f9815a6494477aef32f2ae0dd4b55da",
+      "sheets_b3.py": "24e74d90a0cdb44a5b53c33c6e92ddf3236f9e927109a6d8c81a0321bd1e7e82"
     }
   }
 }
