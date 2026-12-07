@@ -1857,7 +1857,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     await p.click('[role="menuitem"]:has-text("Open")');
     const r = await resp;
     wfo.status = r && r.status(); wfo.type = r && r.headers()['content-type'];
-    if (wfo.status === 200) { wfo.body = (await r.body()).toString(); const w = await pop; wfo.popup = !!w; if (w) await w.close().catch(() => {}); }
+    if (wfo.status === 200) { const w = await pop; wfo.popup = !!w; if (w) { await w.waitForURL(/^blob:/, {timeout: 10000}).catch(() => {}); wfo.url = w.url().slice(0, 5); wfo.body = await w.evaluate(async () => (await (await fetch(location.href)).text())).catch(e => 'error ' + e.message); await w.close().catch(() => {}); } }
     else { const w = await Promise.race([pop, sleep(300).then(() => null)]); if (w) await w.close().catch(() => {}); }
   }
   await p.evaluate(async () => { ManagerBridge.removeDocs('w1', ['dv']); closeModal('workerCardOverlay'); await T.tick(100); });
