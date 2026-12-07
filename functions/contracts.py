@@ -47,7 +47,7 @@ WORKER_MARKS = ("given", "surname", "full_name", "id", "id_type", "id_expiry", "
                 "phone", "email", "address", "city", "full_address", "health_fund")
 WORK_MARKS = ("start_date", "end_date", "contract_months", "site", "supplier", "schedule", "job")
 PAY_MARKS = ("rate", "pay_mode", "ot_rate", "shabbat_rate", "travel", "bank")
-FIRM_MARKS = ("company", "company_no", "company_address", "company_phone", "deductions_file")
+FIRM_MARKS = ("company", "company_no", "company_address", "company_phone", "company_email", "deductions_file")
 # The firm's signature and stamp (seal.py): pictures, drawn at their marks — the signature first, the stamp over it.
 SEAL_MARKS = ("company_signature", "stamp")
 TERMS_MARKS = ("terms_1", "terms_2", "terms_3", "terms_4", "terms_5")
@@ -73,7 +73,7 @@ SAMPLE_VALUES = {
     "start_date": "01/01/2026", "end_date": "01/01/2027", "contract_months": "12", "site": "אתר לדוגמה",
     "supplier": "ספק לדוגמה", "schedule": "א׳–ה׳ 08:00–17:00", "job": "ניקיון", "rate": "40 ₪", "pay_mode": "שעתי",
     "ot_rate": "50 ₪", "shabbat_rate": "60 ₪", "travel": "22 ₪ ליום", "bank": "לאומי 10, סניף 800, חשבון 123456",
-    "company": "חברה לדוגמה בע״מ", "company_no": "512345678", "company_address": "הנמל 5, חיפה", "company_phone": "04-1234567",
+    "company": "חברה לדוגמה בע״מ", "company_no": "512345678", "company_address": "הנמל 5, חיפה", "company_phone": "04-1234567", "company_email": "office@example.com",
     "deductions_file": "912345678", "terms_1": "תנאי מיוחד 1", "terms_2": "תנאי מיוחד 2", "terms_3": "תנאי מיוחד 3",
     "terms_4": "תנאי מיוחד 4", "terms_5": "תנאי מיוחד 5", "sign_date": "01/01/2026", "today": "01/01/2026",
     "client_name": "לקוח לדוגמה בע״מ", "client_company_no": "512345678", "client_address": "התעשייה 3, חיפה",

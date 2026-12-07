@@ -78,6 +78,7 @@ They are written in Latin letters, in double braces, with no spaces. A Hebrew ma
 | `{{bank}}` | bank, branch and account number |
 | **Firm** | |
 | `{{company}}` | the firm's name |
+| `{{company_email}}` | the firm's email (the firm window's Email, `email`) |
 | `{{company_no}}` | the firm's company number (ח.פ, the firm window's Firm company number, `companyNumber`) |
 | `{{company_address}}` | the firm's address |
 | `{{company_phone}}` | the firm's phone |

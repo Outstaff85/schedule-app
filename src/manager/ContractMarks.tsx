@@ -27,7 +27,7 @@ export const MARK_GROUPS: { title: string; note?: string; marks: [Mark, string][
     ['travel', 'Travel allowance'], ['bank', 'Bank, branch and account number'],
   ] },
   { title: 'Firm', marks: [
-    ['company', 'Firm name'], ['company_no', 'Firm company number'], ['company_address', 'Firm address'], ['company_phone', 'Firm phone'], ['deductions_file', 'Deductions file number'],
+    ['company', 'Firm name'], ['company_no', 'Firm company number'], ['company_address', 'Firm address'], ['company_phone', 'Firm phone'], ['company_email', 'Firm email'], ['deductions_file', 'Deductions file number'],
     ['company_signature', "Firm's signature (a picture)"], ['stamp', "Firm's stamp (a picture)"],
   ] },
   { title: "The worker's own terms", marks: [

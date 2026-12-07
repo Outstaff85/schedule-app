@@ -123,7 +123,7 @@ def contract_values(w, profile, start):
         "sex": HE_SEX.get(w.get("docSex"), ""), "marital": HE_MARITAL.get(w.get("maritalStatus"), ""), "phone": w.get("phone") or "", "email": w.get("email") or "",
         "address": street, "city": w.get("city") or "", "full_address": ", ".join(x for x in (street, w.get("city")) if x),
         "health_fund": HE_FUND.get(w.get("healthFund"), ""), "start_date": _dmy(start),
-        "company": profile.get("companyName") or "", "company_no": profile.get("companyNumber") or "", "company_address": firm_addr, "company_phone": profile.get("phone") or "",
+        "company": profile.get("companyName") or "", "company_no": profile.get("companyNumber") or "", "company_address": firm_addr, "company_phone": profile.get("phone") or "", "company_email": profile.get("email") or "",
         "deductions_file": profile.get("deductionsFileNumber") or "",
     }
 

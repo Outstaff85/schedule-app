@@ -570,7 +570,7 @@ export type ManagerBridge = WorkerBridge & {
 };
 
 /** A firm of the super-admin's list (`listTenants`), with what Form 101 would leave empty (`firmProfileMissing`). */
-export type FirmProfile = { companyName?: string; companyNumber?: string; deductionsFileNumber?: string; phone?: string; street?: string; streetNumber?: string; city?: string };
+export type FirmProfile = { companyName?: string; companyNumber?: string; deductionsFileNumber?: string; phone?: string; email?: string; street?: string; streetNumber?: string; city?: string };
 export type FirmRow = FirmProfile & { tenantId: string; workerCount?: number; clientCount?: number; savedAt?: string; active?: boolean; missing: string[] };
 export type FirmWindowInfo = {
   mode: 'create' | 'edit' | 'mine';
