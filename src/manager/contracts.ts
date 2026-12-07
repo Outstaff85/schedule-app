@@ -31,7 +31,7 @@ export type Prepared = {
 
 /** The marks a template may carry, in the order docs/contracts.md → The marks lists them (functions/contracts.py MARKS). */
 export const MARKS = ['given', 'surname', 'full_name', 'id', 'id_type', 'id_expiry', 'dob', 'sex', 'marital', 'phone', 'email', 'address', 'city',
-  'full_address', 'health_fund', 'start_date', 'end_date', 'contract_months', 'site', 'supplier', 'schedule', 'rate', 'pay_mode', 'ot_rate',
+  'full_address', 'health_fund', 'start_date', 'end_date', 'contract_months', 'site', 'supplier', 'schedule', 'job', 'rate', 'pay_mode', 'ot_rate',
   'shabbat_rate', 'travel', 'bank', 'company', 'company_no', 'company_address', 'company_phone', 'deductions_file', 'company_signature', 'stamp',
   'terms_1', 'terms_2', 'terms_3', 'terms_4', 'terms_5', 'signature', 'sign_date', 'today',
   'client_name', 'client_company_no', 'client_address', 'client_phone', 'client_email', 'client_signer', 'client_signer_role',

@@ -5,7 +5,7 @@
 // carries them from a login without it. {{signature}}, {{sign_date}} and {{today}} are the
 // server's. Pure: the worker and its context in, the values out.
 import { workerAddress, workerDocId } from '../worker';
-import { HEALTH_FUND_LABELS, MARITAL_LABELS, SEX_LABELS } from '../worker';
+import { HEALTH_FUND_LABELS, JOB_LABELS, MARITAL_LABELS, SEX_LABELS } from '../worker';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Rec = Record<string, any>;
@@ -54,7 +54,7 @@ export function contractValues(w: Rec, ctx: ValuesCtx): Record<string, string> {
     start_date: dmy(start), end_date: months ? addMonths(start, months) : '', contract_months: months ? String(months) : '',
     site: (w.clientIds || []).map((id: string) => ctx.clients.find(c => c.id === id)?.name).filter(Boolean).join(', '),
     supplier: (w.supplierId && ctx.suppliers.find(s => s.id === w.supplierId)?.name) || '',
-    schedule: scheduleText(w.schedule),
+    schedule: scheduleText(w.schedule), job: JOB_LABELS[w.jobType] || '',
     company: String(p.companyName || ''), company_no: String(p.companyNumber || ''), company_address: firmAddress, company_phone: String(p.phone || ''),
     deductions_file: String(p.deductionsFileNumber || ''),
   };

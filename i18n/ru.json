@@ -1888,5 +1888,8 @@
   "Upload from the computer: photos or PDF files": "Загрузить с компьютера: фото или PDF-файлы",
   "Add documents": "Добавить документы",
   "ID card, its appendix (ספח), passport": "Удостоверение личности, приложение к нему (ספח), паспорт",
-  "Firm company number": "Номер компании фирмы (ח.פ)"
+  "Firm company number": "Номер компании фирмы (ח.פ)",
+  "Line of work": "Направление работы",
+  "General labourer": "Разнорабочий",
+  "Driver": "Водитель"
 }

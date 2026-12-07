@@ -56,6 +56,7 @@ They are written in Latin letters, in double braces, with no spaces. A Hebrew ma
 | `{{sex}}` | זכר / נקבה |
 | `{{marital}}` | marital status |
 | `{{phone}}` | phone |
+| `{{email}}` | the worker's email (the worker window's Email, under Person) |
 | `{{address}}` | street and house number |
 | `{{city}}` | city |
 | `{{full_address}}` | street, house number, city |
@@ -67,6 +68,7 @@ They are written in Latin letters, in double braces, with no spaces. A Hebrew ma
 | `{{site}}` | the client or site (several: joined by commas) |
 | `{{supplier}}` | the supplier, when there is one |
 | `{{schedule}}` | the weekly hours (days and times) |
+| `{{job}}` | the worker's line of work in Hebrew (the worker window's Line of work, under Work: ניקיון, פועל כללי, נהג — `JOB_LABELS`) |
 | **Pay** — filled only when the login sending it may see pay (the owner or super-admin, a staff login with Accounting or Edit pay, an HR with See workers' pay — `may_see_pay` / `canSeePay`); otherwise the send is refused, as for the date | |
 | `{{rate}}` | the worker's rate (₪ per hour, or per day for daily pay) |
 | `{{pay_mode}}` | שעתי / יומי |
@@ -76,6 +78,7 @@ They are written in Latin letters, in double braces, with no spaces. A Hebrew ma
 | `{{bank}}` | bank, branch and account number |
 | **Firm** | |
 | `{{company}}` | the firm's name |
+| `{{company_no}}` | the firm's company number (ח.פ, the firm window's Firm company number, `companyNumber`) |
 | `{{company_address}}` | the firm's address |
 | `{{company_phone}}` | the firm's phone |
 | `{{deductions_file}}` | the deductions file number |

@@ -45,7 +45,7 @@ from bidi.algorithm import get_display
 # The marks (docs/contracts.md → The marks), in the order the upload lists them.
 WORKER_MARKS = ("given", "surname", "full_name", "id", "id_type", "id_expiry", "dob", "sex", "marital",
                 "phone", "email", "address", "city", "full_address", "health_fund")
-WORK_MARKS = ("start_date", "end_date", "contract_months", "site", "supplier", "schedule")
+WORK_MARKS = ("start_date", "end_date", "contract_months", "site", "supplier", "schedule", "job")
 PAY_MARKS = ("rate", "pay_mode", "ot_rate", "shabbat_rate", "travel", "bank")
 FIRM_MARKS = ("company", "company_no", "company_address", "company_phone", "deductions_file")
 # The firm's signature and stamp (seal.py): pictures, drawn at their marks — the signature first, the stamp over it.
@@ -71,7 +71,7 @@ SAMPLE_VALUES = {
     "id_expiry": "01/01/2030", "dob": "01/01/1990", "sex": "זכר", "marital": "נשוי/אה", "phone": "050-1234567", "email": "worker@example.com",
     "address": "הרצל 1", "city": "חיפה", "full_address": "הרצל 1, חיפה", "health_fund": "כללית",
     "start_date": "01/01/2026", "end_date": "01/01/2027", "contract_months": "12", "site": "אתר לדוגמה",
-    "supplier": "ספק לדוגמה", "schedule": "א׳–ה׳ 08:00–17:00", "rate": "40 ₪", "pay_mode": "שעתי",
+    "supplier": "ספק לדוגמה", "schedule": "א׳–ה׳ 08:00–17:00", "job": "ניקיון", "rate": "40 ₪", "pay_mode": "שעתי",
     "ot_rate": "50 ₪", "shabbat_rate": "60 ₪", "travel": "22 ₪ ליום", "bank": "לאומי 10, סניף 800, חשבון 123456",
     "company": "חברה לדוגמה בע״מ", "company_no": "512345678", "company_address": "הנמל 5, חיפה", "company_phone": "04-1234567",
     "deductions_file": "912345678", "terms_1": "תנאי מיוחד 1", "terms_2": "תנאי מיוחד 2", "terms_3": "תנאי מיוחד 3",

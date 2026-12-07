@@ -20,7 +20,7 @@ export const MARK_GROUPS: { title: string; note?: string; marks: [Mark, string][
   ] },
   { title: 'Work', marks: [
     ['start_date', 'Start date'], ['end_date', 'Contract end date, when set'], ['contract_months', 'Contract length in months, when set'],
-    ['site', 'Client or site'], ['supplier', 'Supplier, when there is one'], ['schedule', 'Weekly hours'],
+    ['site', 'Client or site'], ['supplier', 'Supplier, when there is one'], ['schedule', 'Weekly hours'], ['job', 'Line of work'],
   ] },
   { title: 'Pay', note: 'Filled only when the login sending it may see pay', marks: [
     ['rate', 'Rate per hour or day'], ['pay_mode', 'Hourly or daily pay'], ['ot_rate', 'Overtime rate'], ['shabbat_rate', 'Shabbat rate'],
