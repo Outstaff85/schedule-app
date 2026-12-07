@@ -898,21 +898,15 @@
 			};
 			const hr = await hrOnly();
 			if (hr) meta.customMetadata.hrId = hr;
-			const priv = kind === "assets" || kind === "pages" || kind === "signature";
-			if (!priv) meta.contentDisposition = "inline; filename*=UTF-8''" + encodeURIComponent(safeName(name));
+			if (!(kind === "assets" || kind === "pages" || kind === "signature")) meta.contentDisposition = "inline; filename*=UTF-8''" + encodeURIComponent(safeName(name));
 			await new Promise((resolve, reject) => {
 				stMod.uploadBytesResumable(ref, bytes, meta).on("state_changed", (snap) => {
 					if (onProgress) onProgress(snap.bytesTransferred, snap.totalBytes);
 				}, reject, resolve);
 			});
-			if (priv) return {
-				ok: true,
-				id: path
-			};
 			return {
 				ok: true,
-				id: path,
-				url: await stMod.getDownloadURL(ref)
+				id: path
 			};
 		}
 		async function handleAction(action, params, ctx) {

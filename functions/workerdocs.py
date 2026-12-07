@@ -11,6 +11,11 @@ the `worker_docs` function's actions, and the old `signing.bundle` (kept for a d
              page (idsheet.py) — left out when the stored signed Form 101 is in the bundle (it holds them already);
           5. the other documents (`docs[]`: visa, work permit, other, an older contract).
   form101 {workerId, form101}  — the preview alone, with its pages.
+  file    {workerId, fileId}  — one stored file of the worker, as it is (N2b, docs/documents-plan.md → N2): its Form 101
+          (`docFileId`) or one of its documents (`docs[].fileId`) — never a path the record does not name.
+  signed  {workerId, requestId, which}  — a signed request's stored part (which = form101 / contract), as it is.
+A contract (a `docs[]` contract entry, a request's contract part) follows the pay rule below. Every Open / Download
+of a worker's file goes through these: the app keeps no token link (`url`, `docUrl`) any more.
 Both take `lang`, the language picked in the app: it sets the words of the attached sheet (idsheet.py) and nothing else;
 the summary page, the two form pages and the other documents' captions stay Hebrew. None sent: English.
 
@@ -49,6 +54,8 @@ E_NO_WORKER = "Worker not found"
 E_NO_FORM101 = "Form 101's values are missing — reload the app"
 E_TOO_BIG = "Too large to put together (over 25 MB) — pick fewer parts"
 E_ACTION = "Unknown action"
+E_NO_FILE = "File not found"
+E_PAY = "This document holds pay — a login that sees pay opens it"
 # the headers a browser may read from the answer (CORS)
 EXPOSE = "X-Pages, X-Parts, X-Dropped, X-Withheld, X-Name"
 
@@ -411,15 +418,85 @@ def build_preview(db, bucket, tenant, wid, w, payload, build101, lang=None):
             "dropped": dropped + reader.dropped, "withheld": []}
 
 
+def media_type(data):
+    """A stored file's type from its first bytes (the app shows it as it is)."""
+    if data[:4] == b"%PDF":
+        return "application/pdf"
+    if data[:3] == bytes((0xFF, 0xD8, 0xFF)):
+        return "image/jpeg"
+    if data[:8] == bytes((0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "application/octet-stream"
+
+
+def _safe_name(name, fallback):
+    n = re.sub(r"[\\/:*?\"<>|]", " ", str(name or "").strip())
+    return n or fallback
+
+
+def _one_file(bucket, tenant, wid, path, name):
+    """The file at path, read only under the worker's folder. → the answer, or Refused(404)."""
+    reader = Reader(bucket, tenant, wid)
+    data = reader.read([path]).get(path) if path else None
+    if not data:
+        raise Refused(404, E_NO_FILE)
+    mt = media_type(data)
+    ext = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(mt, "")
+    name = _safe_name(name, "document")
+    if ext and not name.lower().endswith(ext) and not re.search(r"\.[a-z0-9]{2,4}$", name.lower()):
+        name += ext
+    return {"pdf": data, "name": name, "pages": 0, "parts": ["file"], "dropped": 0, "withheld": [], "mediaType": mt}
+
+
+def get_file(db, bucket, tenant, claims, wid, w, file_id):
+    """One stored file the worker's record names: its Form 101 (`docFileId`) or a `docs[]` entry's file. A contract
+    entry needs a login that sees pay unless its sign request printed none."""
+    from signing import may_see_pay
+    fid = str(file_id or "")
+    if not fid:
+        raise Refused(404, E_NO_FILE)
+    if fid == str(w.get("docFileId") or ""):
+        return _one_file(bucket, tenant, wid, fid, (w.get("name") or "worker").strip() + " - Form 101.pdf")
+    for d in w.get("docs") or []:
+        if isinstance(d, dict) and str(d.get("fileId") or "") == fid:
+            if d.get("type") == "contract" and contract_needs_pay(fid, _requests(db, tenant, wid)) and not may_see_pay(claims):
+                raise Refused(403, E_PAY)
+            return _one_file(bucket, tenant, wid, fid, d.get("name") or d.get("type") or "document")
+    raise Refused(404, E_NO_FILE)
+
+
+def get_signed(db, bucket, tenant, claims, wid, w, rid, which):
+    """A signed request's stored part (form101 / contract) of this worker; the contract by the pay rule."""
+    from signing import may_see_pay
+    rid, which = str(rid or ""), str(which or "")
+    if not rid or "/" in rid or which not in ("form101", "contract"):
+        raise Refused(404, E_NO_FILE)
+    s = db.collection("tenants").document(tenant).collection("signRequests").document(rid).get()
+    r = (s.to_dict() or {}) if s.exists else {}
+    part = ((r.get("parts") or {}).get(which) or {}) if r.get("workerId") == wid and r.get("status") == "signed" else {}
+    if not part.get("path"):
+        raise Refused(404, E_NO_FILE)
+    if which == "contract" and r.get("printPay") is not False and not may_see_pay(claims):
+        raise Refused(403, E_PAY)
+    fallback = (w.get("name") or "worker").strip() + (" - Form 101.pdf" if which == "form101" else " - contract.pdf")
+    return _one_file(bucket, tenant, wid, part["path"], part.get("name") or fallback)
+
+
 def run(db, bucket, claims, body, build101):
     """One call of `worker_docs` → {pdf, name, pages, parts, dropped, withheld}, or {error, status}."""
     try:
         tenant = tenant_of(claims, body)
         action = str(body.get("action") or "")
-        if action not in ("bundle", "form101"):
+        if action not in ("bundle", "form101", "file", "signed"):
             raise Refused(400, E_ACTION)
         wid = str(body.get("workerId") or "")
         w = worker_of(db, tenant, claims, wid)
+        if action == "file":
+            return get_file(db, bucket, tenant, claims, wid, w, body.get("fileId"))
+        if action == "signed":
+            return get_signed(db, bucket, tenant, claims, wid, w, body.get("requestId"), body.get("which"))
         payload = _clean_form101(body.get("form101"))
         if action == "form101":
             return build_preview(db, bucket, tenant, wid, w, payload, build101, body.get("lang"))
@@ -433,8 +510,8 @@ def run(db, bucket, claims, body, build101):
 def headers(out):
     """The answer's headers for a built PDF (raw application/pdf, read by the app through CORS)."""
     return {
-        "Content-Type": "application/pdf",
-        "Content-Disposition": "inline; filename=\"data.pdf\"; filename*=UTF-8''" + quote(out["name"]),
+        "Content-Type": out.get("mediaType") or "application/pdf",
+        "Content-Disposition": "inline; filename=\"data\"; filename*=UTF-8''" + quote(out["name"]),
         "X-Pages": str(out["pages"]), "X-Parts": ",".join(out["parts"]), "X-Dropped": str(out["dropped"]),
         "X-Withheld": ",".join(out["withheld"]), "X-Name": quote(out["name"]),
         "Access-Control-Expose-Headers": EXPOSE, "Cache-Control": "no-store",

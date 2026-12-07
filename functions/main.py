@@ -502,8 +502,9 @@ def sign_documents(req: https_fn.Request) -> https_fn.Response:
 )
 def worker_docs(req: https_fn.Request) -> https_fn.Response:
     """"Download data" with its picker ({"action": "bundle", "workerId", "include": {form101, contract, scans, docs},
-    "form101"}) and the Form 101 preview ({"action": "form101", "workerId", "form101"}) from a manager login with the
-    Workers right (workerdocs.run): answered as raw application/pdf with X-Pages / X-Parts / X-Dropped / X-Withheld /
+    "form101"}), the Form 101 preview ({"action": "form101", "workerId", "form101"}), one stored file ({"action": "file",
+    "workerId", "fileId"}) and a signed request's part ({"action": "signed", "workerId", "requestId", "which"}) from a
+    manager login with the Workers right (workerdocs.run): answered raw (a PDF, or a stored file's own type) with X-Pages / X-Parts / X-Dropped / X-Withheld /
     X-Name (exposed through CORS), an error as JSON. Built now, never stored."""
     if req.method != "POST":
         return _json({"error": "POST only"}, 405)

@@ -84,7 +84,7 @@ export function DocUpload({ wid, api, initialType, fromEditor }: { wid: string; 
       const failed = results.filter(r => !r || r.error);
       const now = uploadedAt.current || (uploadedAt.current = new Date().toISOString());
       const added = results.map((r, i) => (r && r.ok ? { id: 'd' + Date.now().toString(36) + i + Math.random().toString(36).slice(2, 6), type, name: prepared[i].fileName,
-        fileId: r.id, url: r.url, mediaType: prepared[i].mediaType, uploadedAt: now,
+        fileId: r.id, mediaType: prepared[i].mediaType, uploadedAt: now,
         ...(type === 'contract' ? { contractDate: contractDate || todayYmd() } : { expiry }) } : null)).filter(Boolean) as NonNullable<Parameters<ManagerBridge['addDocs']>[1]>;
       if (added.length) api.addDocs(wid, added);
       if (failed.length) {

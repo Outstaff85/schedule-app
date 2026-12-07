@@ -24,7 +24,7 @@
 //   idToken()                   the signed-in user's ID token (supplier portal)
 //   uploadWorkerFile(t, body, onProgress)   saveWorkerDoc / saveWorkerPage /
 //                               saveWorkerSignature / saveWorkerAssets /
-//                               saveWorkerFile into Storage, replying {ok,id,url}
+//                               saveWorkerFile into Storage, replying {ok,id} (no link: a file opens through worker_docs)
 //   handleAction(action, params, ctx)   answers one named data action (Admin
 //                               panes, telemetry, hours queue, AI reads, another
 //                               firm's data) with a JSON reply, or null when no
@@ -768,9 +768,9 @@ export async function initFirestoreBackend() {
   // tenants/<t>/workers/<workerId>/{form101,pages,signature,assets,docs}/<time>-<name>.
   // The object path is the file's id on the worker record (docFileId,
   // scanPages[].fileId, sigFileId, assetsFileId — the old sidecar —,
-  // docs[].fileId); the PDF and documents also get a download URL (docUrl,
-  // docs[].url) the app opens directly; a scanned page and the signature
-  // don't (read back through users_admin loadWorkerPages).
+  // docs[].fileId). No file gets a download URL (N2b, docs/documents-plan.md →
+  // N2): the app opens a Form 101 or a document through worker_docs `file`,
+  // and reads a scanned page or the signature through users_admin loadWorkerPages.
   function safeName(name: unknown): string {
     return String(name || 'file').replace(/[\/\\#?\[\]*\u0000-\u001f]/g, '_').slice(0, 150) || 'file';
   }
@@ -821,8 +821,7 @@ export async function initFirestoreBackend() {
       const task = stMod.uploadBytesResumable(ref, bytes, meta);
       task.on('state_changed', (snap: any) => { if (onProgress) onProgress(snap.bytesTransferred, snap.totalBytes); }, reject, resolve);
     });
-    if (priv) return {ok: true, id: path};
-    return {ok: true, id: path, url: await stMod.getDownloadURL(ref)};
+    return {ok: true, id: path};
   }
 
   async function handleAction(action: string, params: Rec, ctx: ActionCtx): Promise<Reply | null> {

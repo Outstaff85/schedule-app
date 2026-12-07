@@ -63,13 +63,16 @@ def picture_size(data):
 def split(pages, passport_worker, lang="en"):
     """The pages ([{kind, data}], in the scan's order) → (the sheet's items, the other pages). An item is
     {kind, data?, size?, caption, empty?}; the first page of each sheet kind goes on the sheet, any further
-    one with the other pages. A passport worker's sheet: the passport (and a ספח when one was scanned); an ID
+    one with the other pages — but a passport worker's sheet takes the passport's second page too (a foreign
+    passport has no ספח). A passport worker's sheet: the passport, its second page (and a ספח when one was scanned); an ID
     card worker's: the front, the back when scanned, and the ספח — its box left empty when there is none."""
-    first, others = {}, []
+    first, others, second = {}, [], None
     for p in pages:
         k = p.get("kind") if p.get("kind") in HE_KINDS else "other"
         if k in SHEET_KINDS and k not in first:
             first[k] = p
+        elif k == "passport" and second is None:
+            second = p  # the passport's second page: on a passport worker's sheet, beside the first (owner, 2026-12-07)
         else:
             others.append(p)
     passport = passport_worker or ("passport" in first and "id_front" not in first)
@@ -78,10 +81,12 @@ def split(pages, passport_worker, lang="en"):
         others = [first[k] for k in ("id_front", "id_back") if k in first] + others
     else:
         order = ["id_front", "id_back", "sefach"]
-        if "passport" in first:
-            others.insert(0, first["passport"])
+        others = ([first["passport"]] if "passport" in first else []) + ([second] if second else []) + others
+        second = None
     words = CAPTIONS[lang]
     items = [{"kind": k, "data": first[k]["data"], "caption": words[k]} for k in order if k in first]
+    if second is not None:
+        items.insert(1, {"kind": "passport", "data": second["data"], "caption": words["passport"]})
     if not passport and items and "sefach" not in first:
         items.append({"kind": "sefach", "caption": words["missing"], "empty": True})
     return items, others

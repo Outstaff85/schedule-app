@@ -392,3 +392,49 @@ def test_a_caller_cannot_pick_the_builder_of_a_preview():
 
     out = workerdocs.run(db, bucket, OWNER, {"action": "form101", "workerId": "w1", "form101": dict(F101, builder="b9", sheetLang="he")}, build)
     assert out["pdf"] and "builder" not in seen[-1] and "sheetLang" not in seen[-1]
+
+
+def test_file_gives_one_stored_file_the_record_names():
+    # N2b: every Open / Download through the server — the Form 101, a document, as stored; never another path
+    db, bucket = setup(docFileId=P + "form101/f.pdf", docs=[{"id": "d1", "type": "visa", "name": "Visa", "fileId": P + "docs/1-visa.pdf"},
+                                                             {"id": "d3", "type": "other", "name": "Photo", "fileId": P + "docs/3.jpg"},
+                                                             {"id": "d2", "type": "contract", "fileId": P + "docs/2-c.pdf"}])
+    bucket.store[P + "form101/f.pdf"] = one_page("SIGNED FORM")
+    bucket.store[P + "docs/3.jpg"] = OTHER
+    out = call(db, bucket, OWNER, action="file", fileId=P + "form101/f.pdf")
+    assert out["pdf"] == bucket.store[P + "form101/f.pdf"] and out["mediaType"] == "application/pdf" and out["name"] == "Avi Cohen - Form 101.pdf"
+    out = call(db, bucket, STAFF_RO, action="file", fileId=P + "docs/1-visa.pdf")
+    assert out["pdf"] == bucket.store[P + "docs/1-visa.pdf"] and out["name"] == "Visa.pdf"
+    out = call(db, bucket, OWNER, action="file", fileId=P + "docs/3.jpg")
+    assert out["mediaType"] == "image/jpeg" and out["name"] == "Photo.jpg" and workerdocs.headers(out)["Content-Type"] == "image/jpeg"
+    # a path the record does not name, another worker's, another firm's: not found
+    for fid in (P + "pages/1-0-id_front.jpg", "tenants/t1/workers/w2/docs/x.pdf", "tenants/t2/workers/w1/docs/x.pdf", "", P + "docs/missing.pdf"):
+        assert call(db, bucket, OWNER, action="file", fileId=fid) == {"error": workerdocs.E_NO_FILE, "status": 404}
+    # a contract holds pay unless its sign request printed none
+    assert call(db, bucket, STAFF_RO, action="file", fileId=P + "docs/2-c.pdf") == {"error": workerdocs.E_PAY, "status": 403}
+    assert call(db, bucket, STAFF_PAY, action="file", fileId=P + "docs/2-c.pdf")["pdf"] == bucket.store[P + "docs/2-c.pdf"]
+    db.collection("tenants").document("t1").collection("signRequests").document("r1").set(
+        {"workerId": "w1", "status": "signed", "printPay": False, "parts": {"contract": {"path": P + "docs/2-c.pdf"}}})
+    assert call(db, bucket, STAFF_RO, action="file", fileId=P + "docs/2-c.pdf")["pdf"] == bucket.store[P + "docs/2-c.pdf"]
+    # who may not: no Workers right, an own-workers HR on another's worker, another firm
+    assert call(db, bucket, STAFF_NONE, action="file", fileId=P + "docs/1-visa.pdf")["status"] == 403
+    assert call(db, bucket, HR_OWN, action="file", fileId=P + "docs/1-visa.pdf")["pdf"]
+    assert call(db, bucket, HR_OWN, action="file", workerId="w2", fileId="tenants/t1/workers/w2/docs/x.pdf")["status"] == 404
+    assert call(db, bucket, OTHER_FIRM, action="file", fileId=P + "docs/1-visa.pdf")["status"] == 404
+
+
+def test_signed_gives_a_signed_request_s_part():
+    db, bucket = setup()
+    req = db.collection("tenants").document("t1").collection("signRequests")
+    req.document("r1").set({"workerId": "w1", "status": "signed", "printPay": True,
+                            "parts": {"form101": {"path": P + "form101/s.pdf"}, "contract": {"path": P + "docs/s-c.pdf", "name": "Contract.pdf"}}})
+    req.document("r2").set({"workerId": "w1", "status": "signing", "parts": {"form101": {"path": P + "form101/u.pdf"}}})
+    req.document("r3").set({"workerId": "w2", "status": "signed", "parts": {"form101": {"path": "tenants/t1/workers/w2/form101/s.pdf"}}})
+    bucket.store.update({P + "form101/s.pdf": one_page("F"), P + "docs/s-c.pdf": one_page("C"), P + "form101/u.pdf": one_page("U"),
+                         "tenants/t1/workers/w2/form101/s.pdf": one_page("W2")})
+    assert call(db, bucket, STAFF_RO, action="signed", requestId="r1", which="form101")["pdf"] == bucket.store[P + "form101/s.pdf"]
+    assert call(db, bucket, STAFF_RO, action="signed", requestId="r1", which="contract") == {"error": workerdocs.E_PAY, "status": 403}
+    out = call(db, bucket, STAFF_PAY, action="signed", requestId="r1", which="contract")
+    assert out["pdf"] == bucket.store[P + "docs/s-c.pdf"] and out["name"] == "Contract.pdf"
+    for rid, which in (("r2", "form101"), ("r3", "form101"), ("r1", "scans"), ("nope", "form101"), ("a/b", "form101")):
+        assert call(db, bucket, OWNER, action="signed", requestId=rid, which=which) == {"error": workerdocs.E_NO_FILE, "status": 404}

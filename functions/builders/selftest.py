@@ -100,8 +100,14 @@ def cases(version=BUILDER_VERSION):
                                       {"kind": "other", "data": _b(png)}], False, MANIFEST, "he")[0],
         "sheet_passport_he": lambda: sheet([{"kind": "passport", "data": _b(tall)}], True, MANIFEST, "he")[0],
     }
+    two = {} if version in ("b1", "b2") else {
+        "form101_passport_two_pages": lambda: form(dict(PASSPORT, signaturePngBase64=sig, extraPages=_pages(("passport", tall), ("passport", jpg), ("other", jpg))),
+                                                   strict=True, manifest_sha256=MANIFEST)[0],
+        "sheet_passport_two_pages": lambda: sheet([{"kind": "passport", "data": _b(tall)}, {"kind": "passport", "data": _b(jpg)}], True, MANIFEST)[0],
+    }
     return {
         **he,
+        **two,
         "form101_empty_pages": lambda: form(FORM)[0],
         "form101_positional": lambda: form(dict(signed, extraPages=[{"b64": jpg, "caption": "Document scan"}, {"b64": tall, "caption": "Document"},
                                                                     {"b64": png, "caption": "Document"}]), strict=True, manifest_sha256=MANIFEST)[0],

@@ -2,7 +2,7 @@
 
 The plan (owner's request, 2026-10-25; approved in principle, each stage still needs the owner's yes) for keeping each worker's documents as **data** and building the PDFs only when someone opens, downloads or bundles them. The documents as they are today are described in docs/contracts.md (the scanned pages, the signature, the contract templates, signing), docs/form101.md (the Form 101 build) and docs/workers.md (the worker card).
 
-Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04. Next: N2b.
+Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07. Next: N3.
 
 ## What and why
 
@@ -324,7 +324,15 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
   stale record dropping them refused).
 - **Left, N2b:** `worker_docs` `signed` / `file`, the notices from data, every Open / Download through the server, the
   stored `url`s no longer written.
-- Status: N2a built; N2b not started.
+- **N2b built (2026-12-07):** `worker_docs` `file {workerId, fileId}` (a file the record names: `docFileId` or a
+  `docs[].fileId`, as stored, its type from its bytes; a contract by the pay rule) and `signed {workerId, requestId,
+  which}` (a signed request's part); the app opens every worker file through them (`openWorkerFile`,
+  `src/manager/logic/workerdocs.ts`: the worker card's documents, the Workers list's Form 101); the notices read
+  `hasForm101` (`docFileId`, an older `docUrl`, a signed set); no download URL is made at upload any more
+  (`uploadWorkerFile`), `apply_signed` writes no `url` and clears `docUrl`. Left for N5: the move to another firm
+  (`transfer.py` `_copy`) still writes its links. Tests: `test_worker_docs.py` (`file`, `signed`), e2e (Open through
+  `file`, the upload with no link, a signing with no link).
+- Status: N2 built (N2a 2026-11-04, N2b 2026-12-07).
 
 ### N3 — a send uses the template version, no copy per send (from the old S4)
 - At `send`: `templatePath` = the version's file (`contracts/<id>/v<n>.pdf`) with its `templateSha256`; the copy to
