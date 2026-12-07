@@ -23,6 +23,10 @@ Firestore database. The logic is in core.py, files.py, portal.py and ai.py.
                document reading actions (ai.py)
   weather      POST {token} (worker punch link) or a manager's ID token: the
                weather at the worker's site / the firm's main site (weather.py)
+  archive      POST {action, ...} with the super-admin's ID token: Admin →
+               Archive — the signed archive listed, a file or a worker's
+               folder as a zip answered raw, a folder deleted (holds released,
+               logged in archiveLog) (archive_admin.py)
 
 Minting custom tokens needs the runtime service account to hold
 "Service Account Token Creator" (granted 2026-10-01).
@@ -39,6 +43,7 @@ from firebase_functions import https_fn, options
 from firebase_functions.params import SecretParam
 
 import ai
+import archive_admin
 import core
 import signed_archive
 import files
@@ -338,5 +343,33 @@ def weather(req: https_fn.Request) -> https_fn.Response:
         caller = {"tenantId": tid or None}
     try:
         return _json(weather_mod.weather_action(_db(), body, caller, (OPENWEATHER_API_KEY.value or "").strip(), _owm_get))
+    except Exception as e:
+        return _json({"error": str(e)}, 500)
+
+
+# Admin → Archive (archive_admin.py; documents plan N5): the super-admin alone. A file or a zip is answered raw (its own
+# type, X-Name / X-Files / X-Bytes exposed through CORS), so a GB of memory: a zip of up to archive_admin.ZIP_MAX is
+# built in memory, so at most four requests per instance. Five minutes: a delete stops starting new objects after
+# archive_admin.DELETE_BUDGET_S and answers what is `left`, which the app deletes in a next call — never killed between
+# a hold released and its delete. No AI calls, no shared state.
+@https_fn.on_request(cors=_CORS, timeout_sec=300, memory=options.MemoryOption.GB_1, cpu=1, concurrency=4)
+def archive(req: https_fn.Request) -> https_fn.Response:
+    if req.method != "POST":
+        return _json({"error": "POST only"}, 405)
+    body = _body(req)
+    if body.get("ping") is True:
+        _db()
+        return _json({"ok": True, "warm": True})
+    decoded = _verified(req)
+    if not decoded:
+        return _json({"error": E_SESSION}, 401)
+    if decoded.get("role") != "superadmin":
+        return _json({"error": core.E_NO_RIGHTS}, 403)
+    try:
+        out = archive_admin.run(_db(), storage.bucket(), {"uid": decoded["uid"], "role": decoded.get("role")}, body)
+        if "raw" in out:
+            return https_fn.Response(out["raw"], status=200, headers=out["headers"])
+        status = out.pop("status", None)
+        return _json(out, status or (400 if out.get("error") else 200))
     except Exception as e:
         return _json({"error": str(e)}, 500)

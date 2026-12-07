@@ -144,6 +144,13 @@ def seed():
     if day > now: day = now - timedelta(hours=3)
     punch(t2, 'q1', 'w9', 'Other', 'in', day, 'c9')
     punch(t2, 'q2', 'w9', 'Other', 'out', day + timedelta(hours=2), 'c9')
+    # The signed archive (Admin → Archive, documents plan N5): one firm already deleted, one worker's folder. Seeded
+    # without holds (the Storage emulator's temporary holds are not relied on; a delete works on an unheld object too).
+    bk = _orig_bucket('demo-schedule.appspot.com')
+    for name, data, ctype in (('Form 101/2026-11-03 f101 Avi abc123.pdf', b'%PDF-1.4 f101', 'application/pdf'),
+                              ('Contracts/2026-11-03 Hourly - Avi abc123.pdf', b'%PDF-1.4 contract', 'application/pdf'),
+                              ('Contracts/2026-11-03 Hourly - Avi abc123.json', b'{"requestId": "abc123"}', 'application/json')):
+        bk.blob('archive/Firm Gone/Avi Cohen 123456782/' + name).upload_from_string(data, content_type=ctype)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -303,15 +310,15 @@ class H(BaseHTTPRequestHandler):
             docs = [d.to_dict() for d in DB.collection('tenants').document(T1).collection('punches').stream()]
             status, data = 200, json.dumps({'n': len(docs), 'ids': sorted(d['id'] if isinstance(d.get('id'), str) else str(d.get('id')) for d in docs), 'days': [d.get('day') for d in docs]}).encode()
         else:
-            fn = {'/login': main.login, '/users_admin': main.users_admin, '/punch': main.punch, '/supplier': main.supplier, '/hours': main.hours, '/ai_read': main.ai_read, '/weather': main.weather, '/contract_templates': contract_templates, '/sign_documents': sign_documents, '/worker_docs': worker_docs}[self.path]
+            fn = {'/login': main.login, '/users_admin': main.users_admin, '/punch': main.punch, '/supplier': main.supplier, '/hours': main.hours, '/ai_read': main.ai_read, '/weather': main.weather, '/contract_templates': contract_templates, '/sign_documents': sign_documents, '/worker_docs': worker_docs, '/archive': main.archive}[self.path]
             hdr = {'Content-Type': 'application/json'}
             if self.headers.get('Authorization'): hdr['Authorization'] = self.headers['Authorization']
             with app.test_request_context('/', method='POST', data=raw, headers=hdr):
                 from flask import request
                 r = fn(request)
                 status, data = r.status_code, r.get_data()
-                # worker_docs answers a raw PDF: its own type and headers go back as they are
-                extra = {k: v for k, v in r.headers.items() if k.startswith('X-') or k in ('Content-Type', 'Access-Control-Expose-Headers')} if self.path == '/worker_docs' else {}
+                # worker_docs and archive answer raw (a PDF, a zip): their own type and headers go back as they are
+                extra = {k: v for k, v in r.headers.items() if k.startswith('X-') or k in ('Content-Type', 'Access-Control-Expose-Headers')} if self.path in ('/worker_docs', '/archive') else {}
         self.send_response(status)
         if 'Content-Type' not in extra: self.send_header('Content-Type', 'application/json')
         for k, v in extra.items(): self.send_header(k, v)

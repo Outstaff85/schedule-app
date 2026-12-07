@@ -5,7 +5,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, addDoc, query, where } from 'firebase/firestore';
-import { ref, uploadString, getBytes, deleteObject } from 'firebase/storage';
+import { ref, uploadString, getBytes, deleteObject, listAll } from 'firebase/storage';
 
 let env;
 const A = 'firmA', B = 'firmB';
@@ -444,6 +444,50 @@ test('storage: the signed archive (archive/, functions-auth/signed_archive.py) i
   for (const name of ['ownerA', 'staffAll', 'hrAll', 'hrOwn', 'superadmin', 'ownerB', 'supplierA', 'clientA', 'anon']) {
     await assertFails(getBytes(ref(st(name), p)));
     await assertFails(uploadString(ref(st(name), 'archive/Firm A/x.pdf'), 'pdf'));
+    await assertFails(deleteObject(ref(st(name), p)));
+    await assertFails(listAll(ref(st(name), 'archive/')));               // not even listed: Admin → Archive reads through the server
+    await assertFails(listAll(ref(st(name), 'archive/Firm A/')));
+  }
+});
+
+test("archiveLog: only a super-admin reads the archive's delete log; nobody writes or deletes it (documents plan N5)", async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), 'archiveLog', 'l1'), { at: '2026-12-07T10:00:00.000Z', by: 'u-super', firm: 'Firm A', worker: 'Avi', count: 3, bytes: 100, status: 'done' });
+  });
+  await assertSucceeds(getDoc(doc(db('superadmin'), 'archiveLog', 'l1')));
+  await assertSucceeds(getDocs(collection(db('superadmin'), 'archiveLog')));
+  for (const r of ['ownerA', 'staffAll', 'hrAll', 'hrOwn', 'ownerB', 'supplierA', 'clientA', 'anon']) {
+    await assertFails(getDoc(doc(db(r), 'archiveLog', 'l1')));
+    await assertFails(getDocs(collection(db(r), 'archiveLog')));
+  }
+  for (const r of ['superadmin', 'ownerA', 'anon']) {
+    await assertFails(setDoc(doc(db(r), 'archiveLog', 'l2'), { at: 'x', by: r }));
+    await assertFails(updateDoc(doc(db(r), 'archiveLog', 'l1'), { status: 'partial' }));
+    await assertFails(deleteDoc(doc(db(r), 'archiveLog', 'l1')));
+  }
+});
+
+test("archiveFirms: a firm's frozen archive folder is read by a super-admin only; nobody writes it — not even the firm's owner (documents plan N5)", async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), 'archiveFirms', 'tenantA'), { folder: 'Firm A (tenantA)', tenantId: 'tenantA', name: 'Firm A' });
+  });
+  await assertSucceeds(getDoc(doc(db('superadmin'), 'archiveFirms', 'tenantA')));
+  for (const r of ['ownerA', 'staffAll', 'hrAll', 'ownerB', 'supplierA', 'clientA', 'anon']) {
+    await assertFails(getDoc(doc(db(r), 'archiveFirms', 'tenantA')));
+  }
+  for (const r of ['superadmin', 'ownerA', 'ownerB', 'anon']) {
+    await assertFails(setDoc(doc(db(r), 'archiveFirms', 'tenantB'), { folder: 'Firm A (tenantA)', tenantId: 'tenantB' }));
+    await assertFails(updateDoc(doc(db(r), 'archiveFirms', 'tenantA'), { folder: 'Firm B (tenantB)' }));
+    await assertFails(deleteDoc(doc(db(r), 'archiveFirms', 'tenantA')));
+  }
+});
+
+test("storage: a move's pages copied at the ask (firmSeal/frozen/transfers/<id>/pages/) are server-only (documents plan N5)", async () => {
+  const p = 'tenants/' + A + '/firmSeal/frozen/transfers/r1/pages/1-0-id_front.jpg';
+  await env.withSecurityRulesDisabled(async ctx => { await uploadString(ref(ctx.storage(), p), 'jpg'); });
+  for (const name of ['ownerA', 'staffAll', 'hrAll', 'hrOwn', 'ownerB', 'supplierA', 'clientA', 'anon']) {
+    await assertFails(getBytes(ref(st(name), p)));
+    await assertFails(uploadString(ref(st(name), p), 'jpg'));
     await assertFails(deleteObject(ref(st(name), p)));
   }
 });

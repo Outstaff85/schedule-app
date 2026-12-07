@@ -389,6 +389,23 @@ signing. The "upload failed" status went with it: it was a stored flag of the PD
 shows from data (no pages → "document scan"). The old files are taken off the workers by
 `scripts/migrate/unsigned_docs.py` (docs/form101.md → The migration).
 
+## The archive's seven years dropped for holds with no term (N5, 2026-12-07)
+
+N5 as first planned protected the signed archive for Q4's seven years — a retention rule on `archive/` (an object hold or a
+bucket retention policy on an archive bucket), with a deletion after the term only on the owner's yes — and kept a forced
+delete for the super-admin. The owner's decisions of 2026-12-07 replaced it: no fixed term at all, never a bucket
+retention policy or a locked one (a locked policy cannot be undone by anyone until its term ends); each archived object
+gets a GCS temporary hold as the server writes it, and only the super-admin deletes from the archive — any time, a worker's
+folder or a whole firm's, confirmed and logged (Admin → Archive, the `archive` function, `archiveLog`). The objects
+archived before N5 get their hold from `scripts/migrate/archive_holds.py`. The same day the move to another firm froze its
+template version and the old firm's pages at the ask instead of at the signature (`atAsk`), and its copy stopped writing
+download-token links. The review of N5 (the same day) changed three things before it was merged: the firm folder went from
+the company name alone to `<name> (<tenant id>)` frozen in `archiveFirms` (a firm's admin could rename the firm to another's
+name, share its folder and so have its files taken by the other firm's whole-archive delete); a delete that fails after
+its hold was released puts the hold back, and one call stops at a time budget (`left`) instead of running into the
+function's timeout between a release and a delete; and a signing record (`.json`) opened from the archive no longer read
+as an error (`raw()` decided by the JSON type, now by the status).
+
 ## Word contract templates filled in Word, not over the PDF (2026-12-07)
 
 Until then a Word template was turned into a PDF once, at upload (the docx2pdf service), the `.docx` thrown away, and

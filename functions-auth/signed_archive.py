@@ -14,6 +14,10 @@ worker outside the firm's own files, and only then deleted:
                                                                           sheets two to a sheet — owner, 2026-11-03)
   … and beside each document <the same name>.json: the signing (request id, way, dates, the files' SHA-256).
 
+<firm name> is "<company name> (<tenant id>)", frozen at the firm's first archive write (firm_folder, archiveFirms): one
+folder per firm, never shared with another firm of the same name, never split by a rename. A folder written before
+that (by the company name alone) stays as it is.
+
 The scans go with the documents: the pages a signing was given on (its frozen pages) are laid on A4 sheets, two pictures
 to a sheet — the document (ID card or passport) first, then its back or the appendix, then any other page; a third
 picture starts another sheet (scans_pdf) — and kept as one PDF with its documents. A rescan simply replaces the pages (owner,
@@ -21,7 +25,14 @@ picture starts another sheet (scans_pdf) — and kept as one PDF with its docume
 pages now go with the document. For a document from before the signing requests, the worker's pages. What the worker did not sign (an upload, an unsigned form, other scans, the signature picture) is
 deleted with no copy. Nothing
 is archived or deleted on its own: only a person's delete does it. The folder lies outside tenants/<t>/, so no delete of a
-worker or a firm reaches it; no login reads it (storage.rules match nothing under archive/). A copy is never written over.
+worker or a firm reaches it; no browser reads it (storage.rules match nothing under archive/). A copy is never written over.
+
+Protected with no fixed term (documents plan N5; owner, 2026-12-07): every archived object — each PDF, template, scans
+sheet and .json note — gets a temporary hold as it is written (_hold), so no ordinary delete can remove it. There is no
+seven-year term, no bucket retention policy and never a locked one. Only the super-admin deletes from the archive, a
+worker's folder or a whole firm's, in Admin → Archive (the `archive` function, archive_admin.py: the holds released, then
+the files deleted, each delete logged in archiveLog). Objects archived before N5 get their hold from
+scripts/migrate/archive_holds.py.
 
 Signed by hand = a part of a signing request (the worker's own link or the manager's phone) or of a move into this firm,
 or, from before the signing requests, the Form 101 of a signed worker (docFileId with signedAt) and a docs[] entry marked
@@ -29,6 +40,7 @@ signed.
 """
 
 import base64
+import datetime
 import hashlib
 import io
 import json
@@ -164,9 +176,33 @@ def worker_folder(worker, req, wid):
     return clean(" ".join(x for x in (name, number) if x), "worker " + str(wid))
 
 
+FIRMS = "archiveFirms"  # archiveFirms/<tenant id>: the firm's archive folder, frozen at its first archive write
+
+
 def firm_folder(db, tenant):
-    snap = db.collection("tenants").document(tenant).get()
-    return clean(((snap.to_dict() or {}) if snap.exists else {}).get("companyName"), "firm " + str(tenant))
+    """The firm's archive folder: "<company name> (<tenant id>)", frozen in archiveFirms/<tenant id> at the firm's first
+    archive write and used from then on. The tenant id keeps two firms apart even when one renames itself to the other's
+    name (a firm's admin edits companyName), and the frozen name keeps one firm in one folder after a rename. Written by
+    the server alone (firestore.rules: read by a super-admin, written by nobody)."""
+    tenant = str(tenant)
+    ref = db.collection(FIRMS).document(tenant)
+    snap = ref.get()
+    got = ((snap.to_dict() or {}) if snap.exists else {}).get("folder")
+    if got:
+        return got
+    t = db.collection("tenants").document(tenant).get()
+    name = str((((t.to_dict() or {}) if t.exists else {}).get("companyName")) or "").strip()
+    folder = clean(name, "firm") + " (" + clean(tenant, "firm") + ")"
+    try:
+        ref.create({"folder": folder, "tenantId": tenant, "name": name,
+                    "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+    except Exception:  # written in the meantime (AlreadyExists): the first one stays
+        snap = ref.get()
+        got = ((snap.to_dict() or {}) if snap.exists else {}).get("folder")
+        if not got:
+            raise
+        return got
+    return folder
 
 
 def _date(s):
@@ -175,12 +211,33 @@ def _date(s):
     return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else ""
 
 
+def _hold(blob):
+    """The object's temporary hold set (documents plan N5; owner, 2026-12-07): no ordinary delete — a person's, a cleanup
+    script's, a lifecycle rule's — removes a held object, and no upload overwrites it. No fixed term: the hold stays until
+    the super-admin's delete from Admin → Archive (archive_admin.py) releases it. Idempotent."""
+    blob.temporary_hold = True
+    blob.patch()
+
+
+def _already_there(bucket, path, e):
+    """An upload refused because the object is there: 412 (if_generation_match=0), or 403 for a held one."""
+    if "412" in str(e) or type(e).__name__ == "PreconditionFailed":
+        return True
+    return ("403" in str(e) or type(e).__name__ == "Forbidden") and bucket.blob(path).exists()
+
+
 def _put(bucket, path, data, content_type):
-    try:
-        bucket.blob(path).upload_from_string(data, content_type=content_type, if_generation_match=0)
-    except Exception as e:  # already there (PreconditionFailed): the first copy stays
-        if "412" not in str(e) and type(e).__name__ != "PreconditionFailed":
-            raise
+    """One archived object: written only where none is (the first copy stays, never written over), then held. A copy
+    already there — a second delete, a retry — is only held again. A failed upload or hold raises (put → NotArchived)."""
+    blob = bucket.blob(path)
+    if not blob.exists():
+        try:
+            blob.upload_from_string(data, content_type=content_type, if_generation_match=0)
+        except Exception as e:  # written in the meantime: the first copy stays
+            if not _already_there(bucket, path, e):
+                raise
+            blob = bucket.blob(path)
+    _hold(blob)
 
 
 def put(db, bucket, tenant, path, worker, requests, firm=None):
@@ -288,8 +345,7 @@ def archive_tenant(db, bucket, tenant):
     t = db.collection("tenants").document(tenant)
     workers = {d.id: d.to_dict() or {} for d in t.collection("workers").stream()}
     by_worker = _signings(db, tenant)
-    firm = firm_folder(db, tenant)
-    n = 0
+    n = 0  # the firm's folder is named at its first copy (put → firm_folder): a firm with nothing to keep gets none
     for wid in sorted(set(workers) | set(by_worker)):
-        n += archive_worker(db, bucket, tenant, wid, workers.get(wid), by_worker.get(wid, []), firm)
+        n += archive_worker(db, bucket, tenant, wid, workers.get(wid), by_worker.get(wid, []))
     return n

@@ -57,7 +57,7 @@ export function storeInclude(v: DownloadInclude): void {
 /** A PDF (or a stored file) of a worker opened in a new tab: the tab is opened at once (a browser lets a tab open only
  *  on the tap itself) and given the file when `get` brings it; with the tab blocked the file is saved instead. Throws
  *  `get`'s error (the tab closed). */
-export async function openPdfInTab(get: () => Promise<WorkerPdf>): Promise<void> {
+export async function openPdfInTab(get: () => Promise<Pick<WorkerPdf, 'blob' | 'name'>>): Promise<void> {
   const win = window.open('', '_blank');
   try {
     const r = await get();

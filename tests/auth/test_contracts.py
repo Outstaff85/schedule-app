@@ -104,11 +104,68 @@ def test_fill_leaves_an_empty_value_empty_and_no_signature_blank():
 # ---- the function's actions -------------------------------------------------
 
 class Blob:
-    def __init__(self, store, path):
-        self.store, self.path, self.metadata = store, path, None
+    """A Storage object in memory. With its bucket it also keeps the holds as GCS does (documents plan N5): a
+    temporary or event-based hold set and patched stops a delete and an overwrite (403) until it is released."""
+    def __init__(self, store, path, bucket=None):
+        self.store, self.path, self.name, self.metadata, self.bucket = store, path, path, None, bucket
+        self._staged = {}
 
     def exists(self):
         return self.path in self.store
+
+    def _held(self):
+        b = self.bucket
+        return b is not None and (self.path in b.holds or self.path in b.ehold)
+
+    @property
+    def temporary_hold(self):
+        return self._staged.get("temporary_hold", self.bucket is not None and self.path in self.bucket.holds)
+
+    @temporary_hold.setter
+    def temporary_hold(self, v):
+        self._staged["temporary_hold"] = bool(v)
+
+    @property
+    def event_based_hold(self):
+        return self._staged.get("event_based_hold", self.bucket is not None and self.path in self.bucket.ehold)
+
+    @event_based_hold.setter
+    def event_based_hold(self, v):
+        self._staged["event_based_hold"] = bool(v)
+
+    @property
+    def size(self):
+        return len(self.store[self.path]) if self.path in self.store else None
+
+    @property
+    def time_created(self):
+        import datetime
+        b = self.bucket
+        return (b.meta.get(self.path) if b is not None else None) or datetime.datetime(2026, 11, 3, 10, 0, tzinfo=datetime.timezone.utc)
+
+    @property
+    def content_type(self):
+        b = self.bucket
+        return ((b.types.get(self.path) if b is not None else None)
+                or ("application/json" if self.path.endswith(".json") else "application/pdf"))
+
+    def reload(self):
+        if self.path not in self.store:
+            raise NotFound("404 " + self.path)
+        self._staged = {}
+
+    def patch(self):
+        b = self.bucket
+        if b is None:
+            return
+        if getattr(b, "fail_patch", None) and b.fail_patch(self.path):
+            raise ConnectionError("no storage")
+        if self._staged and self.path not in self.store:
+            raise NotFound("404 " + self.path)
+        for k, held in (("temporary_hold", b.holds), ("event_based_hold", b.ehold)):
+            if k in self._staged:
+                (held.add if self._staged[k] else held.discard)(self.path)
+        self._staged = {}
 
     def download_as_bytes(self):
         return self.store[self.path]
@@ -116,9 +173,18 @@ class Blob:
     def upload_from_string(self, data, content_type=None, if_generation_match=None):
         if if_generation_match == 0 and self.path in self.store:  # GCS: only where no object is
             raise PreconditionFailed("412 conditionNotMet " + self.path)
+        if self._held():
+            raise Forbidden("403 object under hold " + self.path)
         self.store[self.path] = data
+        if self.bucket is not None and content_type:
+            self.bucket.types[self.path] = content_type
 
     def delete(self):
+        b = self.bucket
+        if b is not None and getattr(b, "fail_delete", None) and b.fail_delete(self.path):
+            raise ConnectionError("503 backend error")
+        if self._held():
+            raise Forbidden("403 object under hold " + self.path)
         del self.store[self.path]
 
 
@@ -126,12 +192,26 @@ class PreconditionFailed(Exception):
     pass
 
 
+class Forbidden(Exception):
+    pass
+
+
+class NotFound(Exception):
+    pass
+
+
 class Bucket:
+    name = "test-bucket"
+
     def __init__(self):
-        self.store = {}
+        self.store, self.holds, self.ehold, self.meta, self.types = {}, set(), set(), {}, {}
+        self.fail_patch = self.fail_delete = None
 
     def blob(self, path):
-        return Blob(self.store, path)
+        return Blob(self.store, path, self)
+
+    def list_blobs(self, prefix=""):
+        return [Blob(self.store, k, self) for k in sorted(self.store) if k.startswith(prefix)]
 
 
 class Snap:

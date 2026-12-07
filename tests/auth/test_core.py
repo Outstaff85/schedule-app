@@ -423,6 +423,51 @@ def test_http_superadmin_acts_on_the_viewed_firm():
     assert status == 200 and out["ok"] and out["removed"]["files"] == 2 and list(bucket.store) == [OTHER]
 
 
+def _id_token(username, password):
+    lg = core.login(DB, username, password, mint)
+    url = (f"http://{os.environ['FIREBASE_AUTH_EMULATOR_HOST']}/identitytoolkit.googleapis.com/v1/"
+           "accounts:signInWithCustomToken?key=fake")
+    req = urllib.request.Request(url, data=json.dumps({"token": lg["token"], "returnSecureToken": True}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(req).read())["idToken"]
+
+
+def test_http_archive_is_the_super_admin_s_alone():
+    """Admin → Archive (archive_admin.py, documents plan N5): the `archive` function's settings, its gate — no token 401,
+    any role but the super-admin 403 "Not enough rights" — and a file answered raw with its headers."""
+    import main
+    from test_contracts import Bucket
+    ep = main.archive.__firebase_endpoint__
+    assert ep.concurrency == 4 and ep.availableMemoryMb == 1024 and ep.timeoutSeconds == 300 and ep.cpu == 1
+    assert ep.region == ["europe-west3"]
+    assert _call(main.archive, {"ping": True}) == (200, {"ok": True, "warm": True})
+    assert _call(main.archive, {"action": "list"})[0] == 401
+    bucket = Bucket()
+    path = "archive/Firm Gone/Avi Cohen 123456782/Contracts/a.pdf"
+    bucket.store[path] = b"%PDF-1.4 a"
+    orig = main.storage.bucket
+    main.storage.bucket = lambda *a, **k: bucket
+    try:
+        for user, pw in (("owner1", "owner-pass-1"), ("staff1", "staff-pass-1"), ("sup1", "sup-pass-11")):
+            hdr = {"Authorization": "Bearer " + _id_token(user, pw)}
+            assert _call(main.archive, {"action": "list", "asTenantId": T1}, hdr) == (403, {"error": core.E_NO_RIGHTS}), user
+        hdr = {"Authorization": "Bearer " + _id_token("boss", "boss-pass-1")}
+        status, out = _call(main.archive, {"action": "list"}, hdr)
+        assert status == 200 and out["files"] == 1 and out["firms"][0]["workers"][0]["number"] == "123456782"
+        assert out["firms"][0]["legacy"] is True and out["firms"][0]["name"] == "Firm Gone"  # no archiveFirms row: a folder from before
+        from flask import Flask
+        app = Flask(__name__)
+        with app.test_request_context("/", method="POST", data=json.dumps({"action": "file", "path": path}),
+                                      headers=dict({"Content-Type": "text/plain"}, **hdr)):
+            from flask import request
+            resp = main.archive(request)
+        assert resp.status_code == 200 and resp.get_data() == b"%PDF-1.4 a" and resp.headers["Content-Type"] == "application/pdf"
+        assert resp.headers["X-Name"] == "a.pdf"
+        assert _call(main.archive, {"action": "file", "path": "tenants/x/y/z.pdf"}, hdr) == (400, {"error": "Not an archived file"})
+    finally:
+        main.storage.bucket = orig
+
+
 # ── HR logins ────────────────────────────────────────────────────────────────
 
 def _hr_all_template():

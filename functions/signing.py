@@ -603,18 +603,6 @@ def _finish(db, ref, bucket=None, tenant=None):
 SIGNED_FIELDS = ("signedAt", "signDate", "signedRequestId", "signedPrint", "signedPrintPay", "signedPrintMarks")
 
 
-def download_url(bucket, blob, path):
-    """A Firebase Storage download URL for a file the server wrote (as getDownloadURL gives)."""
-    from urllib.parse import quote
-    tok = uuid.uuid4().hex
-    blob.metadata = dict(blob.metadata or {}, firebaseStorageDownloadTokens=tok)
-    try:
-        blob.patch()
-    except Exception:
-        pass
-    return f"https://firebasestorage.googleapis.com/v0/b/{getattr(bucket, 'name', '')}/o/{quote(path, safe='')}?alt=media&token={tok}"
-
-
 def apply_signed(db, bucket, tenant, rid):
     """A signed request's documents put on its worker, once (documents plan N2; what the app's adoptSigned did): the signed
     Form 101 as the worker's Form 101, the signed contract in place of an earlier signed one in docs[], the signature, the

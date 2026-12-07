@@ -17,6 +17,8 @@ export const WORKER_DOCS_FN_URL = 'https://europe-west3-schedule-odinson.cloudfu
 // The AI reads (firestore-backend.js sends them).
 export const AI_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/ai_read';
 export const USERS_ADMIN_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/users_admin';
+// Admin → Archive: the signed archive, the super-admin's alone (functions-auth/archive_admin.py; docs/admin.md → Archive pane).
+export const ARCHIVE_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/archive';
 /** the functions a scan uses */
 export function SCAN_WARM_URLS(): string[] { return [AI_FN_URL]; }
 
