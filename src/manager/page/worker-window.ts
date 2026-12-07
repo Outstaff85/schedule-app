@@ -10,7 +10,7 @@ import { byId } from './dom';
 import { DAYS } from '../logic/schedule';
 import { API_URL, gsDeleteWorker } from '../data/api';
 import { gsAuth } from '../data/session';
-import { FORM101_FN_URL, SCAN_WARM_URLS, warmCloudFunctions } from '../logic/functions';
+import { SCAN_WARM_URLS, warmCloudFunctions } from '../logic/functions';
 import { tr } from '../logic/i18n';
 import { autoSave } from '../data/store';
 import { genToken } from '../data/ids';
@@ -53,7 +53,7 @@ function blankWorkerDefaults(){
 // (e.g. the manager just created worker A from a scan a moment ago) never
 // silently attaches to worker B's PDF — saveWorker()'s new-worker path reads
 // these live globals directly (autoUploadWithRetry), unlike an edit-save
-// (which goes through the sidecar-based regenerateWorkerDoc() instead).
+// (which stores only a signature drawn, storeWorkerSignature()).
 export function openAddWorker(){
   editingWorkerId=null;
   window.__wDraft=null;
@@ -180,7 +180,6 @@ async function autoFindMissingScanFields(){ if(island()) await island()!.findMis
 // (null: a new one — the scan pipeline sets it too). It has no Save button: a
 // tap outside saves it (saveWorker auto).
 function showWorkerModal(w?: any){
-  warmCloudFunctions([FORM101_FN_URL]); // saving builds the Form 101
   if(!island()) return;
   const wov=byId('workerOverlay');
   wov.__onUserClose=()=>saveWorker({auto:true});

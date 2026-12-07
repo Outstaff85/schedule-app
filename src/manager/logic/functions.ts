@@ -1,13 +1,11 @@
 // The Cloud Functions the page calls directly, and their warm-up (from
-// schedule-manager.html). A cold fill_form_101 / ai_read
+// schedule-manager.html). A cold ai_read
 // instance costs seconds on first use (the Timings pane showed ~4-5 s in
 // "Enhance (server)"), so a {"ping":true} call wakes them while the user is
 // still photographing or filling the form; the functions answer a ping at
 // once without doing any work. At most once per URL per 4 minutes. The
 // results are kept in fnWarm.
 
-// The server-side Form 101 PDF builder (Python + PyMuPDF; functions/main.py).
-export const FORM101_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/fill_form_101';
 // The scanner's training examples and their counts (docs/scan-plan.md → S6).
 export const SCAN_FEEDBACK_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/scan_feedback';
 // Contract templates: made light, their marks, filled (functions/contracts.py; docs/contracts.md).
@@ -20,7 +18,7 @@ export const WORKER_DOCS_FN_URL = 'https://europe-west3-schedule-odinson.cloudfu
 export const AI_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/ai_read';
 export const USERS_ADMIN_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/users_admin';
 /** the functions a scan uses */
-export function SCAN_WARM_URLS(): string[] { return [FORM101_FN_URL, AI_FN_URL]; }
+export function SCAN_WARM_URLS(): string[] { return [AI_FN_URL]; }
 
 export const fnWarm: Record<string, {at: number; ms: number | null}> = {};
 export function warmCloudFunctions(urls: string[]): void {

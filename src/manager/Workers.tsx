@@ -32,7 +32,6 @@ import { undoDelete } from '@/components/shared/undo';
 import type { ManagerBridge, WorkerRow, WorkersSnapshot } from './bridge';
 import { TransferAskWindow } from './TransferAsk';
 import { isFirmAdminSession } from './logic/access';
-import { openWorkerFile } from './logic/workerdocs';
 import { Line, MoreChip, NoticeChip, TodayPin } from './pieces';
 import { hoursShort } from './today';
 import {
@@ -181,8 +180,8 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
       const w = c.row.original;
       return (
         <span className="inline-flex gap-1">
-          {w.docFileId && <Button size="icon-sm" data-testid="worker-row-f101" title={tr('Open Form 101')} aria-label={tr('Open Form 101')}
-            onClick={() => { openWorkerFile({ workerId: w.id, fileId: w.docFileId }).catch(e => api.toast(tr('Could not open the file') + ': ' + (e instanceof Error ? e.message : String(e)))); }}><IconDownload className="size-4" /></Button>}
+          {w.form101 && <Button size="icon-sm" data-testid="worker-row-f101" title={tr('Open Form 101')} aria-label={tr('Open Form 101')}
+            onClick={() => { api.openForm101(w.id).catch(e => api.toast(tr('Could not open the file') + ': ' + (e instanceof Error ? e.message : String(e)))); }}><IconDownload className="size-4" /></Button>}
           {can && <Button size="icon-sm" variant="danger" aria-label={tr('Delete')} data-testid="worker-row-delete" onClick={() => remove([w.id])}><IconTrash className="size-4" /></Button>}
         </span>
       );

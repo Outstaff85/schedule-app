@@ -9,7 +9,7 @@ The worker window that the scan opens is in [workers.md](workers.md); the PDF bu
 - **`startNewScan()`** — the Workers tab's create button **New worker** (its main part).
 - **`rescanFromWorkerModal()`** (`worker-window.ts`) / **`rescanFromWorkerCard(wi)`** — "Scan / Rescan" in the worker window and card, keeping the window's form as a draft (`ManagerIsland.editorDraft()`, the React window — [workers.md](workers.md)). When the window came from a scan still in memory (`__aiScanImage`, the same worker), the scanner opens with this session's pages already in it (Scan again below).
 
-Each warms the Cloud Functions (`warmCloudFunctions(SCAN_WARM_URLS())` — `{"ping":true}` to `fill_form_101` and `ai_read`; at most once per URL every 4 min) and calls **`openNewScan(sameSession?)`**: `openScanner({initial, read})` (`src/scan/open.tsx`) with the scan process as its `read`; once the pages are read, `openWorkerModalFromScan(record, reads)`. A new scan (`sameSession` false) first forgets the last one (`resetScan()`, `src/scan-process/session.ts`); so does New worker (`openAddWorker`).
+Each warms the Cloud Functions (`warmCloudFunctions(SCAN_WARM_URLS())` — `{"ping":true}` to `ai_read`; at most once per URL every 4 min) and calls **`openNewScan(sameSession?)`**: `openScanner({initial, read})` (`src/scan/open.tsx`) with the scan process as its `read`; once the pages are read, `openWorkerModalFromScan(record, reads)`. A new scan (`sameSession` false) first forgets the last one (`resetScan()`, `src/scan-process/session.ts`); so does New worker (`openAddWorker`).
 
 ## Upload preparation (`src/manager/logic/uploads.ts`, shared by every upload)
 
@@ -138,7 +138,7 @@ The record is a pure function of the pages' own reads, in page order (`initPrima
 Which worker it opens:
 - a rescan (`__aiRescanWorkerId`) opens that worker;
 - a new scan whose document number matches an existing worker opens **that** worker instead of a new one (toast);
-- in both cases `__aiRescannedWorkerId` is set, so `saveWorker()` rebuilds Form 101 from this scan;
+- in both cases `__aiRescannedWorkerId` is set, so `saveWorker()` stores this scan's pages on that worker (the Form 101 is built from them on request);
 - otherwise a blank new worker opens.
 
 Either way, a draft from `rescanFromWorkerModal()` is then put back (`applyWorkerDraft()`): typed values stay, empty fields take the scan's; then the empty fields are searched for (`autoFindMissingScanFields`).

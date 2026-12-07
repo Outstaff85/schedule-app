@@ -110,6 +110,14 @@ function walk(dir, base = '') {
   const labBuilt = built.filter(f => f.startsWith('scan-lab/')), siteBuilt = built.filter(f => f.startsWith('scan/'));
   if (labBuilt.join() !== 'scan-lab/index.html') errs.push(`dist/scan-lab/ must be the built lab page alone before the deploy puts its models there: ${labBuilt.join(', ') || 'empty'}`);
   if (siteBuilt.length) errs.push(`dist/scan/ is filled only by the deploy (the site's models): ${siteBuilt.join(', ')}`);
+  // No unsigned Form 101 is stored or rebuilt (documents plan N4): the rebuild code and its flags are gone from src/,
+  // and nothing in it calls fill_form_101 (an old device gets E_RELOAD).
+  const srcFiles = walk(path.join(ROOT, 'src')).filter(f => /\.(ts|tsx)$/.test(f));
+  for (const f of srcFiles) {
+    const code = fs.readFileSync(path.join(ROOT, 'src', f), 'utf8');
+    for (const word of ['regenerateWorkerDoc', 'regenerateAllWorkerDocs', 'maybeRegenAfterFirmEdit', 'form101Regen:', 'fill_form_101', 'FORM101_FN_URL'])
+      if (code.includes(word)) errs.push(`src/${f}: "${word}" — no unsigned Form 101 is stored or rebuilt (documents plan N4)`);
+  }
   const fb = JSON.parse(fs.readFileSync(path.join(ROOT, 'firebase.json'), 'utf8'));
   if (fb.hosting.public !== 'dist') errs.push(`firebase.json: hosting.public is "${fb.hosting.public}", must be "dist"`);
   console.log(`${old.length} files of the old pages, ${built.length} files in dist/, ${errs.length} problems`);

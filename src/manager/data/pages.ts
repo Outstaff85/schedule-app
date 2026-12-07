@@ -4,8 +4,8 @@
 // `sigFileId`, `sigSavedAt`). They replace the old sidecar — one JSON with the pictures
 // inside (`assetsFileId`) — which is still read for a worker whose sidecar was not split
 // into pages yet (scripts/migrate/scan_pages.py), and is dropped the next time the
-// worker's pages are saved. Form 101's build, its rebuild and the field search read the
-// pages through here.
+// worker's pages are saved. The scan's save (page/form101.ts) and the field search read and write the pages through
+// here; the Form 101 itself is built on request from them by the server (worker_docs, documents plan N4).
 import { API_URL, gsDeleteWorkerDoc, uploadWorkerFile } from './api';
 import { gsAuth } from './session';
 import { pageForStorage } from '../logic/uploads';
@@ -14,7 +14,7 @@ import type { ScanPage } from '../bridge';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Rec = Record<string, any>;
 export interface PageImg { b64: string; mediaType: string; kind?: string | null }
-/** What Form 101 is built from: the first page (the ID card or passport), the other pages, the signature (a data URL). */
+/** A worker's stored scan: the first page (the ID card or passport), the other pages, the signature (a data URL). */
 export interface StoredAssets { scanB64: string | null; scanMediaType: string | null; sigPng: string | null; extraPages: PageImg[] }
 
 export const PAGE_KINDS: ScanPage['kind'][] = ['id_front', 'id_back', 'sefach', 'passport', 'other'];
@@ -27,9 +27,7 @@ export function pageKind(kind: unknown, primary: boolean, docType?: string): Sca
 }
 
 /** The worker has pages or a signature stored as files (not only the old sidecar). */
-const hasPageFiles = (w: Rec) => (Array.isArray(w.scanPages) && w.scanPages.length > 0) || !!w.sigFileId;
-/** The worker has something stored to build Form 101 from: pages, a signature, or the old sidecar. */
-export const hasStoredAssets = (w: Rec | null | undefined): boolean => !!w && (hasPageFiles(w) || !!w.assetsFileId);
+export const hasPageFiles = (w: Rec): boolean => (Array.isArray(w.scanPages) && w.scanPages.length > 0) || !!w.sigFileId;
 
 /** Every stored file of the worker's scan and signature (to delete with the worker). */
 export function scanFileIds(w: Rec): string[] {

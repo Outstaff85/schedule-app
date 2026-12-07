@@ -729,7 +729,8 @@ def bundle(db, bucket, tenant, claims, wid, own):
     """The old `bundle` {workerId} of a device that has not reloaded since `worker_docs` came (docs/documents-plan.md
     → S2; removed in S10): everything kept under the worker in one PDF, put together by the same code as `worker_docs`
     (workerdocs.py: the summary, the ID sheet, the captions, the pay rule for contracts) — Form 101 is the stored
-    `docFileId`, since an old device sends no values. Answered as base64 JSON, as before."""
+    `docFileId` (else a signed request's; none: "reload the app"), since an old device sends no values. Answered as
+    base64 JSON, as before."""
     import workerdocs
     try:
         worker = workerdocs.worker_of(db, tenant, dict(claims, own=own), wid)

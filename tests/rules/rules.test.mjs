@@ -409,6 +409,19 @@ test('storage: firm files readable by its managers, written by owner/workers sta
   await assertSucceeds(deleteObject(ref(st('ownerA'), pA)));
 });
 
+test('storage: no browser writes a Form 101 under form101/ (documents plan N4) — the pages, signature and documents still upload', async () => {
+  const pF = 'tenants/' + A + '/workers/w1/form101/1-f101.pdf';
+  for (const name of ['ownerA', 'staffWorkers', 'hrAll', 'superadmin'])
+    await assertFails(uploadString(ref(st(name), pF.replace('1-f101', name)), 'pdf-bytes'));
+  await assertFails(uploadString(ref(st('hrOwn'), 'tenants/' + A + '/workers/w2/form101/1-own.pdf'), 'pdf', 'raw', { customMetadata: { hrId: 'u-hrOwn' } }));
+  // a stored one (the server's) is not replaced by a browser either, and its managers still read it
+  await env.withSecurityRulesDisabled(async ctx => { await uploadString(ref(ctx.storage(), pF), 'signed'); });
+  await assertFails(uploadString(ref(st('ownerA'), pF), 'evil'));
+  await assertSucceeds(getBytes(ref(st('ownerA'), pF)));
+  for (const kind of ['pages/1-0-id_front.jpg', 'signature/1-signature.png', 'docs/1-visa.jpg'])
+    await assertSucceeds(uploadString(ref(st('staffWorkers'), 'tenants/' + A + '/workers/w1/' + kind), 'x'));
+});
+
 test("workers: the signed fields are the server's — a browser update leaves them as they are, the rest still saves (documents plan N2)", async () => {
   const signed = { name: 'Signed', hourlyRate: 40, signedAt: '2026-11-03T10:00:00Z', signDate: '03/11/2026', signedRequestId: 'r1',
     signedPrint: 'h', signedPrintPay: false, signedPrintMarks: ['given'] };

@@ -129,20 +129,14 @@ export function openMyFirmForm(){
   showFirmWindow('mine', tenantId, activeTenantProfile() || {});
 }
 // After a save: a new firm → the list; an edited firm → the session's copy of
-// its profile, and every worker's Form 101 (its employer block changed) — now
-// when the edited firm is the one loaded here, else when this device opens it.
+// its profile. The workers' Form 101s need nothing: each is built on request
+// from the firm's profile as it is then (documents plan N4).
 export function firmSaved(mode?: any, tenantId?: any, profile?: any){
   closeModal('editFirmOverlay');
   if(mode==='create'){ showToast(tr('Firm created')); loadFirms(); return; }
   showToast(tr('Firm details saved'));
   cacheTenantProfile(tenantId, profile);
   if(getSession()?.role === 'superadmin') loadFirms(); else renderAdmin();
-  const s=getSession(), active=s&&(s.viewingTenantId||s.tenantId);
-  if(active===tenantId) regenerateAllWorkerDocs();
-  else {
-    try{ localStorage.setItem('form101Regen:'+tenantId,'1'); }catch(e: any){}
-    showToast(tr('Saved. The Form 101s of this firm\'s workers update when you open it'), 5000);
-  }
 }
 
 // Admin tab sub-panes (merged 2026-09-30 into the Admin nav tab — see

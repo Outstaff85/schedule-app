@@ -38,14 +38,11 @@ declare global {
   var hourApprovalSummary: any;
   var hourApprovalsOf: any;
   var latestOf: any;
-  var maybeRegenAfterFirmEdit: any;
   var openCreateUserForm: any;
   var openManualPunch: any;
   var openNotices: any;
   var openWorkerCard: any;
   var refreshTenantProfile: any;
-  var regenerateAllWorkerDocs: any;
-  var regenerateWorkerDoc: any;
   var render: any;
   var renderAccountControl: any;
   var renderAccounting: any;
@@ -62,6 +59,7 @@ declare global {
   var setTheme: any;
   var setupAdminPaneBar: any;
   var startNewScan: any;
+  var storeWorkerSignature: any;
   var supplierCommission: any;
   var suppliers: any;
   var todayPunchLog: any;

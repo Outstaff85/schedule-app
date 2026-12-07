@@ -1,12 +1,13 @@
-"""The `functions/` codebase's entry points. Form 101 (docs/form101.md): `fill_form_101` returns the PDF as base64 JSON;
-the build itself, `build_form101_pdf`, is the frozen builder of the version its payload names, else the current one (builders/), fed by the
-worker / employer values the manager app sends (`form101Payload`, src/manager/logic/form101.ts) and the scanned pages
-and signature the app keeps in Storage (`scanPages`, docs/contracts.md → Scanned pages).
+"""The `functions/` codebase's entry points. Form 101 (docs/form101.md): no unsigned Form 101 is stored (documents plan
+N4) — `fill_form_101` only answers the warm-up, the builders' self-check and `E_RELOAD`; the build itself,
+`build_form101_pdf`, is the frozen builder of the version its payload names, else the current one (builders/), fed by
+the worker / employer values the manager app sends (`form101Payload`, src/manager/logic/form101.ts) and the scanned
+pages and signature the app keeps in Storage (`scanPages`, docs/contracts.md → Scanned pages), called by `worker_docs`
+(the preview, Download data) and the signing.
 
 The same module also holds the scanner's training-data function (`scan_feedback`), the entry points of the contract
 templates and the signing (contracts.py, signing.py) and the worker's documents built on request (workerdocs.py).
 """
-import base64
 import datetime
 import json
 import pathlib
@@ -74,8 +75,8 @@ def _selftest():
         return _selftest_answer
 
 
-def _this_year():
-    return str(datetime.datetime.now(datetime.timezone.utc).year)
+# fill_form_101's answer to a build call from a device that has not reloaded since N4.
+E_RELOAD = "E_RELOAD"
 
 
 @https_fn.on_request(
@@ -86,35 +87,23 @@ def _this_year():
     timeout_sec=60,
 )
 def fill_form_101(req: https_fn.Request) -> https_fn.Response:
-    """The unsigned Form 101 the manager app stores: {pdfBase64, fileName}, with X-Dropped (the pages it could not place).
-    {"ping": true, "selftest": true}: a fixed input built by the current builder, its hashes, compared with
-    tests/auth/builder_golden.json after each deploy (scripts/builder_selfcheck.py); no login, no worker's data."""
+    """Retired from the app (documents plan N4): the unsigned Form 101 is never stored, its preview is built on request
+    by `worker_docs`. Every build call is answered {"error": "E_RELOAD"} (410), so a device that has not reloaded fails
+    loudly instead of storing a PDF; it is removed in N6.
+    {"ping": true}: the warm-up answer. {"ping": true, "selftest": true}: a fixed input built by the current builder, its
+    hashes, compared with tests/auth/builder_golden.json after each deploy (scripts/builder_selfcheck.py); no login, no
+    worker's data."""
     if req.method != "POST":
         return https_fn.Response(json.dumps({"error": "POST only"}), status=405, mimetype="application/json")
-    try:
-        # force=True: parse the JSON body whatever Content-Type the caller sent
-        # (Flask's get_json() otherwise returns None for text/plain).
-        payload = req.get_json(silent=True, force=True) or {}
-        if isinstance(payload, dict) and payload.get("ping") is True and payload.get("selftest") is True:
-            return _json(_selftest())
-        pong = _ping_response(payload)
-        if pong:
-            return pong
-        denied = _gate_response(req)
-        if denied:
-            return denied
-        # This form's `signDate` is the day the worker was added, not a signing: it keeps printing this year's tax year.
-        report = {}
-        # the builder is the server's to pick: a caller's `builder` or `sheetLang` never reaches it
-        values = {k: v for k, v in payload.items() if k not in ("builder", "sheetLang")}
-        pdf_bytes, file_name = build_form101_pdf({"taxYear": _this_year(), **values}, report=report)
-        body = json.dumps({
-            "pdfBase64": base64.b64encode(pdf_bytes).decode(),
-            "fileName": file_name,
-        })
-        return https_fn.Response(body, status=200, mimetype="application/json", headers={"X-Dropped": str(report.get("dropped", 0)), "Access-Control-Expose-Headers": "X-Dropped"})
-    except Exception as e:
-        return https_fn.Response(json.dumps({"error": str(e)}), status=500, mimetype="application/json")
+    # force=True: parse the JSON body whatever Content-Type the caller sent
+    # (Flask's get_json() otherwise returns None for text/plain).
+    payload = req.get_json(silent=True, force=True) or {}
+    if isinstance(payload, dict) and payload.get("ping") is True and payload.get("selftest") is True:
+        return _json(_selftest())
+    pong = _ping_response(payload)
+    if pong:
+        return pong
+    return https_fn.Response(json.dumps({"error": E_RELOAD}), status=410, mimetype="application/json")
 
 
 # ===== The scanner's training data (scan_feedback below) =====

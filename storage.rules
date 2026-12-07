@@ -1,7 +1,8 @@
 rules_version = '2';
 
-// Firebase Storage rules — Form 101 PDFs, scan sidecars and worker documents
-// (contract, visa, work permit) under tenants/{tenantId}/... (docs/backend.md).
+// Firebase Storage rules — the scanned pages, the signature, the signed Form 101 PDFs (written by the
+// server only), old scan sidecars and worker documents (contract, visa, work permit) under
+// tenants/{tenantId}/... (docs/backend.md).
 // Same identities as firestore.rules (custom-token claims from `login`):
 // manager-side logins of the firm read, tenant_admin or staff/hr with the
 // 'workers' permission write (saveWorkerFile's requirePermission gate), a
@@ -45,10 +46,15 @@ service firebase.storage {
     // server-only — the Admin SDK isn't bound by these rules.
     match /tenants/{t}/workers/{w}/{path=**} {
       allow delete: if workersWriter(t) && (role() != 'hr' || hrAll(t));
-      // 25 MB per file is far above a Form 101 PDF or a phone photo.
+    }
+    // The first folder under the worker is the file's kind (pages, signature, docs, assets, form101).
+    // No browser writes under form101/ (documents plan N4): the unsigned Form 101 is never stored, and the
+    // signed one is written only by the server (functions/signing.py).
+    match /tenants/{t}/workers/{w}/{kind}/{rest=**} {
+      // 25 MB per file is far above a phone photo or a document.
       // An own-workers hr writes only files stamped with its uid, and never
       // replaces a file stamped by someone else.
-      allow create, update: if workersWriter(t) && request.resource.size < 25 * 1024 * 1024
+      allow create, update: if kind != 'form101' && workersWriter(t) && request.resource.size < 25 * 1024 * 1024
         && (!hrMine(t) || (request.resource.metadata != null && request.resource.metadata.hrId == request.auth.uid
           && (resource == null || (resource.metadata != null && resource.metadata.hrId == request.auth.uid))));
     }

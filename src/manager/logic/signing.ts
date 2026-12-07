@@ -2,7 +2,7 @@
 // Signing, D3): the calls to the `sign_documents` function (functions/signing.py) with the
 // login's ID token, the firm's requests kept in memory (Sent to sign / Signed on the worker),
 // and the signed PDFs taken onto the worker record once: Form 101 as the worker's document
-// (`docUrl`), the contract into `docs` (signed), the signature, the date — the replaced
+// (`docFileId`, written by the server), the contract into `docs` (signed), the signature, the date — the replaced
 // signed documents' files kept (docs/contracts.md → Signed files are kept). Never draws: it emits events.
 import { state, type Rec } from '../data/state';
 import { emit } from '../data/events';

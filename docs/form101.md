@@ -1,51 +1,55 @@
 # Form 101 (PDF)
 
-How a worker's Form 101 PDF is built, stored and rebuilt.
-- The client assembles a JSON payload: `aiFillForm101()` in `src/manager/page/form101.ts`, its values from `form101Payload(worker, isId, profile)` in `src/manager/logic/form101.ts` (pure; React migration 8f).
-- The Cloud Function `fill_form_101` (`functions/main.py`, region europe-west3; 1 GiB, `cpu=1`, `concurrency=20`, 60 s), with the frozen builder `functions/builders/form101_b1.py` (PyMuPDF), fills the template and returns the PDF. The call carries the manager's Firebase ID token (`Authorization: Bearer`); the function refuses any other caller (`functions/gate.py`, [backend.md](backend.md) → Cloud Functions).
-- The client stores the PDF, and the scan's pages (one JPEG each) and the signature (a PNG) in Firebase Storage ([contracts.md](contracts.md) → Scanned pages).
+How a worker's Form 101 PDF is built — on request, never stored until it is signed (documents plan N4,
+[documents-plan.md](documents-plan.md)).
+- **Nothing unsigned is stored.** A scan leaves on the worker only its pages (one JPEG each) and the signature (a PNG) in Firebase Storage ([contracts.md](contracts.md) → Scanned pages): `aiFillForm101()` in `src/manager/page/form101.ts`.
+- **The preview and Download data** are built on request by the `worker_docs` function (`functions/workerdocs.py`, [workers.md](workers.md) → Download data): the app sends the values (`form101Payload(worker, isId, profile)` in `src/manager/logic/form101.ts`, pure), the server adds the stored pages and the scan's signature and builds with the current frozen builder (`functions/builders/`). The Workers list's Form 101 button opens it (`ManagerBridge.openForm101`: a signed worker's stored signed Form 101, or a file kept from before N4 (`form101KeptInFile`, below) as it is, else this preview). The preview's signature is the scan's (`sigFileId`, else the old sidecar's `sigPng`), never a signing's.
+- **The signed Form 101** is built and stored by the server at signing (`functions/signing.py`, [contracts.md](contracts.md) → Signing); it is the only Form 101 kept.
+- **`fill_form_101`** (`functions/main.py`) builds nothing any more: it answers `{"ping":true}` (the warm-up), `{"ping":true,"selftest":true}` (the builders' self-check below) and `{"error":"E_RELOAD"}` (410) to every other call, so a device that has not reloaded since N4 fails loudly instead of storing a PDF; it goes in N6.
 
 **Before touching field rects or the template:** read and update [form101-field-map.md](form101-field-map.md) (every AcroForm field: name, rect, Hebrew label, meaning).
 
 **Language:** everything printed on the form's own two pages is Hebrew. The only exception there: a foreign-passport worker's or spouse's given name and surname stay in Latin letters. The rule covers only those two pages (owner, 2026-10-31): the pages attached after them, the scan pictures and their captions, do not fall under it, so the English captions by position (`Document scan`, `Document`) stay as they are, and the sheet by kind has the language below.
 
-## When it is built
+## What a scan saves (`aiFillForm101`)
 
-All paths call `aiFillForm101(isId, workerId, presetAssets?)`, which builds the PDF and uploads it (there is no download mode). `isId` is the document type being saved: the worker window's save passes the type of the form (`fields.docType` — a rescan that found a passport builds a passport form), and the build writes it onto the worker.
+`aiFillForm101(isId, workerId)` stores what a scan of this session gave the worker; it builds no PDF. `isId` is the
+document type being saved: the worker window's save passes the type of the form (`fields.docType` — a rescan that found
+a passport stores a passport scan), and the save writes it onto the worker.
 
-| Path | Function | Scan source |
+| Path | Function | What is stored |
 |---|---|---|
-| New worker saved | `autoUploadWithRetry()` (one retry after 1.5 s), modal shows progress | the live scan globals: `window.__aiScanImage`, `__aiPacketOtherPages`, the signature pad |
+| New worker saved | `autoUploadWithRetry()` (one retry after 1.5 s), the window shows the upload progress | the live scan globals: `window.__aiScanImage`, `__aiPacketOtherPages`, the signature pad (`__wCapturedSigPng`) |
 | Worker rescanned in this session (`__aiRescannedWorkerId`) | `autoUploadWithRetry()` | the live scan globals |
+| A signature drawn for an existing worker not rescanned now | `storeWorkerSignature(id, png)` (`ManagerBridge.saveSignature`) in the background; a toast only when it fails | the signature alone, the pages kept as stored — never the live globals, which may belong to another scan |
+| — a worker with signed documents (`signedAt`) | `storeWorkerSignature` stores nothing: the signing's signature and signed Form 101 change only by a new signing ([contracts.md](contracts.md) → Signing); a rescan stores its pages | — |
+| A field printed on the form changed, the firm profile changed | nothing: the form is built from the record and the firm's profile as they are whenever it is opened, downloaded or signed | — |
 
-The live path reads the live globals (the scan image, `__aiPacketOtherPages`, `__wCapturedSigPng`, `__aiRescanWorkerId`) into locals before its first `await`, and only the live path clears them at its end. A background rebuild (`presetAssets`) never reads nor clears them, so a rebuild of worker B that ends while worker A is being scanned leaves A's ספח pages, signature and rescan target as they are.
-| A Form 101 field changed on an existing worker | `regenerateWorkerDoc(id)` in the background | the stored pages and signature (`loadStoredAssets(w)`, `src/manager/data/pages.ts`) — never the live globals, which may belong to another scan; when they can't be read, nothing is rebuilt |
-| — a worker with signed documents (`signedAt`) | never: `regenerateWorkerDoc` does nothing, `regenerateAllWorkerDocs` skips them, the save of the worker window rebuilds nothing, and a rescan stores only its pages — a signed Form 101 changes only by a new signing ([contracts.md](contracts.md) → Signing) | — |
-| Firm profile changed (employer block) | `regenerateAllWorkerDocs()`, one worker at a time, for workers that have a stored Form 101 (`hasForm101`) and stored pages or a signature (`hasStoredAssets`) | the stored pages |
+The live path reads the live globals (the scan image, `__aiPacketOtherPages`, `__wCapturedSigPng`, `__aiRescanWorkerId`)
+into locals before its first `await` and clears the pages and the signature at its end. A scan that brought nothing new
+(a worker added by hand with no signature) stores nothing. **Rescan without new extra pages:** a part the scan did not
+bring (the other pages, the signature) keeps its stored file (`saveScanPages`' `keep`), nothing is downloaded; a worker
+still on the old sidecar has its pictures read back first and split into pages. The scan's contract pages go to the
+worker's documents (`saveScanContract`).
 
-The trigger fields are `FORM101_WATCHED` in `src/manager/worker.ts`, checked by `form101Changed()` in `saveWorker()` (`src/manager/worker-save.ts`, [workers.md](workers.md)). A worker window opened and closed with nothing changed saves nothing and rebuilds nothing.
+## The values (`form101Payload`)
 
-## The payload (`aiFillForm101`)
+Everything comes from the saved worker record; the app sends them with a preview, Download data and a send to sign.
 
-Everything comes from the saved worker record, `targetWorker`:
-
-| Payload field | Source |
+| Value | Source |
 |---|---|
 | `isId`, `isIsraeli` | `docType !== 'passport'` |
 | `surname`, `given`, `dob`, `sex`, `no` | the worker's ID or passport fields (`no` = `workerDocId`) |
-| `signDate` | `DD/MM/YYYY` of `createdAt` (else today) |
+| `signDate` | `DD/MM/YYYY` of `createdAt` (else today); the server drops it from a preview and sets a signing's own |
 | `workerPhone`, `incomeType`, `otherIncomeType` | worker |
-| `employer` | `{companyName, street, streetNumber, city, phone, deductionsFileNumber}` from the firm profile, refreshed from the server first when the session's copy is over 5 minutes old (`refreshTenantProfile`; also run 4 s after the app opens). A super-admin's edit of another firm marks it (`form101Regen:<tenantId>` in `localStorage`); that firm's Form 101s are rebuilt the next time this device opens it (`maybeRegenAfterFirmEdit`) |
+| `employer` | `{companyName, street, streetNumber, city, phone, deductionsFileNumber}` from the firm profile, refreshed from the server first when the session's copy is over 5 minutes old (`refreshTenantProfile`; also run 4 s after the app opens) |
 | `street`, `houseNumber` | the street (`workerAddress`) and the house number apart, so a number such as `12א` or `12/3` is printed whole |
 | `address` | street + house number in one string (for an older server; the PDF uses `street` / `houseNumber` when they are sent) |
 | `city`, `marital`, `workStart` (the worker window's start date: `startDate`, else `workStartDate`), `healthFund`, `children` | worker — for both document types |
 | `spouse` | `{surname, given, idNo, dob, income}` when any spouse field is set |
-| `signaturePngBase64` | the pad of the worker window (the shared `SignaturePad`; its save hands the PNG to `window.__wCapturedSigPng`, which `getSignaturePng()` returns) or the stored signature (`sigFileId`); a signature drawn while editing an existing worker is passed to the rebuild (`regenerateWorkerDoc(id, newSigPng)`, `sigChanged`) |
-| `extraPages` | `[{b64, mediaType, caption}]`: the main scan first (`'Document scan'`), then the other pages (`'Document'`). The app sends no `kind`, so this stored unsigned form keeps the old rule by position; the signing (`signing._stored_pages`) sends each page's `kind` |
 
-Missing firm-profile fields (`firmProfileMissing`) are shown as a toast after the save.
-
-**Rescan without new extra pages:** when a rescan in this session captured no extra pages, the stored ones (the ספח…) are loaded for the PDF and kept as they are stored, so they are not lost; the same for the signature.
+The signature and the pages are never sent: the server reads them from Storage (`worker_docs`: the scan's signature
+`sigFileId` on a preview, never a signing's; the signing: its own).
 
 ## The builders (`functions/builders/`)
 
@@ -58,7 +62,7 @@ A builder version gives the same bytes from the same inputs, for good, so that a
 - **Frozen:** `form101_b1.py`, `form101_b2.py` (the Form 101 build, the only copies), `contract_b1.py` (a copy of `contracts.fill` and every helper and mark it runs, the firm's signature and stamp and a client's `sign_mark` included; `contracts.py` stays free to change) and `sheets_b1.py`, `sheets_b2.py` (copies of the A4 ID sheet of `idsheet.py`, which stays free to change for the previews and the bundle). They are copies, never wrappers, and never edited: a change is a new file (`*_b2.py`), a new entry in `BUILDERS` and `LOCKED` (`builders/__init__.py`), new golden hashes. `contract_b1` and `sheets_b1` have no caller in the signing yet: S4 moves the signing to them; today `signing._pdf` still fills with `contracts.fill`.
 - **The fixed save:** `tobytes(..., no_new_id=True)`, with the trailer `/ID` set to the first 16 bytes of the input manifest's SHA-256 (`manifest_sha256`), or, with no manifest (nothing signed yet), of a hash of the inputs. Without it MuPDF writes a new random id on every save. A font subset's name needs nothing: `doc.subset_fonts()` is MuPDF's own subsetter, which names a subset from the font's data (`random.choices` is only in PyMuPDF's old `fallback=True` path, which needs fontTools and is not used).
 - **Inputs instead of the clock:** the tax year is `taxYear`, else the year of `signDate`, and only then this year. `contract_b1.fill` reads no clock: `{{today}}` comes from the caller's values.
-- **Strict mode:** `build_form101_pdf(p, strict=True)` raises `NotPlaced` (a `ValueError`) when the signature or a page cannot be placed, a picture Pillow cannot decode whole included (a truncated JPEG, which MuPDF alone would show), and `NoTaxYear` when neither `taxYear` nor a readable `signDate` is there, never the clock. The signing and the move to another firm build strictly at `send`, `view`, `sign` and `build` ([contracts.md](contracts.md) → Signing). A lenient build (`fill_form_101`, a preview): what could not be placed is left out and counted in `report["dropped"]` (`report`: a dict the caller passes). `fill_form_101` sends it as the header `X-Dropped` (exposed through CORS), and `aiFillForm101` shows a note to scan those pages again; `worker_docs` adds it to its own `X-Dropped`.
+- **Strict mode:** `build_form101_pdf(p, strict=True)` raises `NotPlaced` (a `ValueError`) when the signature or a page cannot be placed, a picture Pillow cannot decode whole included (a truncated JPEG, which MuPDF alone would show), and `NoTaxYear` when neither `taxYear` nor a readable `signDate` is there, never the clock. The signing and the move to another firm build strictly at `send`, `view`, `sign` and `build` ([contracts.md](contracts.md) → Signing). A lenient build (a preview, Download data): what could not be placed is left out and counted in `report["dropped"]` (`report`: a dict the caller passes); `worker_docs` adds it to its own `X-Dropped`.
 - **Template and font:** `FORM101_TEMPLATES` and `FONT_SHA256` (`builders/__init__.py`), checked at import: a wrong file stops the whole codebase from starting, which the tests see first.
 - **Pinned libraries:** `LOCKED` names the versions in a builder's bytes (pymupdf, MuPDF, python-bidi, Pillow), as `functions/requirements.lock` pins them; moving one is a new builder version ([backend.md](backend.md) → The lock file).
 - **The input manifest:** `builders/manifest.py` writes canonical JSON (sorted keys, no spaces, UTF-8) and hashes it; tested here, used from S4 on.
@@ -75,7 +79,7 @@ A builder version gives the same bytes from the same inputs, for good, so that a
   - **Checkboxes:** `check(name)` blanks the box and draws a blue tick inside the checkbox's own rectangle, with no offset.
   - **Positions:** every field is filled exactly at its rectangle in the template; fields are moved in the PDF itself (there is no position correction in code).
 - **What is filled:**
-  - **Header:** surname and given name; date of birth (`_ddmmyyyy` → 8 boxes, zero-padded); `id_top2` (an Israeli ID as below); the tax year (`_tax_year`, above). The stored unsigned form's `signDate` is the day the worker was added, not a signing, so `fill_form_101` sends the builder this year as `taxYear` and that form keeps printing the current year; a signing prints the year of its signing date; a preview has no `signDate` and prints this year.
+  - **Header:** surname and given name; date of birth (`_ddmmyyyy` → 8 boxes, zero-padded); `id_top2` (an Israeli ID as below); the tax year (`_tax_year`, above). A signing prints the year of its signing date; a preview has no `signDate` and prints this year.
   - **Employer:** name, address (street + number + city), phone, deductions file — digits only, the last 8 in the 8 boxes (the form prints the leading 9 itself).
   - **Sex:** `sex_male` / `sex_female`. Kibbutz member `cb_p1_1` is always ticked ("no").
   - **Israeli ID:**
@@ -96,29 +100,58 @@ A builder version gives the same bytes from the same inputs, for good, so that a
   - **Worker phone, signing date, signature:** the signature image goes to page 2 in `SIG_RECT`.
 - **Scan pages:**
   - **by kind**, when an `extraPages` entry has a `kind` (`id_front`, `id_back`, `sefach`, `passport`, `other`; the signing sends them): the first page of each kind goes on one A4 sheet — the ID card's front and back and the ספח, or the passport and a ספח when scanned — placed by the pictures' shapes (`sheets_b2.layout`); an ID card worker with no ספח gets its box left empty, with a caption saying it is missing; a worker's other pages get one page each. Its words are in the signer's language (The builders, above);
-  - **by position**, when no entry has a `kind` (the app's unsigned form): the first two share one page, top and bottom halves (normally the ID front and the ספח), and every further page gets its own page;
+  - **by position**, when no entry has a `kind` (the unsigned form the app stored before N4): the first two share one page, top and bottom halves (normally the ID front and the ספח), and every further page gets its own page;
   - every picture is decoded whole and shrunk to 150 dpi for its box (`shrink_for_embed` — JPEG 82, or PNG when the image has transparency), the signature too (owner, 2026-10-31): the PDF stays small, Pillow is pinned, so the bytes are the same every time, and a damaged picture is found here. A lenient build by position still lets MuPDF show a picture Pillow could not decode, as before; by kind it is left out and counted.
 - **Output:**
   - the form is **flattened** (`doc.bake(widgets=True)`, owner 2026-10-27): every field's appearance becomes page content and the fields are removed, so a viewer shows a plain document, never a fillable form with blue boxes (`build_form101_pdf(p, flatten=False)` keeps the fields — only the tests use it, to read the values); files built before keep their fields;
   - the file is saved with `garbage=4, deflate, clean, no_new_id` and the fixed `/ID` (The builders, above), and `NeedAppearances=false`;
   - the file name is `<given> <surname> - <ID or passport number> - <company>.pdf` ([form101-field-map.md](form101-field-map.md) → File name);
-  - `build_form101_pdf(p, flatten=True, strict=False, manifest_sha256=None, report=None)` returns `(pdf bytes, file name)`; the function returns `{pdfBase64, fileName}`, with the header `X-Dropped`.
-- **Warm-up:** `{"ping":true}` gets an immediate answer (`_ping_response`). All three functions in `functions/main.py` do this; the client pings them when the worker modal opens and when a scan starts.
+  - `build_form101_pdf(p, flatten=True, strict=False, manifest_sha256=None, report=None)` returns `(pdf bytes, file name)`.
+- **Warm-up:** `{"ping":true}` gets an immediate answer (`_ping_response`), in every function of `functions/main.py`. The app no longer pings `fill_form_101` (the scan's warm-up, `SCAN_WARM_URLS`, is `ai_read` alone).
 - **Self-check:** `{"ping":true,"selftest":true}` to `fill_form_101` answers, with no login, the builder version, the Python and library versions and the hash of each fixed input (`builders/selftest.py`, built once per instance); nothing in it comes from a worker or a firm.
 
 ## Storing the result
 
-The PDF and the scan's pages are uploaded at the same time; the progress bar runs 20–90 %, combined over every upload.
+What a scan saves, uploaded at once; the progress bar runs 20–90 %, combined over every upload.
 
 | What | Action | Stored at |
 |---|---|---|
-| PDF | `saveWorkerDoc` `{fileBase64, fileName, previousFileId, workerId}` | Storage `tenants/<t>/workers/<id>/form101/<ms>-<name>` (no download URL: opened through `worker_docs` `file`) |
-| Each scanned page (the ID card or passport first, then the other pages; not the contract's pages) | `saveScanPages()` (`src/manager/data/pages.ts`): `saveWorkerPage` per page, all at once, each shrunk to a JPEG of at most 2000 px (`pageForStorage`) | Storage `…/pages/<ms>-<index>-<kind>.jpg` (no URL); listed on the worker as `scanPages` |
+| Each scanned page (the ID card or passport first, then the other pages; not the contract's pages) | `saveScanPages()` (`src/manager/data/pages.ts`): `saveWorkerPage` per page, all at once, each shrunk to a JPEG of at most 2000 px (`pageForStorage`) | Storage `tenants/<t>/workers/<id>/pages/<ms>-<index>-<kind>.jpg` (no URL); listed on the worker as `scanPages` |
 | The signature | `saveWorkerSignature`, with the pages | Storage `…/signature/<ms>-signature.png` (no URL); `sigFileId`, `sigSavedAt` |
 
-- **Pages:** stored when the save has a scan of this session (a new worker, a rescan), or a new signature, or on a rebuild of a worker still on the old sidecar (its pages are split then). A part that came from Storage unchanged (the other pages kept on a rescan, the signature not drawn again) keeps its stored file. Once the new files are up, the replaced ones and the old sidecar are deleted; a failed upload keeps what the worker had ([contracts.md](contracts.md) → Scanned pages).
-- **The worker record after a successful save:** `docFileId`, `docSavedAt`, `scanPages`, `sigFileId`, `sigSavedAt`, `docHasSignature`, `docExtraPages`; `docUploadFailed` is set to `false`; `assetsFileId` (the old sidecar) is removed. These fields (and `docType`, `previousFileId`, and `docUploadFailed` on a failure) go to the worker as the list holds it after each await (`liveWorker()`), not to the object the build started with: a merged save or an HR's live list may replace every worker object while the PDF is built, and a write onto the replaced object would be lost.
-- **Replacing the old file:** the file being replaced (`previousFileId`) is deleted after the new one is up, through `users_admin`.
-- **Failure:** any error sets `docUploadFailed = true`, which shows the UPLOAD FAILED / NO DOCUMENT badge, and a toast.
+- **No Form 101 file:** `storage.rules` refuse a browser write under `…/form101/`; only the server writes there (a signed Form 101). The app writes none of `docFileId`, `docUrl`, `docSavedAt`, `docHasSignature`, `docExtraPages`, `docUploadFailed` any more.
+- **Pages:** a part that came from Storage unchanged keeps its stored file. Once the new files are up, the replaced ones and the old sidecar are deleted; a failed upload keeps what the worker had ([contracts.md](contracts.md) → Scanned pages).
+- **The worker record after a successful save:** `scanPages`, `sigFileId`, `sigSavedAt`, `docType`; `assetsFileId` (the old sidecar) is removed. They go to the worker as the list holds it after each await (`liveWorker()`), not to the object the save started with: a merged save or an HR's live list may replace every worker object meanwhile, and a write onto the replaced object would be lost.
+- **Failure:** a toast; the worker keeps what it had, and its notices show what is missing from data (no scan → "document scan", [workers.md](workers.md) → Document status).
 
 Upload mechanics (`uploadWorkerFile`): [app-core.md](app-core.md) and [backend.md](backend.md).
+
+## The migration of the stored unsigned Form 101 (`scripts/migrate/unsigned_docs.py`)
+
+The workers saved before N4 still carry their stored unsigned Form 101 (`docFileId`, `docUrl` and its flags). Until
+the migration the app reads them as "has a Form 101" (`hasForm101`) and builds the preview on request for an unsigned
+worker — except a file that holds what is stored nowhere else (an unsigned file stored before N4 that holds what is stored nowhere else — no scanned pages and no sidecar, or (no sidecar) `docHasSignature` with no `sigFileId`, or `docExtraPages` above the stored extra pages; `form101KeptInFile` in
+`src/manager/logic/workers.ts`, `kept_in_file` in `functions/workerdocs.py` and in the script — one rule, kept equal by
+hand): the Workers list's button and Download data show that file as it is, and its statuses (signature, ספח) come
+from its `docHasSignature` / `docExtraPages`. The script runs from `migrate-docs.yml` (workflow_dispatch:
+`unsigned_docs-dry-run | -apply | -restore | -cleanup`, an optional firm), each write only with the owner's yes, after
+every manager device has reloaded:
+
+- **Selected:** a worker with `docFileId` or `docUrl` and no `signedAt` / `signed` / `signedRequestId`. **Never
+  touched:** a signed worker; a `docFileId` that is a signing request's `parts.form101.path`; a held file.
+  **Skipped and listed:** a file outside the worker's `form101/` folder; a worker whose file holds what is stored
+  nowhere else (`kept_in_file`: no `scanPages` and no `assetsFileId`, or — no sidecar — `docHasSignature` with no
+  `sigFileId`, or `docExtraPages` above its stored extra pages; its photos or signature may be only inside that PDF —
+  extracted first, a separate step).
+- **dry-run:** per firm the count, the bytes and the exceptions; writes nothing.
+- **apply:** writes `tenants/<t>/migrations/unsignedDoc_<w>` = `{docFileId, docUrl, size, downloadTokens, fields, at}`
+  first, then a field update deletes the six fields (a worker on the old sidecar keeps `docHasSignature` and
+  `docExtraPages`, its signature and ספח statuses) and sets `docScheme: 2`, and strips
+  `firebaseStorageDownloadTokens` from the file (the old links stop at once). The file is kept. Run again, it removes
+  the fields a stale whole-document save put back (the record and its token kept); a worker with another file than the
+  recorded one is listed, not migrated over its record.
+- **restore** (before cleanup): the recorded fields back, `docScheme` removed, the recorded token back on the file (the
+  restored `docUrl` works); the record goes.
+- **cleanup:** deletes a recorded file only while the worker has no `docFileId` / `docUrl`, has `docScheme: 2`, is not
+  signed, and the file is neither held nor a signing's; the record stays with `cleanedAt`.
+- Tests: `tests/auth/test_migrate_unsigned_docs.py`.

@@ -40,7 +40,7 @@ import {
   WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,
 } from './worker';
 import { ContractSection } from './WorkerContract';
-import { contractDocDate, currentContractDoc, hasForm101 } from './logic/workers';
+import { contractDocDate, currentContractDoc, form101Signature, hasForm101 } from './logic/workers';
 import { saveWorker, type EditorState } from './worker-save';
 
 /** A scan field's mark: empty and searchable, searching, not found, "check" (two reads differ), found (green for a moment). */
@@ -345,11 +345,12 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   // the Documents section reads the stored record (a document added from here while the window is open shows at once)
   const live = (editId && api.record(editId)) || w;
   const docs = [...(live.docs || [])].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
-  // the ID / Passport line: only the ID's own problems (its number, the scan, the ספח, its expiry, a failed upload) — red
-  // expired or failed, amber missing or expiring; Upload (a new scan) for any of them
-  const idColor = info.docFailed || info.docExpiryLevel === 'error' ? 'var(--bad)' : info.docIdMissing.length || info.docExpiryLevel === 'warn' ? 'var(--warn)' : 'var(--ok)';
-  const idUpload = !!(info.docIdMissing.length || info.docFailed || info.docExpiryText);
-  // the Form 101 line: its PDF (built on save) and the signature (drawn in this window's Form 101 section — Sign opens it)
+  // the ID / Passport line: only the ID's own problems (its number, the scan, the ספח, its expiry) — red expired, amber
+  // missing or expiring; Upload (a new scan) for any of them
+  const idColor = info.docExpiryLevel === 'error' ? 'var(--bad)' : info.docIdMissing.length || info.docExpiryLevel === 'warn' ? 'var(--warn)' : 'var(--ok)';
+  const idUpload = !!(info.docIdMissing.length || info.docExpiryText);
+  // the Form 101 line, from data (documents plan N4: it is built on request, never stored unsigned): nothing of it stored
+  // yet, or the signature missing (drawn in this window's Form 101 section — Sign opens it)
   const sigMissing = info.docF101Missing.length > 0 && hasForm101(live);
   const openForm101 = () => { setOpen(o => (o.includes('form101') ? o : [...o, 'form101'])); requestAnimationFrame(() => document.querySelector('#workerModal [data-sec="form101"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
 
@@ -524,13 +525,13 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         </AccordionItem>
 
         <AccordionItem value="form101" data-sec="form101" color={colorOf([], f101Vals)}>
-          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && !hasForm101(w) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && (!hasForm101(w) || form101Signature(w) === false) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
           <AccordionContent {...body('form101')} className="grid gap-2.5">
             <div className="grid gap-2.5 min-[480px]:grid-cols-2 [&>*]:min-w-0">
               <Field label="סוג הכנסה (טופס 101)"><Choice id="wIncomeType" value={v.incomeType} opts={Object.entries(INCOME_LABELS)} onChange={val => set('incomeType', val)} /></Field>
               <Field label="הכנסה נוספת (טופס 101)"><Choice id="wOtherIncomeType" value={v.otherIncomeType} opts={Object.entries(OTHER_INCOME_LABELS)} onChange={val => set('otherIncomeType', val)} /></Field>
             </div>
-            <Hint tone="muted">{hasForm101(w) ? tr('Changing these fields (or the address, city or income type above) updates the saved Form 101 by itself.') : tr('The Form 101 PDF is built by itself when the worker is saved.')}</Hint>
+            <Hint tone="muted">{tr('Form 101 is built from these fields whenever it is opened or downloaded; it is kept only once signed.')}</Hint>
             <FieldRow>
               <Button size="sm" className="justify-between" aria-expanded={spouseOpen} data-testid="editor-spouse-btn" onClick={() => setSpouseOpen(!spouseOpen)}>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap" dir="rtl"><IconHeart className="size-4" />בן/בת הזוג{spouseFilled && <IconCheck className="size-4 text-ok" data-testid="editor-spouse-filled" />}</span>{spouseOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}

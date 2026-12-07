@@ -375,3 +375,16 @@ Found on the way: the lab called `readers.load()` and `ensureSession` itself, pa
 ## The documents plan rewritten after S3 (2026-11-03)
 
 The old S3b–S10 (docs/documents-plan.md) assumed that a signing's inputs stay in place, held: its scan pages and signature locked by GCS temporary holds, an input manifest from which a signed PDF could be rebuilt and checked by its hash, and in the end slim signed copies without the photos, or no stored signed PDF at all. On 2026-11-03 the owner decided otherwise: a rescan overwrites the scans (an old passport replaced by the new one), a person's delete copies what the worker signed by hand to the signed archive and then deletes it, and a template no one signed on is deleted for real. Holds on the worker's files would have stopped exactly those deletes, and once the pages can be overwritten, the stored signed PDF is the only full record of what was signed — so the holds, the manifest and its rebuild check, and the slim copies were dropped, and the signed PDFs stay stored, full. The rest was regrouped as N1–N6: one server delete for a worker (the supplier's delete had left files behind and archived nothing), the server writing the signed fields, a send using the template version, the unsigned Form 101 no longer stored, the archive protected for seven years with the move to another firm on the new scheme, and the cleanup.
+
+## The stored unsigned Form 101 retired (N4, 2026-12-07)
+
+Until N4 the app built a worker's unsigned Form 101 on every save (`fill_form_101`) and stored it (`docFileId`, `docUrl`,
+`docSavedAt`, `docHasSignature`, `docExtraPages`, `docUploadFailed`), and rebuilt it in the background after an edit of
+a printed field (`FORM101_WATCHED`, `regenerateWorkerDoc`) or of the firm's profile (`regenerateAllWorkerDocs`, with the
+`form101Regen:<firm>` flag for a firm edited from another one, `maybeRegenAfterFirmEdit`). Every edit thus cost a build
+and an upload, a stored PDF went stale whenever a rebuild failed, and each copy weighed 0.2–1.2 MB. Since N4 nothing
+unsigned is stored: the preview and Download data are built on request (`worker_docs`), and the worker's statuses —
+Form 101, the signature, the ספח, the card's Saved date — are read from the stored pages, the signature and the
+signing. The "upload failed" status went with it: it was a stored flag of the PDF's upload, and a failed scan save now
+shows from data (no pages → "document scan"). The old files are taken off the workers by
+`scripts/migrate/unsigned_docs.py` (docs/form101.md → The migration).
