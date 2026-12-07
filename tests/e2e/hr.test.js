@@ -367,7 +367,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.manual = (await b.punchesBetween(fsTenantId(), new Date(Date.now() - 864e5), new Date(Date.now() + 864e5))).filter(x => x.id === 'man-1').map(x => x.hrId);
     // a file for its worker: upload and read back its link
     const up = await uploadWorkerFile({action: 'saveWorkerFile', workerId: nw.id, fileName: 'visa.jpg', fileBase64: btoa('img'), mimeType: 'image/jpeg'}, () => {});
-    r.upload = !!(up && up.ok && up.url);
+    r.upload = !!(up && up.ok && up.id && !up.url); // no token link since N2b: the file opens through worker_docs
     // hours upload goes to the queue as pending; reading it shows only its own batches
     const s1 = await (await fetch(API_URL, {method: 'POST', body: JSON.stringify({action: 'savePendingHoursBatch', entries: [{workerId: 'w2', date: '01/10/2026', inTime: '08:00', outTime: '12:00'}]})})).json();
     const q = await (await fetch(API_URL, {method: 'POST', body: JSON.stringify({action: 'loadPendingHours'})})).json();
@@ -378,7 +378,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(add.noHrField && add.newHr === hrUid && add.saved === 'Dana Levi,New Hire', 'hr: a new worker is its own (hrId set), no HR select ' + JSON.stringify(add));
   ok(add.saveOk, 'hr: edits its worker\'s rate');
   ok(add.manual.length === 1 && add.manual[0] === hrUid, 'hr: a manual punch carries the HR');
-  ok(add.upload, 'hr: uploads a file and gets its link');
+  ok(add.upload, 'hr: uploads a file and gets its id (no link)');
   ok(add.queue, 'hr: hours go to the queue; it sees only its own batch');
   ok(h.errs.length === 0, 'hr: no page errors ' + h.errs.join(' | '));
 
