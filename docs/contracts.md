@@ -107,6 +107,8 @@ They are written in Latin letters, in double braces, with no spaces. A Hebrew ma
 | `{{client_ot_rate}}` | the client's overtime rate (by law billing, when set) |
 | `{{client_shabbat_rate}}` | the client's Shabbat rate (by law billing, when set) |
 
+A money value (`{{rate}}`, `{{travel}}`, …) is written with its ₪; when the template already writes ₪ right beside the mark, on either side, the value is drawn without its own (`_shekel_beside`), so the line never reads "40 ₪ ₪".
+
 The firm's marks and `{{today}}` work in a client's contract too; the worker's marks are left empty there, and the client's in a worker's (the upload window names them).
 
 An unknown mark (a typo) is listed on upload and placed by hand or fixed in the file. A mark whose value is empty for a worker (no supplier, say) is printed empty.

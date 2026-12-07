@@ -331,6 +331,15 @@ def _room(chars, rect, rtl):
     return max(rect.width, min(nxt + [rect.x1 + 200]) - rect.x0 - 2)
 
 
+def _shekel_beside(chars, rect):
+    """True when the template already writes ₪ right beside the mark (on either side, on its line): then a money
+    value is drawn without its own ₪, so the line does not read "40 ₪ ₪" (owner, 2026-12-07)."""
+    h = rect.height or 10
+    near = h * 1.5
+    return any(c == "₪" and not rect.contains(pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)) and r.y1 > rect.y0 + h * 0.2 and r.y0 < rect.y1 - h * 0.2
+               and (rect.x0 - near <= r.x1 <= rect.x0 + 0.5 or rect.x1 - 0.5 <= r.x0 <= rect.x1 + near) for c, r in chars)
+
+
 def _draw_value(page, font, rect, value, size, rtl, room=None):
     value = str(value or "").replace("\n", " ").strip()
     if not value:
@@ -461,6 +470,7 @@ def fill(template, values, placed=None, signature=None, seal=None, sign_mark="si
         rest = [(c, r) for c, r in chars if not any(r.intersects(m) for m in marks)]
         for it in items:
             it["room"] = _room(rest, pymupdf.Rect(it["rect"]), it["rtl"]) if not it["hand"] else None
+            it["shekel"] = _shekel_beside(chars, pymupdf.Rect(it["rect"]))  # all the chars: a ₪ glued to the braces touches the mark
         for it in typed:
             r = pymupdf.Rect(it["rect"])
             page.add_redact_annot(pymupdf.Rect(r.x0 + 0.4, r.y0, r.x1 - 0.4, r.y1), fill=(1, 1, 1))
@@ -470,7 +480,10 @@ def fill(template, values, placed=None, signature=None, seal=None, sign_mark="si
         pictures = set(PICTURE_MARKS) | {sign_mark}
         for it in items:
             if it["mark"] not in pictures:
-                _draw_value(page, font, pymupdf.Rect(it["rect"]), values.get(it["mark"], ""), it["size"], it["rtl"], it["room"])
+                value = values.get(it["mark"], "")
+                if it["shekel"]:
+                    value = str(value or "").replace("₪", "").strip()
+                _draw_value(page, font, pymupdf.Rect(it["rect"]), value, it["size"], it["rtl"], it["room"])
         if signature:
             for it in items:
                 if it["mark"] == sign_mark:
