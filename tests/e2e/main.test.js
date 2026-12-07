@@ -375,8 +375,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     switchTab('dashboard'); await new Promise(r => setTimeout(r, 200)); r.moreOff = more().getAttribute('aria-current') !== 'page';
     return r;
   });
-  ok(bb.shown.join() === 'Today,Schedule,Workers,Accounting,More' && bb.fixed && bb.todayColor === 'rgb(34, 211, 238)' && bb.sheet && bb.items.join() === 'Clients,Suppliers,Admin' && bb.plate && bb.onTop && bb.tab === 'clients' && bb.moreOn && bb.closed && bb.moreOff,
-    'phone bottom bar: Today, Schedule, Workers, Accounting, More (the active one in its color); More opens Clients, Suppliers, Admin as plates of the list template, all of them above the bar ' + JSON.stringify(bb));
+  ok(bb.shown.join() === 'Today,Schedule,Workers,Accounting,More' && bb.fixed && bb.todayColor === 'rgb(34, 211, 238)' && bb.sheet && bb.items.join() === 'Clients,Suppliers,HR,Admin' && bb.plate && bb.onTop && bb.tab === 'clients' && bb.moreOn && bb.closed && bb.moreOff,
+    'phone bottom bar: Today, Schedule, Workers, Accounting, More (the active one in its color); More opens Clients, Suppliers, HR, Admin as plates of the list template, all of them above the bar ' + JSON.stringify(bb));
   // Schedule (stage 6b: React, src/manager/Schedule.tsx): a plate per worker with its week; a tap opens its 7 days, a day opens the shift window.
   const W0 = await p.evaluate(async () => {
     const w0 = workers.find(w => isActiveWorker(w)); window.__keepSched = JSON.stringify(w0.schedule || []);
@@ -2399,7 +2399,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   await p.click('[data-testid="contract-marks-open"]');
   await p.waitForSelector('[data-testid="contract-marks"]');
   const ctMarks = await p.evaluate(() => [...document.querySelectorAll('[data-testid="contract-mark"]')].map(b => b.dataset.mark));
-  ok(ctMarks.length === 53 && new Set(ctMarks).size === 53 && ctMarks.includes('client_name') && ctMarks.includes('terms_5'), 'contract templates: the { } button lists every mark once ' + ctMarks.length);
+  ok(ctMarks.length === 57 && new Set(ctMarks).size === 57 && ['company_no', 'company_email', 'email', 'job'].every(m => ctMarks.includes(m)) && ctMarks.includes('client_name') && ctMarks.includes('terms_5'), 'contract templates: the { } button lists every mark once ' + ctMarks.length);
   await p.type('[data-testid="contract-marks-search"]', 'client_rate');
   await waitFor(p, () => document.querySelectorAll('[data-testid="contract-mark"]').length === 1, 3000);
   ok(await p.evaluate(() => document.querySelector('[data-testid="contract-mark"]').dataset.mark === 'client_rate'), 'contract templates: the search finds a mark');
