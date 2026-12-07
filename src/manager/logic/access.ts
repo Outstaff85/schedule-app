@@ -89,9 +89,11 @@ export function hrHourReview(): boolean {
   const s = getSession();
   return !!s && s.role === 'hr' && rights().some(p => p === 'hours' || p === 'schedule');
 }
-/** The tabs in menu order (the frame draws those tabAllowed gives); Commission and Hours are an HR's. */
-export const NAV_TABS = ['dashboard', 'schedule', 'workers', 'clients', 'suppliers', 'admin', 'accounting', 'commission', 'hours'];
+/** The tabs in menu order (the frame draws those tabAllowed gives); Commission and Hours are an HR's, HR (the firm's HR logins) the owner's. */
+export const NAV_TABS = ['dashboard', 'schedule', 'workers', 'clients', 'suppliers', 'hr', 'admin', 'accounting', 'commission', 'hours'];
 export function tabAllowed(tab: string): boolean {
+  // The HR tab (docs/hr.md → Who does what): the firm's HR logins, managed by the owner or a super-admin only.
+  if (tab === 'hr') return isFirmAdminSession();
   if (tab === 'commission') return hrPayOnly();
   if (tab === 'hours') return hrHourReview();
   if (isHrSession() && HR_HIDDEN_TABS.includes(tab)) return false;
@@ -108,7 +110,7 @@ export function homeTab(): string {
   return ['workers', 'schedule', 'clients', 'suppliers', 'accounting', 'admin', 'commission', 'hours'].find(tabAllowed) || 'workers';
 }
 // Phone bottom bar: the tabs that sit under More (CSS .ttab.in-more).
-export const MORE_TABS = ['clients', 'suppliers', 'admin'];
+export const MORE_TABS = ['clients', 'suppliers', 'hr', 'admin'];
 /** Sees the workers' pay (docs/contracts.md → Signing: a contract's pay marks): the owner and the
  * super-admin; a staff login with Accounting or Edit pay; an HR with See workers' pay. functions/signing.py may_see_pay is the same rule. */
 export function canSeePay(): boolean {

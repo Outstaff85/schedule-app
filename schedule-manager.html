@@ -445,6 +445,12 @@ body:has(.overlay.open){overflow:hidden}
       <div id="suppliersRoot" data-island></div>
     </div>
 
+    <!-- HR (the owner's and the super-admin's): the firm's HR logins, drawn in React
+         (src/manager/Hr.tsx) through window.ManagerIsland — renderHrPage(). -->
+    <div class="page-section" id="sectionHr">
+      <div id="hrRoot" data-island></div>
+    </div>
+
     <!-- Admin Section — merged 2026-09-30 with the formerly-separate
          #adminScreen gear-button panel (Firms/Users/Errors/Profile) into one
          set of sub-tabs here, replacing the header's gear button. See

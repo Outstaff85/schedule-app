@@ -1892,5 +1892,11 @@
   "Line of work": "תחום עבודה",
   "General labourer": "פועל כללי",
   "Driver": "נהג",
-  "Firm email": "דוא״ל החברה"
+  "Firm email": "דוא״ל החברה",
+  "HR logins": "משתמשי משאבי אנוש",
+  "Workers with an HR": "עובדים עם משאבי אנוש",
+  "Workers without an HR": "עובדים ללא משאבי אנוש",
+  "New HR": "משאבי אנוש חדש",
+  "No HR logins yet": "אין עדיין משתמשי משאבי אנוש",
+  "An HR login looks after the workers you assign to it: their records, hours and documents.": "משתמש משאבי אנוש מטפל בעובדים שמשייכים אליו: הרשומות, השעות והמסמכים שלהם."
 }
