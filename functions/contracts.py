@@ -365,6 +365,9 @@ def _put(page, rect, png, cache, key, keep=True, rotate=0):
 GROW = 7.0
 # …and then 15% larger again (owner, 2026-12-07).
 SCALE = 1.15
+# A stamp is fitted into a box this many times wider than tall: a round stamp keeps its square, a wide one (a firm's name
+# and number in a frame) gets the width it needs instead of shrinking into a square (owner, 2026-12-07).
+STAMP_WIDE = 1.6
 
 
 def _sign_box(rect, rtl):
@@ -379,10 +382,12 @@ def _draw_signature(page, rect, png, rtl, cache=None, key="signer"):
 
 
 def _draw_stamp(page, rect, png, cache):
-    """{{stamp}}: a square of 56–110 pt (five times the mark's height), + GROW, × SCALE, centred on the mark."""
+    """{{stamp}}: 56–110 pt high (five times the mark's height), + GROW, × SCALE, and up to STAMP_WIDE times as wide,
+    centred on the mark; the stamp keeps its proportion inside."""
     side = (min(110.0, max(56.0, rect.height * 5)) + GROW) * SCALE
+    half_w = side * STAMP_WIDE / 2
     cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
-    _put(page, pymupdf.Rect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2), png, cache, "stamp")
+    _put(page, pymupdf.Rect(cx - half_w, cy - side / 2, cx + half_w, cy + side / 2), png, cache, "stamp")
 
 
 def _png_size(png):
@@ -410,10 +415,11 @@ def seal_boxes(page):
     R, B = W - 28 * k, H - 22 * k
     g = GROW * k
     sw, sh = (120 * k + g) * SCALE, (48 * k + g) * SCALE   # the signature box, anchored at its bottom right
-    side = (80 * k + g) * SCALE                            # the stamp's square, about its old centre
-    cx, cy = R - 50 * k, B - 30 * k
+    side = (80 * k + g) * SCALE                            # the stamp's height, about its old centre line
+    cy = B - 30 * k
+    right = R - 10 * k + g / 2                             # its old right edge; a wide stamp grows to the left
     return (pymupdf.Rect(R - 30 * k - sw, B - sh, R - 30 * k, B),
-            pymupdf.Rect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2))
+            pymupdf.Rect(right - side * STAMP_WIDE, cy - side / 2, right, cy + side / 2))
 
 
 def _seal_page(page, seal, cache, sizes):
