@@ -62,7 +62,7 @@ GRACE_S = 150                          # a stopped step's time to reach its safe
                                        # earliest), so the kill, the pause and its report come before that
 TRIES = 2                              # a step that failed this many times in a row ends the cycle
 POLL_S = 5
-EDGES_COUNT, CUTS_COUNT = 8000, 2000   # the made-up sets of a cycle (the skill's sizes)
+EDGES_COUNT, CUTS_COUNT = 5000, 2000   # the made-up sets of a cycle (edges 8000 → 5000, owner 2026-12-07: 8000 did not fit a night)
 MRZ_LINES, HE_FIELDS, HE_CHECK = 100000, 3000, 300
 SMOKE = False   # run --smoke: the cycle's sizes and epochs cut to a check of the cycle itself (SMOKE_SIZES, 1 epoch)
 # "he": train_he.py refuses fewer than 1000 fields, and a page gives about 20 (50 pages fell just short)

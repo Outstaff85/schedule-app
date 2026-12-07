@@ -5,6 +5,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { workerAddress, workerDocId } from './workers';
 
+/** The work start printed in the form: the worker window's start date (`startDate`, owner 2026-12-07), else the
+ *  older `workStartDate`. */
+const startOf = (w: any): string => String((w && (w.startDate || w.workStartDate)) || '');
+
 /** The request body's data part for a worker (`targetWorker`, null: an empty form), its document type and the firm profile. */
 export function form101Payload(targetWorker: any, isId: any, profile: any): Record<string, any> {
   const surname=(targetWorker&&targetWorker.docSurname)||'';
@@ -42,14 +46,14 @@ export function form101Payload(targetWorker: any, isId: any, profile: any): Reco
     addr=(workerAddress(targetWorker||{})+' '+((targetWorker&&targetWorker.houseNumber)||'')).trim();
     city=(targetWorker&&targetWorker.city)||'';
     marital=(targetWorker&&targetWorker.maritalStatus)||'';
-    workStart=(targetWorker&&targetWorker.workStartDate)||'';
+    workStart=startOf(targetWorker);
     fund=(targetWorker&&targetWorker.healthFund)||'';
     // Children table — only the Israeli-ID branch has one (from the ID's
     // ספח, manually editable in the modal as a fallback for a failed scan).
     children=(targetWorker&&targetWorker.docChildren)||[];
     Object.assign(payload,{address:addr,street:workerAddress(targetWorker||{}),houseNumber:(targetWorker&&targetWorker.houseNumber)||'',city,marital,workStart,healthFund:fund,children});
   } else {
-    workStart=(targetWorker&&targetWorker.workStartDate)||'';
+    workStart=startOf(targetWorker);
     fund=(targetWorker&&targetWorker.healthFund)||'';
     // A foreign-passport worker defaults to single server-side unless a
     // status was set (e.g. married with a spouse entered).

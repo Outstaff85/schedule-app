@@ -38,7 +38,7 @@ Everything comes from the saved worker record, `targetWorker`:
 | `employer` | `{companyName, street, streetNumber, city, phone, deductionsFileNumber}` from the firm profile, refreshed from the server first when the session's copy is over 5 minutes old (`refreshTenantProfile`; also run 4 s after the app opens). A super-admin's edit of another firm marks it (`form101Regen:<tenantId>` in `localStorage`); that firm's Form 101s are rebuilt the next time this device opens it (`maybeRegenAfterFirmEdit`) |
 | `street`, `houseNumber` | the street (`workerAddress`) and the house number apart, so a number such as `12א` or `12/3` is printed whole |
 | `address` | street + house number in one string (for an older server; the PDF uses `street` / `houseNumber` when they are sent) |
-| `city`, `marital`, `workStart` (`workStartDate`), `healthFund`, `children` | worker — for both document types |
+| `city`, `marital`, `workStart` (the worker window's start date: `startDate`, else `workStartDate`), `healthFund`, `children` | worker — for both document types |
 | `spouse` | `{surname, given, idNo, dob, income}` when any spouse field is set |
 | `signaturePngBase64` | the pad of the worker window (the shared `SignaturePad`; its save hands the PNG to `window.__wCapturedSigPng`, which `getSignaturePng()` returns) or the stored signature (`sigFileId`); a signature drawn while editing an existing worker is passed to the rebuild (`regenerateWorkerDoc(id, newSigPng)`, `sigChanged`) |
 | `extraPages` | `[{b64, mediaType, caption}]`: the main scan first (`'Document scan'`), then the other pages (`'Document'`). The app sends no `kind`, so this stored unsigned form keeps the old rule by position; the signing (`signing._stored_pages`) sends each page's `kind` |

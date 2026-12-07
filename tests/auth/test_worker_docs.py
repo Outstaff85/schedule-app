@@ -1,7 +1,7 @@
 """The worker's documents built on request (functions/workerdocs.py, the `worker_docs` function; docs/workers.md →
 Download data; docs/documents-plan.md → S2): who may ask (the rights matrix), every subset of the picker in its order,
 one A4 ID sheet with the photos once, a legacy signed Form 101 served whole, no pay without the right, a preview with
-its mark and never a signing's signature, no file outside the worker's folder, the size cap — and the old device's
+no mark and never a signing's signature, no file outside the worker's folder, the size cap — and the old device's
 `signing.bundle`, put together by the same code. On the in-memory stand-ins for Firestore and Storage."""
 
 import base64
@@ -250,14 +250,14 @@ def test_no_pay_without_the_right():
     assert out["parts"] == ["summary", "contract"] and out["withheld"] == []
 
 
-def test_a_preview_has_its_mark_and_never_a_signings_signature():
+def test_a_preview_has_no_mark_and_never_a_signings_signature():
     # a signature captured from a scan, a worker with no signed set: the preview may carry it
     db, bucket = setup(sigFileId=P + "signature/1-signature.png")
     bucket.store[P + "signature/1-signature.png"] = PNG
     out = call(db, bucket, OWNER, action="form101")
     texts, doc = text(out)
     assert out["parts"] == ["form101-preview"] and "SIGNED" in texts[0] and "date=None" in texts[0]  # no signing date
-    assert all(("לא נחתם" in t or "םתחנ אל" in t) for t in texts[:2])  # every form page carries the mark
+    assert not any(("לא נחתם" in t or "םתחנ אל" in t) for t in texts[:2])  # no red "not signed" mark (owner, 2026-12-07)
     assert doc.page_count == 4  # the two form pages, the ID sheet, the other page
     # the same signature kept by a sign request: never
     db.collection("tenants").document("t1").collection("signRequests").document("r1").set(

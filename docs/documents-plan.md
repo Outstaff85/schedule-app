@@ -196,7 +196,7 @@ Keeping the files is the safe default, so this does not wait for Q2.
   - Pages are read from Storage in parallel (a thread pool).
   - A total size cap (25 MiB) gives a clear error.
   - The bundle is never stored.
-- **An unsigned preview never carries a signing's signature.** After `adoptSigned` (and in transfer) `sigFileId` is the signing's own signature PNG. A server-built unsigned preview embeds no signature from a signing: at most a signature captured from a scan, and only for a worker with no signed set. Every unsigned preview carries a visible Hebrew mark "טיוטה — לא נחתם" (preview, not signed), and the builder fills no `signDate` into it.
+- **An unsigned preview never carries a signing's signature.** After `adoptSigned` (and in transfer) `sigFileId` is the signing's own signature PNG. A server-built unsigned preview embeds no signature from a signing: at most a signature captured from a scan, and only for a worker with no signed set. An unsigned preview carries no mark on its pages (the red "טיוטה — לא נחתם" was removed, owner 2026-12-07), and the builder fills no `signDate` into it.
 - **Action `form101 {workerId, form101}`:** the unsigned preview alone. The client no longer has to send photos for a preview.
 - **`signing.bundle`** stays until S10 for an old device, and calls the new builder code (the sheet, the captions) instead of keeping its own, so `HE_KINDS` / `HE_DOC_TYPES` and the sheet stay one copy.
 - **Client:**
@@ -347,6 +347,10 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
 - **The archive cannot be deleted for seven years** (Q4's retention): a retention rule on the `archive/` folder (an
   object hold or a bucket retention policy on an archive bucket — the owner's choice, a cloud setting). After the seven
   years, a deletion only on the owner's yes, never on its own.
+- **A forced delete stays possible** (owner, 2026-12-07): the super-admin can remove an archived worker's folder before
+  the seven years end (a deliberate action with a confirm, logged: who, when, which worker). So the protection is
+  **object holds that the server can release** (a temporary or event-based hold per file), never a locked bucket
+  retention policy — a locked policy cannot be undone by anyone, the owner included, until the term ends.
 - **Optional, the owner's choice:** Admin → Archive for the super-admin — the folders and files listed, a file opened or
   a worker's folder downloaded as a zip (today only the Firebase console shows it).
 - **The move to another firm** (`functions/transfer.py`, the old S8): the new firm's template version frozen at ask time
