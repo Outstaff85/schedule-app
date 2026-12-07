@@ -8,7 +8,7 @@ How the app shows its UI in the language the user picks. The code is always Engl
 |---|---|---|
 | `en` | English | the source: the texts in the code; needs no file |
 | `he` | עברית | complete: `i18n/he.json` must have every text (`tests/i18n/check.js` fails otherwise) |
-| `ru` | Русский | set up, not translated yet: `i18n/ru.json` is empty, so the UI shows English |
+| `ru` | Русский | translated (2026-12-07: every text of the dictionary, the same keys as `he.json`); not checked as complete by `tests/i18n/check.js` — a text missing here shows in English |
 
 The language is **picked with one Language button per page** (`LanguageButton`, classes `gbtn lang-btn`, `data-testid=lang-btn`), always at the top right: only a globe, a square glass icon button (owner 2026-10-13). A tap opens the **language window** (`Window`: a bottom sheet on a phone, a centred window on a computer) with a search field ("Search a language": code, own name or English name; "No language found" when nothing matches) and a line per language (`.lang-li`, `data-lang`) — its own name and its English name (`I18N_LANG_EN`), the current one ticked; a tap on a line closes the window and switches (the manager app passes `onPick` → the page's `setLanguage`). A tap outside or Escape closes it. Where it sits:
 - manager app: in the React frame's title bar, before the account button; on the sign-in screen in its top-right corner (`className="on-cover"`); on the super-admin's Firms screen in its header, before Create firm (stage 8e-2);
