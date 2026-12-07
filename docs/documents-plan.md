@@ -196,7 +196,7 @@ Keeping the files is the safe default, so this does not wait for Q2.
   - Pages are read from Storage in parallel (a thread pool).
   - A total size cap (25 MiB) gives a clear error.
   - The bundle is never stored.
-- **An unsigned preview never carries a signing's signature.** After `adoptSigned` (and in transfer) `sigFileId` is the signing's own signature PNG. A server-built unsigned preview embeds no signature from a signing: at most a signature captured from a scan, and only for a worker with no signed set. Every unsigned preview carries a visible Hebrew mark "טיוטה — לא נחתם" (preview, not signed), and the builder fills no `signDate` into it.
+- **An unsigned preview never carries a signing's signature.** After `adoptSigned` (and in transfer) `sigFileId` is the signing's own signature PNG. A server-built unsigned preview embeds no signature from a signing: at most a signature captured from a scan, and only for a worker with no signed set. An unsigned preview carries no mark on its pages (the red "טיוטה — לא נחתם" was removed, owner 2026-12-07), and the builder fills no `signDate` into it.
 - **Action `form101 {workerId, form101}`:** the unsigned preview alone. The client no longer has to send photos for a preview.
 - **`signing.bundle`** stays until S10 for an old device, and calls the new builder code (the sheet, the captions) instead of keeping its own, so `HE_KINDS` / `HE_DOC_TYPES` and the sheet stay one copy.
 - **Client:**

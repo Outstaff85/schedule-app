@@ -36,7 +36,7 @@ export function DownloadData({ w, api, onClose }: { w: WorkerRecord; api: Manage
   const signed = !!w.signedAt;
   const include = Object.fromEntries(DOWNLOAD_PARTS.map(k => [k, !!picks[k] && has[k]])) as DownloadInclude;
   const hint: Record<DownloadPart, string> = {
-    form101: signed ? tr('The signed copy, as stored') : tr('A preview, marked as not signed'),
+    form101: signed ? tr('The signed copy, as stored') : tr('A preview, not signed yet'),
     contract: !has.contract ? tr('Nothing to add') : !api.seesPay() ? tr('Left out for this login: it may hold pay') : tr('The signed one first'),
     scans: !has.scans ? tr('Nothing to add') : signed && include.form101 ? tr('Already inside the signed Form 101') : tr('The ID card or passport with its appendix (ספח) on one page'),
     docs: has.docs ? tr('Visa, work permit, older contracts…') : tr('Nothing to add'),

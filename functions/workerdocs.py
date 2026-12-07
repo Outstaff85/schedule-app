@@ -23,8 +23,8 @@ contract) counts as holding pay — either way it needs a login that sees pay (`
 left out (`withheld`).
 
 A preview never carries a signing's signature: only a signature captured from a scan, for a worker with no signed
-set, and only when no sign request kept it. Every preview page carries the visible mark PREVIEW_MARK, and no signing
-date is filled in."""
+set, and only when no sign request kept it. A preview carries no mark on its pages (owner, 2026-12-07), and no
+signing date is filled in."""
 
 import base64
 import concurrent.futures
@@ -40,7 +40,6 @@ FONT = pathlib.Path(__file__).parent / "assets" / "heebo-hebrew.ttf"
 MAX_BYTES = 25 * 1024 * 1024
 INCLUDE = ("form101", "contract", "scans", "docs")
 MANAGER_ROLES = ("superadmin", "tenant_admin", "staff", "hr")
-PREVIEW_MARK = "טיוטה — לא נחתם"
 HE_DOC_TYPES = {"contract": "חוזה", "visa": "ויזה", "work_permit": "היתר עבודה", "other": "מסמך"}
 HE_KINDS = idsheet.HE_KINDS
 
@@ -191,14 +190,10 @@ def preview_signature(w, requests, reader):
 
 
 def _mark_preview(pdf_bytes):
-    """Every page of a preview gets the visible Hebrew mark "preview, not signed" at its top."""
+    """The preview as a pymupdf document. No mark is printed on its pages (owner, 2026-12-07: the red "preview, not
+    signed" at the top right is gone); it stays a preview by carrying no signing date and no signing's signature."""
     import pymupdf
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    writer = idsheet.Writer(FONT)
-    for page in doc:
-        r = page.rect
-        writer.text(page, r.x1 - 20, 16, PREVIEW_MARK, size=12, color=(0.8, 0.1, 0.1))
-    return doc
+    return pymupdf.open(stream=pdf_bytes, filetype="pdf")
 
 
 def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=None):
