@@ -24,7 +24,7 @@
 //   idToken()                   the signed-in user's ID token (supplier portal)
 //   uploadWorkerFile(t, body, onProgress)   saveWorkerDoc / saveWorkerPage /
 //                               saveWorkerSignature / saveWorkerAssets /
-//                               saveWorkerFile into Storage, replying {ok,id,url}
+//                               saveWorkerFile into Storage, replying {ok,id} (no link: a file opens through worker_docs)
 //   handleAction(action, params, ctx)   answers one named data action (Admin
 //                               panes, telemetry, hours queue, AI reads, another
 //                               firm's data) with a JSON reply, or null when no
