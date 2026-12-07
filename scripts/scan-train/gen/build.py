@@ -11,7 +11,9 @@ table and the documents); synth_docs.py keeps today's flat-crop photos for compa
 
 Each of today's generators draws exactly as it always did (one stream per example, gen.rng.legacy: an example depends only on
 the seed and its index) and writes what it always wrote (examples.json, pages.json, labels.tsv), and the set's
-folder also gets manifest.jsonl and run.json (gen/manifest.py). The old CLIs (synth_docs.py, synth_pages.py,
+folder also gets manifest.jsonl and run.json (gen/manifest.py). A build keeps each batch as it ends in
+<set>/partial/<params key>/ (owner, 2026-12-07): a build stopped (the night's end at 09:00, a crash) goes on from there
+with the same command — the same parameters, the count aside —, and the folder goes when the set is whole. The old CLIs (synth_docs.py, synth_pages.py,
 synth_fields.py) are thin wrappers over this with their own defaults (20000 / 6000 / 3000).
 
 A generator module gives: MODEL, CHUNK, gen_args(ap) (its CLI), gen_params(args) (everything needed to draw any
@@ -19,8 +21,12 @@ example again, JSON), gen_prepare(folder, params), gen_jobs(params, indices, fol
 {"index", "id", "entry", "files", "meta"}, gen_write(folder, params, items). regenerate() draws chosen indices again
 into another folder (gen verify)."""
 import argparse
+import hashlib
 import importlib
+import json
+import os
 import pathlib
+import shutil
 
 from . import manifest
 
@@ -68,9 +74,69 @@ def cli(model, argv=None, prog=None, generator=None):
     return build(model, mod.gen_params(a), a.jobs or jobs)
 
 
-def draw(mod, params, indices, folder, jobs):
-    """The items of the indices, sorted by index — the same whatever the number of processes."""
-    work = mod.gen_jobs(params, list(indices), str(folder))
+PARTIAL = "partial"   # <set>/partial/<params key>/: each batch drawn, kept as it ends (a stopped build goes on from there)
+
+
+def params_key(params):
+    """The key of a set's drawing: every parameter but the count — an example depends only on the seed and its index,
+    so the batches kept under a larger or smaller count are still this set's."""
+    p = {k: v for k, v in params.items() if k not in ("count", "show", "jobs")}
+    return hashlib.sha256(json.dumps(p, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def _job_indices(job):
+    """The indices a job draws, when its shape says so (params, indices, folder); else None."""
+    if isinstance(job, (tuple, list)) and len(job) >= 2 and isinstance(job[1], (list, tuple, range)):
+        return [int(i) for i in job[1]]
+    return None
+
+
+def _kept_batch(arg):
+    """A batch drawn, then kept in the partial folder at once (written to a temp file and renamed: a build killed
+    mid-write leaves no half file). A batch whose items do not go to JSON is drawn and not kept."""
+    modname, keep, job = arg
+    items = importlib.import_module(modname)._batch(job)
+    if keep:
+        idx = _job_indices(job) or [it["index"] for it in items]
+        if idx:
+            path = pathlib.Path(keep) / f"{min(idx)}-{max(idx)}.json"
+            try:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"indices": idx, "items": items}, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, path)
+            except (TypeError, ValueError, OSError):
+                pass
+    return items
+
+
+def _kept(keep):
+    """The items and the indices already drawn in the partial folder."""
+    items, done = [], set()
+    for f in sorted(pathlib.Path(keep).glob("*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        items += d["items"]
+        done |= set(d["indices"])
+    return items, done
+
+
+def draw(mod, params, indices, folder, jobs, keep=None):
+    """The items of the indices, sorted by index — the same whatever the number of processes. With keep (a folder),
+    each batch is kept there as it ends and the indices kept before are not drawn again."""
+    indices = list(indices)
+    before = []
+    if keep:
+        pathlib.Path(keep).mkdir(parents=True, exist_ok=True)
+        before, done = _kept(keep)
+        want = set(indices)
+        before = [it for it in before if it["index"] in want]
+        if done:
+            left = [i for i in indices if i not in done]
+            print(f"resume: {len(indices) - len(left)} of {len(indices)} examples drawn before, {len(left)} left", flush=True)
+            indices = left
+    work = mod.gen_jobs(params, indices, str(folder)) if indices else []
     if jobs > 1 and len(work) > 1:
         from home import RESERVE, memory_jobs
         fits = memory_jobs(jobs, getattr(mod, "PROCESS_GB", 0.5))   # the generator's own measure of one process
@@ -78,13 +144,14 @@ def draw(mod, params, indices, folder, jobs):
             print(f"memory: {fits} processes instead of {jobs} (each ~{getattr(mod, 'PROCESS_GB', 0.5)} GB, "
                   f"{RESERVE:.0%} of the free memory left to the system)", flush=True)
         jobs = fits
+    args = [(mod.__name__, str(keep) if keep else None, w) for w in work]
     if jobs > 1 and len(work) > 1:
         from multiprocessing import Pool
         with Pool(min(jobs, len(work))) as pool:
-            done = pool.map(mod._batch, work)
+            done = list(pool.imap_unordered(_kept_batch, args))
     else:
-        done = [mod._batch(w) for w in work]
-    return sorted((it for b in done for it in b), key=lambda it: it["index"])
+        done = [_kept_batch(a) for a in args]
+    return sorted(before + [it for b in done for it in b], key=lambda it: it["index"])
 
 
 def rows_of(model, params, items, folder):
@@ -102,11 +169,18 @@ def build(model, params, jobs):
         stale.unlink(missing_ok=True)
     mod.gen_prepare(folder, params)
     every = mod.indices(params) if hasattr(mod, "indices") else range(params["count"])   # a generator may draw more (real scenes)
-    items = draw(mod, params, every, folder, jobs)
+    part = folder / PARTIAL
+    keep = part / params_key(params)
+    if part.is_dir():   # batches kept for other parameters are not this set's
+        for d in part.iterdir():
+            if d != keep:
+                shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
+    items = draw(mod, params, every, folder, jobs, keep=keep)
     mod.gen_write(folder, params, items)
     rows = rows_of(model, params, items, folder)
     sha = manifest.write_manifest(folder, rows)
     info = manifest.write_run(folder, model, params["split"], params, rows, sha)
+    shutil.rmtree(part, ignore_errors=True)   # the set is whole: its kept batches are no longer needed
     print(f"manifest.jsonl: {len(rows)} examples, fingerprint {sha[:12]} — next: python -m gen qa --run {folder}")
     return folder, rows, info
 

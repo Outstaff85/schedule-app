@@ -347,6 +347,10 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
 - **The archive cannot be deleted for seven years** (Q4's retention): a retention rule on the `archive/` folder (an
   object hold or a bucket retention policy on an archive bucket — the owner's choice, a cloud setting). After the seven
   years, a deletion only on the owner's yes, never on its own.
+- **A forced delete stays possible** (owner, 2026-12-07): the super-admin can remove an archived worker's folder before
+  the seven years end (a deliberate action with a confirm, logged: who, when, which worker). So the protection is
+  **object holds that the server can release** (a temporary or event-based hold per file), never a locked bucket
+  retention policy — a locked policy cannot be undone by anyone, the owner included, until the term ends.
 - **Optional, the owner's choice:** Admin → Archive for the super-admin — the folders and files listed, a file opened or
   a worker's folder downloaded as a zip (today only the Firebase console shows it).
 - **The move to another firm** (`functions/transfer.py`, the old S8): the new firm's template version frozen at ask time
