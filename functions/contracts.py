@@ -431,9 +431,20 @@ def _seal_page(page, seal, cache, sizes):
             continue
         if key not in sizes:
             sizes[key] = _png_size(png)
-        fitted = _fit_bottom_right(box, sizes[key]) if key == "company_signature" else _fit_centre(box, sizes[key])
+        fitted = _fit_bottom_right(box, sizes[key]) if key == "company_signature" else _fit_right_middle(box, sizes[key])
         # page.rect is what the reader sees; the picture goes in the page's own (unrotated) space, turned with the page
         _put(page, fitted * page.derotation_matrix, png, cache, key, keep=False, rotate=page.rotation)
+
+
+def _fit_right_middle(box, size):
+    """The picture fitted into box keeping its proportion, at the box's right edge, centred up and down: the stamp's box
+    is wider than tall (STAMP_WIDE), and a round stamp keeps its old place over the signature's right part."""
+    w, h = size
+    if not w or not h:
+        return box
+    k = min(box.width / w, box.height / h)
+    cy = (box.y0 + box.y1) / 2
+    return pymupdf.Rect(box.x1 - w * k, cy - h * k / 2, box.x1, cy + h * k / 2)
 
 
 def _fit_centre(box, size):
