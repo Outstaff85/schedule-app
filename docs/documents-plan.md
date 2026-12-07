@@ -2,7 +2,7 @@
 
 The plan (owner's request, 2026-10-25; approved in principle, each stage still needs the owner's yes) for keeping each worker's documents as **data** and building the PDFs only when someone opens, downloads or bundles them. The documents as they are today are described in docs/contracts.md (the scanned pages, the signature, the contract templates, signing), docs/form101.md (the Form 101 build) and docs/workers.md (the worker card).
 
-Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07. Next: N3.
+Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07. Next: N4.
 
 ## What and why
 
@@ -10,7 +10,7 @@ Today each worker stores heavy PDFs that are built once and kept:
 
 - **The Form 101 in `docUrl` / `docFileId`** (under `workers/<w>/form101/`). Until the worker signs, it is the unsigned Form 101, rebuilt and re-uploaded on every edit of a watched field and on every firm profile edit (`regenerateWorkerDoc`, `regenerateAllWorkerDocs`). After signing, `adoptSigned` points `docUrl` / `docFileId` at the signed Form 101 (`src/manager/logic/signing.ts:76`).
 - **The signed Form 101 and the signed contract** (under `form101/` and `docs/`, built by `signing.build`).
-- **A copy of the contract template for every signing send** (`workers/<w>/sign/<rid>/contract-template.pdf`). It is never deleted, not even with the worker.
+- **A copy of the contract template for every signing send** (`workers/<w>/sign/<rid>/contract-template.pdf`). It is never deleted, not even with the worker. (Stopped by N3, 2026-12-07: a send points at the template version's own file; the copies made before stay.)
 
 The Form 101 PDFs embed the scan pages (re-encoded JPEGs) that are already stored once in `scanPages`, so a worker's photos are stored two or three times. The "Download data" bundle adds the stored Form 101 and then the photos again, so they appear twice there too. The templates themselves (`functions/assets/form101/v1.pdf`, about 95 KiB; the firms' contract templates) never change per worker.
 
@@ -340,7 +340,22 @@ PDF once, and keep what was signed by hand in the archive when the worker goes.
 - The signed archive takes the template from that version file (it already reads `templatePath`).
 - The move to another firm (N5's transfer below) does the same.
 - Tests: no `sign/<rid>/` copy, the version file used, an old request with its own copy still built.
-- Status: not started.
+- Status: **built (2026-12-07).** `contracts.version_of` gives the current version's file and sha256 (`versions/<n>`; a
+  template saved before the versions: its `fileId`, hashed at the send); a worker's send and a client's send
+  (`client_signing.py` copied per send too) store `templatePath` = that file and `templateSha256`; every build checks the
+  hash (`signing.template_bytes`, `TemplateBroken` on a file gone or changed — refused at the send, the build left undone
+  after the signature). An old request with its own `sign/<rid>/contract-template.pdf` (no hash) is built from the path as
+  stored. The move to another firm freezes the new firm's version (`templateId`, `templateVersion`, `templatePath`,
+  `templateSha256`) instead of a copy under `firmSeal/frozen/transfers/<id>/`: the version file is in the new firm's own
+  folder, where the builds and the copy run, so no copy is needed; a Decline or expiry deletes only an old move's own
+  copy, never a version file. `signed_on` also counts a move signing or done on the template and a worker's request
+  whose contract was built (also one withdrawn once stuck). The delete marks the template `deletedAt` first, withdraws the
+  waiting sends (`moves.move`), then decides; a send (`moves.create`) and a signature — a worker's, a client's, a move's
+  (`moves.move(…, guard=)`) — are written only while the template is there without `deletedAt`, read in the same
+  transaction (`contracts.live_guard`), so one racing the delete is refused, withdrawn, or counted, and never left on a
+  file the delete removed; a client's signature also checks the file and its hash before anything is kept. The signed archive
+  takes the version file through `templatePath` unchanged. Tests: `test_signing.py`, `test_transfer.py`,
+  `test_client_signing.py`, `test_archive_cycle.py`.
 
 ### N4 — stop storing the unsigned Form 101, then migrate the old ones (the old S6 + S7)
 - The unsigned Form 101 is never stored: the scan saves only the pages and the signature; the preview and Download are

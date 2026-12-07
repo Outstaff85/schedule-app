@@ -30,6 +30,7 @@ none is (if_generation_match=0). A new version leaves the old one's file; the te
 `version` and `fileId`. Delete (owner, 2026-11-03): a template no one signed on goes for real, with its versions and
 files; one someone signed on (signed_on) is soft — `deletedAt`, `isDefault: false`, the record and every version's file
 kept, the `deletedAt` filters hiding it everywhere. `signedCount` counts the contracts signed on it (count_signed).
+A send signs on its version's own file (version_of; documents plan N3) — no copy per send.
 """
 
 import base64
@@ -682,15 +683,44 @@ def new_version(ref, bucket, tenant, tid, data, n, rec, now, uid, tries=20):
     raise RuntimeError("No free version number")
 
 
+def version_of(db, tenant, template_id, tpl):
+    """The file a send signs on (documents plan N3): the template's current version, `versions/<n>` → (its path, its
+    sha256, or None for a template saved before the versions, whose file is its record's `fileId`). The send points at
+    this file, never a copy of it: a version's file is never replaced, and kept while anyone signed on it (signed_on)."""
+    n = int(tpl.get("version") or 1)
+    v = (db.collection("tenants").document(tenant).collection("contractTemplates").document(str(template_id))
+         .collection("versions").document(str(n)).get())
+    vd = (v.to_dict() or {}) if v.exists else {}
+    return vd.get("fileId") or tpl.get("fileId"), vd.get("sha256") or None
+
+
+def live_guard(db, tenant, template_id, path):
+    """A guard for moves.move / moves.create (documents plan N3): a send or a signature on a template version's own file
+    is written only while its template is there and not deleted — read in the same transaction as the write, and the
+    delete marks `deletedAt` before it looks (signed_on) and removes any file, so a send or signature never lands on a
+    file the delete is about to remove. None for a request with its own copy of the template (one sent before N3)."""
+    if not template_id or not str(path or "").startswith(f"tenants/{tenant}/contracts/"):
+        return None
+    ref = db.collection("tenants").document(tenant).collection("contractTemplates").document(str(template_id))
+    return ref, lambda d: bool(d) and not d.get("deletedAt")
+
+
 def signed_on(db, tenant, template_id):
-    """Has anyone signed on this template — a worker's or a client's signing, signing or signed? (Its delete is then
-    soft: the text a signature was given on is kept.)"""
+    """Has anyone signed on this template — a worker's or a client's signing, signing or signed, or a worker's move into
+    this firm signed on it? (Its delete is then soft: the version files a signature was given on are kept — a signing
+    points at them, documents plan N3.)"""
     t = db.collection("tenants").document(tenant)
     for coll in ("signRequests", "clientSignRequests"):
         for r in t.collection(coll).stream():
             x = r.to_dict() or {}
-            if x.get("templateId") == template_id and x.get("status") in ("signing", "signed"):
+            # also a signing withdrawn once stuck with its contract built: that contract was signed on this file
+            if x.get("templateId") == template_id and (x.get("status") in ("signing", "signed") or "contract" in (x.get("parts") or {})):
                 return True
+    for r in db.collection("transferRequests").stream():
+        x = r.to_dict() or {}
+        if (x.get("toTenant") == tenant and x.get("status") in ("signing", "done")
+                and (x.get("frozen") or {}).get("templateId") == template_id):
+            return True
     return int((t.collection("contractTemplates").document(template_id).get().to_dict() or {}).get("signedCount") or 0) > 0
 
 
@@ -880,9 +910,21 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         # `deletedAt`, never sent again, its versions and files kept. A default passes to another of its category.
         if d.get("deletedAt"):
             return {"ok": True}
-        if signed_on(db, tenant, snap.id):
-            ref.update({"deletedAt": _now(), "deletedBy": claims.get("uid", ""), "isDefault": False})
-        else:
+        # Marked deleted first: a send or a signature on its files is written only while it is not (live_guard, in the
+        # same transaction), so none lands after signed_on below has looked, on a file about to be removed (N3).
+        ref.update({"deletedAt": _now(), "deletedBy": claims.get("uid", ""), "isDefault": False})
+        # Then the sends still waiting for a signature on it are withdrawn (the worker or the client needs sending
+        # again), each only while it still waits (moves.move): a signature at this moment either loses to the withdraw
+        # or is `signing` before signed_on looks — so a file a signing points at (N3) is never deleted under it.
+        from moves import move
+        reqs = db.collection("tenants").document(tenant).collection("signRequests")
+        for r in reqs.stream():
+            x = r.to_dict() or {}
+            if x.get("templateId") == snap.id and x.get("status") == "sent":
+                move(db, reqs.document(r.id), lambda y: y.get("status") == "sent", {"status": "withdrawn", "withdrawnWhy": "template deleted"})
+        import client_signing
+        client_signing.withdraw_on_template(db, tenant, snap.id)
+        if not signed_on(db, tenant, snap.id):
             for v in ref.collection("versions").stream():
                 f = (v.to_dict() or {}).get("fileId")
                 if f and bucket.blob(f).exists():
@@ -891,13 +933,6 @@ def run(db, bucket, claims, body, authorization="", docx=None):
             if d.get("fileId") and bucket.blob(d["fileId"]).exists():
                 bucket.blob(d["fileId"]).delete()
             ref.delete()
-        # Sends still waiting for a signature on it are withdrawn (the worker or the client needs sending again).
-        for r in db.collection("tenants").document(tenant).collection("signRequests").stream():
-            x = r.to_dict() or {}
-            if x.get("templateId") == snap.id and x.get("status") == "sent":
-                db.collection("tenants").document(tenant).collection("signRequests").document(r.id).update({"status": "withdrawn", "withdrawnWhy": "template deleted"})
-        import client_signing
-        client_signing.withdraw_on_template(db, tenant, snap.id)
         if d.get("isDefault") and not d.get("workerId") and not d.get("clientId"):
             for o in col.stream():
                 x = o.to_dict() or {}

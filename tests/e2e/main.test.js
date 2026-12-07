@@ -2021,8 +2021,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   sg.sent = await p.evaluate(() => ({wa: (document.querySelector('[data-testid="sign-whatsapp"]') || {}).href || '', chip: (document.querySelector('[data-testid="card-sign-state"]') || {}).dataset?.state}));
   const sgReqs1 = await (await fetch('http://127.0.0.1:5055/signRequests', {method: 'POST'})).json();
   ok(/Hourly contract/.test(sg.form.tpl) && sg.form.date && /^https:\/\/wa\.me\/[\s\S]*tok-avi/.test(decodeURIComponent(sg.sent.wa)) && /documents to sign\. Open your personal account/.test(decodeURIComponent(sg.sent.wa)) && sg.sent.chip === 'sent'
-    && sgReqs1.length === 1 && sgReqs1[0].status === 'sent' && sgReqs1[0].workerId === 'w1' && sgReqs1[0].values.full_name !== undefined && /\/sign\//.test(sgReqs1[0].templatePath),
-    'signing: Documents to sign — the category\'s default picked, the date for a login with the right; Send to sign keeps the template frozen, offers the link for WhatsApp, the card says Sent to sign ' + JSON.stringify({sg, sgReqs1: sgReqs1.map(r => ({s: r.status, w: r.workerId, t: r.templatePath}))}));
+    && sgReqs1.length === 1 && sgReqs1[0].status === 'sent' && sgReqs1[0].workerId === 'w1' && sgReqs1[0].values.full_name !== undefined && /\/contracts\/[^/]+\/v\d+\.pdf$/.test(sgReqs1[0].templatePath) && !!sgReqs1[0].templateSha256,
+    'signing: Documents to sign — the category\'s default picked, the date for a login with the right; Send to sign signs on the own file of the template version (N3), offers the link for WhatsApp, the card says Sent to sign ' + JSON.stringify({sg, sgReqs1: sgReqs1.map(r => ({s: r.status, w: r.workerId, t: r.templatePath}))}));
   await p.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)));
   await p.keyboard.press('Escape'); await sleep(300);
   // The worker signs in their own page: both documents, the end of both, one signature.
@@ -2436,9 +2436,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     'client contracts: the client window saves the contact phone and email');
   const ccReqs1 = await (await fetch('http://127.0.0.1:5055/clientSignRequests', {method: 'POST'})).json();
   const ccTok = ccSent.link.split('?t=')[1];
-  ok(ccReqs1.length === 1 && ccReqs1[0].status === 'sent' && ccReqs1[0].tokenHash && !JSON.stringify(ccReqs1).includes(ccTok) && /\/clients\/c1\/sign\//.test(ccReqs1[0].templatePath)
+  ok(ccReqs1.length === 1 && ccReqs1[0].status === 'sent' && ccReqs1[0].tokenHash && !JSON.stringify(ccReqs1).includes(ccTok) && /\/contracts\/[^/]+\/v\d+\.pdf$/.test(ccReqs1[0].templatePath) && !!ccReqs1[0].templateSha256
     && ccReqs1[0].details.contactPhone === '050-1234567' && ccReqs1[0].values.company === 'Firm One' && ccReqs1[0].values.client_rate !== undefined,
-    'client contracts: the send keeps only the token\'s hash, the template frozen under the client, the prefill and the firm\'s values (billing for the owner) ' + JSON.stringify(ccReqs1.map(r => ({s: r.status, t: r.templatePath, d: r.details}))));
+    'client contracts: the send keeps only the token\'s hash, the own file of the template version (N3), the prefill and the firm\'s values (billing for the owner) ' + JSON.stringify(ccReqs1.map(r => ({s: r.status, t: r.templatePath, d: r.details}))));
   // the client's own page: no login, only its request
   const cctx = await newCtx();
   const cpg = await page(cctx);

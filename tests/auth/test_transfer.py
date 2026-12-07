@@ -321,7 +321,8 @@ def test_two_devices_signing_keep_one_signature_and_one_new_worker():
     build = _during_gate(lambda: _call(db, bucket, action="sign", signaturePng=SIG))
     assert _call(db, bucket, build, action="sign", signaturePng=SIG) == {"error": signing.E_SIGNED}
     r = _req(db)
-    assert sorted(_sigs(bucket)) == sorted([r["sigPath"], r["frozen"]["templatePath"]])
+    # one signature kept; the template is the version's own file, no copy per signing (documents plan N3)
+    assert _sigs(bucket) == [r["sigPath"]] and r["frozen"]["templatePath"] == _template_doc(db)["fileId"]
 
 
 def test_a_late_signature_does_not_undo_a_finished_move():
@@ -354,7 +355,11 @@ def test_a_retry_builds_only_what_the_worker_saw(monkeypatch):
     # everything moves afterwards: the firm's template and name, the worker, the pages, the date
     frozen_template = bucket.store[r["frozen"]["templatePath"]]
     t = _template_doc(db)
-    live = bucket.store.pop(t["fileId"])
+    live = bucket.store[t["fileId"]]
+    tid = next(k[3] for k in db.data if k[:3] == ("tenants", "t2", "contractTemplates") and len(k) == 4)
+    assert contracts.run(db, bucket, ADMIN2, {"action": "save", "pdfBase64": _b64(_pdf(picture=True)), "replaceId": tid})["ok"]
+    # a new version: the one signed on stays as it was
+    assert db.data[("tenants", "t2", "contractTemplates", tid)]["fileId"] != r["frozen"]["templatePath"] == t["fileId"]
     db.data[("tenants", "t2")]["companyName"] = "Renamed"
     w = db.data[("tenants", "t1", "workers", "w1")]
     w["docGiven"] = "Changed"
@@ -496,3 +501,82 @@ def test_a_move_signed_with_no_language_stays_on_b1():
     assert _call(db, bucket, build, action="build", which="form101")["part"]["builder"] == "b1"
     assert seen[-1]["builder"] == "b1" and "sheetLang" not in seen[-1]
 
+
+
+# ---- documents plan N3: the move signs on the new firm's template version, no copy ----
+
+def _tid(db):
+    return next(k[3] for k in db.data if k[:3] == ("tenants", "t2", "contractTemplates") and len(k) == 4)
+
+
+def test_a_move_points_at_the_template_version_s_own_file_and_a_decline_never_deletes_it():
+    db, bucket = _asked()
+    before = set(bucket.store)
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    fz, tid = _req(db)["frozen"], _tid(db)
+    ver = db.data[("tenants", "t2", "contractTemplates", tid, "versions", "1")]
+    assert fz["templatePath"] == ver["fileId"] == f"tenants/t2/contracts/{tid}/v1.pdf"
+    assert fz["templateSha256"] == ver["sha256"] and fz["templateId"] == tid and fz["templateVersion"] == 1
+    assert set(bucket.store) - before == {_req(db)["sigPath"]}  # the signature alone: no template copy
+    # the firm deletes its template while the move is signed: soft, the file kept
+    assert contracts.run(db, bucket, ADMIN2, {"action": "delete", "id": tid}) == {"ok": True}
+    assert db.data[("tenants", "t2", "contractTemplates", tid)]["deletedAt"] and ver["fileId"] in bucket.store
+    # a Decline deletes what the signing made, never the template's file
+    assert _call(db, bucket, action="decline") == {"ok": True}
+    assert ver["fileId"] in bucket.store and _req(db)["status"] == "declined"
+
+
+def test_a_move_whose_template_file_changed_is_refused():
+    db, bucket = _asked()
+    path = db.data[("tenants", "t2", "contractTemplates", _tid(db))]["fileId"]
+    good = bucket.store[path]
+    bucket.store[path] = _pdf(picture=True)
+    assert _call(db, bucket, action="sign", signaturePng=SIG) == {"error": signing.E_CONTRACT_BROKEN}
+    assert _req(db)["status"] == "asked"
+    bucket.store[path] = good
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    bucket.store[path] = _pdf(picture=True)  # changed after the signature: never built on another text
+    assert _call(db, bucket, action="build", which="contract") == {"error": signing.E_NOT_BUILT}
+    bucket.store[path] = good
+    assert _call(db, bucket, action="build", which="form101")["part"] and _call(db, bucket, action="build", which="contract")["part"]
+    assert _req(db)["status"] == "done"
+
+
+def test_an_old_move_with_its_own_template_copy_still_builds_and_its_copy_is_its_own_to_discard():
+    db, bucket = _asked()
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    r = _req(db)
+    # as a move signed before N3 stored it: its own copy under firmSeal/frozen/transfers/, no hash, no template id
+    rid = next(k[1] for k in db.data if k[0] == "transferRequests")
+    old = f"tenants/t2/firmSeal/frozen/transfers/{rid}/contract-template-abcd1234.pdf"
+    version = r["frozen"]["templatePath"]
+    bucket.store[old] = bucket.store[version]
+    r["frozen"] = {k: v for k, v in r["frozen"].items() if k not in ("templateSha256", "templateId", "templateVersion")}
+    r["frozen"]["templatePath"] = old
+    kept = bucket.store.pop(version)  # gone: only its own copy can be what is built
+    assert _call(db, bucket, action="build", which="contract")["part"]
+    bucket.store[version] = kept
+    # declined before the copy: its own copy goes with it, the version's file stays
+    assert _call(db, bucket, action="decline") == {"ok": True}
+    assert old not in bucket.store and version in bucket.store
+
+
+def test_a_signature_while_the_new_firm_s_template_is_being_deleted_is_refused(monkeypatch):
+    """The template deleted in the gate's seconds (no one signed on it, so for real): the move never becomes `signing` on
+    a file the delete removes — the guard reads the template in the same transaction as the move (N3)."""
+    db, bucket = _asked()
+    tid = _tid(db)
+    path = db.data[("tenants", "t2", "contractTemplates", tid)]["fileId"]
+    real, done = transfer._pdf, []
+
+    def pdf_then_delete(*a, **kw):
+        out = real(*a, **kw)
+        done.append(1)
+        if len(done) == len(signing.WHICH):  # after the gate's last build, before the move
+            assert contracts.run(db, bucket, ADMIN2, {"action": "delete", "id": tid}) == {"ok": True}
+        return out
+    monkeypatch.setattr(transfer, "_pdf", pdf_then_delete)
+    assert _call(db, bucket, action="sign", signaturePng=SIG) == {"error": "The new firm has no contract template yet"}
+    r = _req(db)
+    assert r["status"] == "asked" and not r.get("sigPath") and path not in bucket.store
+    assert not [p for p in bucket.store if p.startswith("tenants/t2/workers/") and "/signature/" in p]

@@ -13,7 +13,9 @@ the manager's phone (way `person`, no link).
 
   tenants/<t>/clientSignRequests/<id>: clientId, status (sent → signing → signed;
       replaced, withdrawn), way (remote | person), templateId / templateName /
-      templateVersion / templatePath (the frozen copy) / placed, values (the firm's
+      templateVersion / templatePath (the template version's own file, tenants/<t>/contracts/<id>/v<n>.pdf —
+      documents plan N3; a send made before it has its own copy under sign/<id>/, read as stored) / templateSha256
+      (that file's hash, checked at every build; none on an older send) / placed, values (the firm's
       and the billing marks at the send), details (the prefill), clientDetails (as
       signed), seal {signature, stamp, everyPage}, signDate, dateFixed, tokenHash,
       expiresAt (the send + 30 days), sentAt, sentBy, signedAt (server time),
@@ -24,7 +26,7 @@ the manager's phone (way `person`, no link).
       Under the client and not a field of it: the client record is written whole by the manager app's save, which
       would drop a field the server added; no rule opens it — read through `clientDocs`.
   clientSignTokens/<sha256(token)>: {tenantId, requestId, expiresAt} — the link's index
-  Storage: tenants/<t>/clients/<c>/sign/<id>/ (the frozen template; its seal under tenants/<t>/firmSeal/frozen/clients/<c>/sign/<id>/),
+  Storage: the send's seal under tenants/<t>/firmSeal/frozen/clients/<c>/sign/<id>/ (no template copy since N3),
       …/clients/<c>/signature/<ms>-<random>-signature.png, …/clients/<c>/documents/<ms>-contract-<name>.pdf
 
 No browser reads or writes any of them (firestore.rules grant nothing);
@@ -43,7 +45,7 @@ from urllib.parse import urlparse
 
 import contracts
 import seal as seal_mod
-from moves import move as _move
+from moves import move as _move, create as _create
 import signing
 
 # The client's details the page shows and the client may change, and the marks they fill.
@@ -171,7 +173,7 @@ def _pdf(req, bucket, details, signature=None, date=None):
     """The client's contract filled → (bytes, file name): the frozen values (the firm's, what the client pays), the client's
     details over its marks, the date, the frozen seal; the client's signature at {{client_signature}}."""
     date = date or req.get("signDate") or signing.today_il()
-    tpl = bucket.blob(req["templatePath"]).download_as_bytes()
+    tpl = signing.template_bytes(bucket, req["templatePath"], req.get("templateSha256"))
     values = dict(req.get("values") or {})
     for k, mark in DETAIL_MARKS.items():
         values[mark] = str((details or {}).get(k) or "")
@@ -233,7 +235,10 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
         if status != "sent":
             return {"error": signing.E_NO_REQUEST}
         details = dict(req.get("details") or {}, **clean_details(body.get("details")))
-        data, name = _pdf(req, bucket, details)
+        try:
+            data, name = _pdf(req, bucket, details)
+        except signing.TemplateBroken:
+            return {"error": signing.E_CONTRACT_BROKEN}
         return {"ok": True, "pdfBase64": base64.b64encode(data).decode(), "name": name,
                 "signDate": req.get("signDate") or signing.today_il(), "dateFixed": bool(req.get("dateFixed")), "signed": False}
 
@@ -245,6 +250,11 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
         sig = signing._sig_bytes(body.get("signaturePng"))
         if not sig:
             return {"error": signing.E_SIG}
+        # the file it signs on, checked before anything is kept: there, and the one sent (its sha256)
+        try:
+            signing.template_bytes(bucket, req["templatePath"], req.get("templateSha256"))
+        except signing.TemplateBroken:
+            return {"error": signing.E_CONTRACT_BROKEN}
         details = dict(req.get("details") or {}, **clean_details(body.get("details")))
         path = f"tenants/{tenant}/clients/{req['clientId']}/signature/{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}-signature.png"  # two at once never share a file
         bucket.blob(path).upload_from_string(sig, content_type="image/png")
@@ -252,7 +262,9 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
         # sent → signing only while it is still sent: a second signature or a send replacing it at the same moment loses
         if not _move(db, ref, lambda x: x.get("status") == "sent",
                      {"status": "signing", "signedAt": server_time if server_time is not None else signing._now_iso(),
-                      "signedAtIso": signing._now_iso(), "today": signing.today_il(), "signDate": date, "sigPath": path, "clientDetails": details}):
+                      "signedAtIso": signing._now_iso(), "today": signing.today_il(), "signDate": date, "sigPath": path, "clientDetails": details},
+                     # … and only while its template is not being deleted (contracts.live_guard, N3)
+                     guard=contracts.live_guard(db, tenant, req.get("templateId"), req.get("templatePath"))):
             bucket.blob(path).delete()
             now = ref.get()
             cur = (now.to_dict() or {}) if now.exists else {}
@@ -267,7 +279,11 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
             return {"ok": True, "part": req["part"], "status": status}
         sig = bucket.blob(req["sigPath"]).download_as_bytes()
         details = req.get("clientDetails") or req.get("details") or {}
-        data, name = _pdf(req, bucket, details, signature=sig, date=req.get("signDate"))
+        try:
+            data, name = _pdf(req, bucket, details, signature=sig, date=req.get("signDate"))
+        except signing.TemplateBroken as e:
+            contracts.log_error(db, tenant, f"A client's contract could not be built (request {rid}): {e}", "client_signing.build")
+            return {"error": signing.E_CONTRACT_BROKEN}
         path = f"tenants/{tenant}/clients/{req['clientId']}/documents/{int(time.time() * 1000)}-contract-{re.sub(r'[/#?]', '_', name)}"
         bucket.blob(path).upload_from_string(data, content_type="application/pdf")
         part = {"path": path, "name": name, "size": len(data)}
@@ -381,21 +397,18 @@ def _send(db, bucket, claims, body, tenant):
         return {"error": signing.E_NO_TEMPLATE}
     if contracts.kind_of(tpl) != "client":
         return {"error": E_WORKER_TEMPLATE}
+    # the send signs on the template version's own file and its sha256 (documents plan N3): no copy per send
+    tpath, tsha = contracts.version_of(db, tenant, tsnap.id, tpl)
+    try:
+        data = signing.template_bytes(bucket, tpath, tsha)
+        tsha = tsha or signing._sha(data)  # a template saved before the versions: its file as it is now
+    except signing.TemplateBroken:
+        return {"error": signing.E_CONTRACT_BROKEN}
     rid = uuid.uuid4().hex[:20]
     prefix = f"tenants/{tenant}/clients/{cid}/sign/{rid}/"
-    frozen = prefix + "contract-template.pdf"
-    bucket.blob(frozen).upload_from_string(bucket.blob(tpl["fileId"]).download_as_bytes(), content_type="application/pdf")
     # the firm's signature and stamp as they are now: a later change never changes this send
     seal = dict(seal_mod.freeze(db, bucket, tenant, prefix), everyPage=contracts.seal_every_page(tpl))
-    # a waiting send of the same client is replaced, and its link stops working
     col = _col(db, tenant)
-    for r in col.stream():
-        x = r.to_dict() or {}
-        if x.get("clientId") == cid and x.get("status") == "sent":
-            # only while it still waits: a signature made at this moment is never overwritten
-            was = _move(db, col.document(r.id), lambda y: y.get("status") == "sent", {"status": "replaced"})
-            if was:
-                _drop_token(db, was)
     remote = body.get("way") != "person"
     token = secrets.token_urlsafe(32) if remote else None
     now = _now()
@@ -404,10 +417,22 @@ def _send(db, bucket, claims, body, tenant):
     details.update(clean_details(body.get("details")))
     req = {"clientId": cid, "status": "sent", "way": "remote" if remote else "person",
            "templateId": tsnap.id, "templateName": tpl.get("name") or "", "templateVersion": int(tpl.get("version") or 1),
-           "templatePath": frozen, "placed": tpl.get("placed") or [], "values": values, "details": details, "seal": seal,
+           "templatePath": tpath, "templateSha256": tsha, "placed": tpl.get("placed") or [], "values": values, "details": details, "seal": seal,
            "signDate": sign_date or None, "dateFixed": bool(sign_date), "tokenHash": token_hash(token) if token else None,
            "expiresAt": expires, "sentAt": _iso(now), "sentBy": claims.get("uid", "")}
-    col.document(rid).set(req)
+    # written only while the template is not being deleted (contracts.live_guard): a delete at this moment either finds
+    # this send waiting and withdraws it, or refuses it here — never a send on a file it removes (N3)
+    if not _create(db, col.document(rid), req, contracts.live_guard(db, tenant, tsnap.id, tpath)):
+        signing._drop_frozen_seal(bucket, seal)
+        return {"error": signing.E_NO_TEMPLATE}
+    # a waiting send of the same client is replaced, and its link stops working
+    for r in col.stream():
+        x = r.to_dict() or {}
+        if r.id != rid and x.get("clientId") == cid and x.get("status") == "sent":
+            # only while it still waits: a signature made at this moment is never overwritten
+            was = _move(db, col.document(r.id), lambda y: y.get("status") == "sent", {"status": "replaced"})
+            if was:
+                _drop_token(db, was)
     out = {"ok": True, "id": rid, "request": _summary(rid, req)}
     if token:
         _tokens(db).document(req["tokenHash"]).set({"tenantId": tenant, "requestId": rid, "expiresAt": expires})

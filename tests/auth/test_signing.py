@@ -725,3 +725,130 @@ def test_a_signing_not_put_on_its_worker_is_put_on_by_applied_once_and_keeps_the
     w = db.data[("tenants", "t1", "workers", "w1")]
     assert [d["id"] for d in w["docs"]][0] == "v" and len(w["docs"]) == 2 and w["docs"][1]["signRequestId"] == rid
     assert signing.run(db, bucket, OWNER, {"action": "applied", "id": rid}, build101) == {"ok": True, "changed": False}
+
+
+# ---- documents plan N3: a send uses the template version, no copy per send ----
+
+def _version(db, t, n=1):
+    return db.data[("tenants", "t1", "contractTemplates", t["id"], "versions", str(n))]
+
+
+def test_a_send_points_at_the_template_version_s_own_file_and_copies_nothing():
+    db, bucket, t = _setup()
+    before = set(bucket.store)
+    rid = _send(db, bucket, OWNER, t)["id"]
+    req = db.data[("tenants", "t1", "signRequests", rid)]
+    assert req["templatePath"] == _version(db, t)["fileId"] == f"tenants/t1/contracts/{t['id']}/v1.pdf"
+    assert req["templateSha256"] == _version(db, t)["sha256"] and req["templateVersion"] == 1
+    # only the frozen seal is new: no sign/<rid>/contract-template.pdf
+    assert not [p for p in set(bucket.store) - before if not p.startswith("tenants/t1/firmSeal/")]
+    assert not [p for p in bucket.store if "/sign/" in p and p.endswith("contract-template.pdf")]
+    # a new version afterwards: the send keeps its own, the next send the new one
+    contracts.run(db, bucket, OWNER, {"action": "save", "pdfBase64": _b64(_pdf(picture=True)), "replaceId": t["id"]})
+    assert db.data[("tenants", "t1", "signRequests", rid)]["templatePath"].endswith("/v1.pdf")
+    rid2 = _send(db, bucket, OWNER, t)["id"]
+    assert db.data[("tenants", "t1", "signRequests", rid2)]["templatePath"] == _version(db, t, 2)["fileId"]
+
+
+def test_a_template_saved_before_the_versions_is_sent_from_its_file_with_its_hash():
+    import hashlib
+    db, bucket, t = _setup()
+    del db.data[("tenants", "t1", "contractTemplates", t["id"], "versions", "1")]
+    rid = _send(db, bucket, OWNER, t)["id"]
+    req = db.data[("tenants", "t1", "signRequests", rid)]
+    file_id = db.data[("tenants", "t1", "contractTemplates", t["id"])]["fileId"]
+    assert req["templatePath"] == file_id and req["templateSha256"] == hashlib.sha256(bucket.store[file_id]).hexdigest()
+
+
+def test_an_old_request_with_its_own_template_copy_still_builds():
+    db, bucket, t = _setup()
+    f = _signing(db, bucket, t)
+    rid, req = next((k[3], v) for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
+    # as a send before N3 stored it: its own copy under the worker, no hash
+    old = f"tenants/t1/workers/w1/sign/{rid}/contract-template.pdf"
+    bucket.store[old] = bucket.store[req["templatePath"]]
+    req["templatePath"] = old
+    del req["templateSha256"]
+    del bucket.store[_version(db, t)["fileId"]]  # read as stored: the version's file is not needed
+    for which in signing.WHICH:
+        assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": which}, build101, finder=f)["part"]
+    assert db.data[("tenants", "t1", "signRequests", rid)]["status"] == "signed"
+
+
+def test_a_template_file_that_is_not_the_one_sent_is_refused():
+    db, bucket, t = _setup()
+    path = _version(db, t)["fileId"]
+    # at the send: the file no longer matches its version's hash
+    good = bucket.store[path]
+    bucket.store[path] = _pdf(picture=True)
+    assert _send(db, bucket, OWNER, t) == {"error": signing.E_CONTRACT_BROKEN} and _status(db) == []
+    bucket.store[path] = good
+    # after the signature: never a contract filled on another text, the request says so
+    f = _signing(db, bucket, t)
+    bucket.store[path] = _pdf(picture=True)
+    assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": "contract"}, build101, finder=f) == {"error": signing.E_NOT_BUILT}
+    rid, req = next((k[3], v) for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
+    assert req["status"] == "signing" and not req.get("parts", {}).get("contract")
+    with pytest.raises(signing.TemplateBroken):
+        signing.fill_contract(bucket, path, {}, [], None, None, sha256=req["templateSha256"])
+    bucket.store[path] = good
+    assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": "contract"}, build101, finder=f)["part"]
+
+
+def test_a_template_signed_on_keeps_its_version_file_on_delete():
+    db, bucket, t = _setup()
+    _signing(db, bucket, t)
+    path = _version(db, t)["fileId"]
+    assert contracts.run(db, bucket, OWNER, {"action": "delete", "id": t["id"]}) == {"ok": True}
+    assert db.data[("tenants", "t1", "contractTemplates", t["id"])]["deletedAt"] and path in bucket.store
+
+
+def test_a_template_only_sent_on_is_withdrawn_then_deleted_for_real():
+    db, bucket, t = _setup()
+    rid = _send(db, bucket, OWNER, t)["id"]
+    path = _version(db, t)["fileId"]
+    assert contracts.run(db, bucket, OWNER, {"action": "delete", "id": t["id"]}) == {"ok": True}
+    assert db.data[("tenants", "t1", "signRequests", rid)]["status"] == "withdrawn" and path not in bucket.store
+    assert ("tenants", "t1", "contractTemplates", t["id"]) not in db.data
+
+
+def test_a_send_racing_the_template_s_delete_is_refused_and_leaves_nothing(monkeypatch):
+    """The template deleted for real while the send builds its check: the send is written only while the template is not
+    being deleted (contracts.live_guard, one transaction), so no request points at the file the delete removed (N3)."""
+    db, bucket, t = _setup()
+    path = _version(db, t)["fileId"]
+    real = signing.not_ready
+
+    def ready_then_delete(*a, **kw):
+        out = real(*a, **kw)
+        assert contracts.run(db, bucket, OWNER, {"action": "delete", "id": t["id"]}) == {"ok": True}
+        return out
+    monkeypatch.setattr(signing, "not_ready", ready_then_delete)
+    assert _send(db, bucket, OWNER, t) == {"error": signing.E_NO_TEMPLATE}
+    assert _status(db) == [] and path not in bucket.store
+    assert not [p for p in bucket.store if "/firmSeal/frozen/" in p]  # its frozen seal copies removed
+
+
+def test_a_signature_while_the_template_is_being_deleted_is_refused():
+    """The delete marks the template first: a signature after that is refused and keeps nothing, so signed_on never misses
+    it and the file is never removed under a signing (N3)."""
+    db, bucket, t = _setup()
+    _send(db, bucket, OWNER, t)
+    db.data[("tenants", "t1", "contractTemplates", t["id"])]["deletedAt"] = "2026-12-07T10:00:00Z"
+    r = signing.run_worker(db, bucket, {"action": "sign", "token": "tok-avi", "signaturePng": SIG}, build101, finder=finder(db))
+    assert r == {"error": signing.E_NO_REQUEST} and _status(db) == ["sent"]
+    assert not [p for p in bucket.store if "/signature/" in p and p.startswith("tenants/t1/workers/")]
+
+
+def test_a_withdrawn_signing_with_its_contract_built_keeps_the_template_file():
+    """A stuck signing withdrawn with its contract part built: the contract was signed on that file, so the template's
+    delete stays soft even when `signedCount` was never raised (N3)."""
+    db, bucket, t = _setup()
+    f = _signing(db, bucket, t)
+    assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": "contract"}, build101, finder=f)["part"]
+    rid, req = next((k[3], v) for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
+    req["status"] = "withdrawn"
+    db.data[("tenants", "t1", "contractTemplates", t["id"])]["signedCount"] = 0
+    path = _version(db, t)["fileId"]
+    assert contracts.run(db, bucket, OWNER, {"action": "delete", "id": t["id"]}) == {"ok": True}
+    assert db.data[("tenants", "t1", "contractTemplates", t["id"])]["deletedAt"] and path in bucket.store

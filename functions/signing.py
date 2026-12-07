@@ -1,7 +1,7 @@
 """One signature for Form 101 and the contract (docs/contracts.md → Signing, D3).
 
 A manager sends a worker the documents to sign (`send`): the contract template is frozen
-for this send (its file copied under the worker), with the values of its marks, Form 101's
+for this send (its current version's own file and that file's sha256 — no copy, documents plan N3), with the values of its marks, Form 101's
 values and the signing date — the day of signing unless a login with the right "Set the
 signing date" fixed it. The worker signs in their own page (the punch link's token) or on
 the manager's phone: both documents are shown filled (`view`), one signature is kept with
@@ -20,8 +20,10 @@ signature and any part already built stay stored and on the request. Every statu
 Withdraw, a replacing send or a second signature at the same moment cannot be overwritten.
 
 tenants/<t>/signRequests/<id>: workerId, hrId, status (sent → signing → signed; replaced,
-withdrawn), frozen {today, pages, workerName, lang, builder}, buildErrors {form101, contract: text | None}, way, templateId / templateName / templateVersion / templatePath (the frozen
-copy) / placed, values, form101, signDate (fixed, or None = the day of signing), seal
+withdrawn), frozen {today, pages, workerName, lang, builder}, buildErrors {form101, contract: text | None}, way, templateId / templateName / templateVersion / templatePath (the template version's own
+file, tenants/<t>/contracts/<id>/v<n>.pdf — documents plan N3; a send made before it has its own copy,
+workers/<w>/sign/<id>/contract-template.pdf, read as stored) / templateSha256 (that file's hash, checked at every
+build; none on an older send) / placed, values, form101, signDate (fixed, or None = the day of signing), seal
 {signature, stamp: the firm's pictures frozen at the send (seal.py) | None, everyPage: the
 template's tick} (a send made before it has none and draws no seal), sentAt, sentBy,
 signedAt (server time), sigPath, parts {form101, contract: {path, name, size}}.
@@ -39,7 +41,7 @@ import uuid
 
 import builders
 import contracts
-from moves import move
+from moves import move, create
 import seal as seal_mod
 
 PAY_MARKS = contracts.PAY_MARKS
@@ -96,6 +98,19 @@ def _date(s):
 def rights_of(claims):
     rt = claims.get("rt")
     return set(rt) if isinstance(rt, list) else set()
+
+
+def _drop_frozen_seal(bucket, seal):
+    """A send refused after the firm's signature and stamp were frozen for it: those copies go (best effort)."""
+    for k in ("signature", "stamp"):
+        p = (seal or {}).get(k)
+        if p:
+            try:
+                b = bucket.blob(p)
+                if b.exists():
+                    b.delete()
+            except Exception:
+                pass
 
 
 def may_see_pay(claims):
@@ -242,13 +257,23 @@ def sheet_fields(lang, builder=None):
     return {"sheetLang": lang, "builder": builder or builders.BUILDER_VERSION} if lang else {"builder": "b1"}
 
 
-def fill_contract(bucket, path, values, placed, signature, seal):
-    """The contract filled from a template file → bytes. What cannot be filled is TemplateBroken; the file's own read and
-    a Storage that does not answer are not: they stay what they are (problem)."""
-    b = bucket.blob(path)
-    if not b.exists():
+def template_bytes(bucket, path, sha256=None):
+    """A contract template's file → bytes. A file gone, or not the one a send signs on (its sha256, kept on the request
+    since documents plan N3 — an older request has none), is TemplateBroken: never a contract filled on another text."""
+    b = bucket.blob(str(path or ""))
+    if not path or not b.exists():
         raise TemplateBroken("the template's file is gone")
     tpl = b.download_as_bytes()
+    if sha256 and _sha(tpl) != sha256:
+        raise TemplateBroken("the template's file is not the one sent: its sha256 changed")
+    return tpl
+
+
+def fill_contract(bucket, path, values, placed, signature, seal, sha256=None):
+    """The contract filled from a template file → bytes. What cannot be filled is TemplateBroken (also a file whose
+    sha256 is not the one given — template_bytes); the file's own read and a Storage that does not answer are not: they
+    stay what they are (problem)."""
+    tpl = template_bytes(bucket, path, sha256)
     try:
         return contracts.fill(tpl, values, placed, signature, seal=seal)
     except Exception as e:
@@ -283,7 +308,8 @@ def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict
     frozen = req.get("frozen") or {}
     if which == "contract":
         values = dict(req.get("values") or {}, sign_date=date, today=frozen.get("today") or today_il())
-        data = fill_contract(bucket, req["templatePath"], values, req.get("placed"), signature, seal_mod.read_frozen(bucket, req.get("seal")))
+        data = fill_contract(bucket, req["templatePath"], values, req.get("placed"), signature, seal_mod.read_frozen(bucket, req.get("seal")),
+                             sha256=req.get("templateSha256"))
         name = (req.get("templateName") or "Contract") + " - " + (frozen.get("workerName") or worker.get("name") or "").strip()
         return data, re.sub(r"[\\/:*?\"<>|]", " ", name).strip() + ".pdf"
     strict = strict or bool(signature)
@@ -438,33 +464,42 @@ def run(db, bucket, claims, body, build101, server_time=None):
             return {"error": E_NO_TEMPLATE}
         if contracts.kind_of(tpl) == "client":
             return {"error": E_CLIENT_TEMPLATE}
+        # The send signs on the template version's own file (documents plan N3), with its sha256: no copy per send.
+        tpath, tsha = contracts.version_of(db, tenant, tsnap.id, tpl)
+        if not tsha:  # a template saved before the versions: its file as it is now
+            try:
+                tsha = _sha(template_bytes(bucket, tpath))
+            except TemplateBroken:
+                return {"error": E_CONTRACT_BROKEN}
         # Both documents built now and thrown away: a damaged page is the manager's to put right, before the worker signs.
         rec = seal_mod.record(db, tenant)
-        error = not_ready({"templatePath": tpl["fileId"], "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
+        error = not_ready({"templatePath": tpath, "templateSha256": tsha, "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
                            "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None,
                            "seal": {"signature": (rec.get("signature") or {}).get("path"), "stamp": (rec.get("stamp") or {}).get("path"),
                                     "everyPage": contracts.seal_every_page(tpl)}}, worker, bucket, build101)
         if error:
             return {"error": error}
         rid = uuid.uuid4().hex[:20]
-        frozen = f"tenants/{tenant}/workers/{wid}/sign/{rid}/contract-template.pdf"
-        bucket.blob(frozen).upload_from_string(bucket.blob(tpl["fileId"]).download_as_bytes(), content_type="application/pdf")
         # the firm's signature and stamp as they are now: a later change never changes this send
         seal = dict(seal_mod.freeze(db, bucket, tenant, f"tenants/{tenant}/workers/{wid}/sign/{rid}/"),
                     everyPage=contracts.seal_every_page(tpl))
         prev_id, prev = _current(db, tenant, wid)
-        if prev_id and prev.get("status") == "sent":
-            move(db, col.document(prev_id), lambda x: x.get("status") == "sent", {"status": "replaced"})
         req = {"workerId": wid, "hrId": worker.get("hrId") or None, "status": "sent",
                "way": "person" if body.get("way") == "person" else "remote",
                "templateId": tsnap.id, "templateName": tpl.get("name") or "", "templateVersion": int(tpl.get("version") or 1),
-               "templatePath": frozen, "placed": tpl.get("placed") or [], "values": values, "seal": seal,
+               "templatePath": tpath, "templateSha256": tsha, "placed": tpl.get("placed") or [], "values": values, "seal": seal,
                "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None, "dateFixed": bool(sign_date),
                # what the documents print about the worker (the app's printHash): a later change asks for a new signature (D4)
                "printHash": str(body.get("printHash") or "")[:40], "printPay": bool(body.get("printPay")) and may_see_pay(claims),
                "printMarks": [m for m in (tpl.get("marks") or []) if m in contracts.MARKS],
                "sentAt": _now_iso(), "sentBy": claims.get("uid", "")}
-        col.document(rid).set(req)
+        # written only while the template is not being deleted (contracts.live_guard): a delete at this moment either
+        # finds this send waiting and withdraws it, or refuses it here — never a send on a file it removes (N3)
+        if not create(db, col.document(rid), req, contracts.live_guard(db, tenant, tsnap.id, tpath)):
+            _drop_frozen_seal(bucket, seal)
+            return {"error": E_NO_TEMPLATE}
+        if prev_id and prev.get("status") == "sent":
+            move(db, col.document(prev_id), lambda x: x.get("status") == "sent", {"status": "replaced"})
         return {"ok": True, "id": rid, "request": _summary(rid, req)}
 
     rid = str(body.get("id") or "")
@@ -635,9 +670,11 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
             b.metadata = {"hrId": req["hrId"], "workerId": req["workerId"], "kind": "signature"}
         b.upload_from_string(sig, content_type="image/png")
         # sent → signing only while it is still sent: a Withdraw, a replacing send or a second signature in the gate's seconds wins
+        # … and only while its template is not being deleted (contracts.live_guard, N3)
         if not move(db, ref, lambda x: x.get("status") == "sent",
                     {"status": "signing", "signedAt": server_time if server_time is not None else _now_iso(),
-                     "signedAtIso": _now_iso(), "signDate": date, "sigPath": path, "frozen": frozen}):
+                     "signedAtIso": _now_iso(), "signDate": date, "sigPath": path, "frozen": frozen},
+                    guard=contracts.live_guard(db, tenant, req.get("templateId"), req.get("templatePath"))):
             b.delete()
             now = ref.get()
             cur = (now.to_dict() or {}) if now.exists else {}
