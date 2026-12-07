@@ -521,7 +521,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   });
   ok(as.noSaveBtn && as.saved === '0547770000' && as.closed, 'worker window: no Save button; a tap outside saves and closes ' + JSON.stringify(as));
   ok(as.nameKept === 'Dana Levi' && as.closedEmpty && as.noNew, 'worker window: an empty name is not saved; an empty new worker is not created ' + JSON.stringify(as));
-  // The header's language select: English by default; Hebrew from i18n/he.json, Russian (an empty dictionary) falls back to English.
+  // The header's language select: English by default; Hebrew from i18n/he.json, Russian from i18n/ru.json.
   // The Language button is the React frame's (LanguageButton): its window lists every language, with a search.
   const hdrLang = 'header [data-testid=lang-btn]', list = '[data-testid=lang-list]';
   const lg = await p.evaluate(() => ({def: I18N_LANG, firmField: !!document.getElementById('firmEditLanguage')}));
@@ -550,7 +550,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   lg.en = await setLang('en');
   ok(lg.sheet.open && lg.sheet.all === 'English/English,עברית/Hebrew,Русский/Russian' && lg.sheet.ticked === 'en' && lg.sheet.found === 'he' && lg.sheet.none && lg.sheet.closed, 'language: the Language button opens a window with every language (own name + English), the current one ticked, a search, closes with Escape ' + JSON.stringify(lg.sheet));
   ok(lg.he.lang === 'he' && lg.he.tab === 'חשבונות' && lg.he.head === 'עובד' && lg.he.sec === 'חישוב שכר' && lg.he.period === 'השבוע' && lg.he.stored === 'he' && lg.he.selects && lg.def === 'en' && !lg.firmField, 'language: English by default; the header Language button switches to Hebrew sees Accounting in Hebrew ' + JSON.stringify(lg.he));
-  ok(lg.ru.lang === 'ru' && lg.ru.tab === 'Accounting' && lg.ru.head === 'Worker', 'language: Russian with an empty dictionary shows English ' + JSON.stringify(lg.ru));
+  ok(lg.ru.lang === 'ru' && lg.ru.tab === 'Бухгалтерия' && lg.ru.head === 'Работник' && lg.ru.sec === 'Расчёт зарплаты' && lg.ru.stored === 'ru', 'language: Russian shows Accounting in Russian ' + JSON.stringify(lg.ru));
   ok(lg.en.lang === 'en' && lg.en.tab === 'Accounting' && lg.en.sec === 'Salary Calculation' && lg.en.period === 'This Week', 'language: back to English ' + JSON.stringify(lg.en));
   // One Language button per page; the user's last choice follows them to a new device.
   await p.evaluate(() => setLanguage('he')); await sleep(1500);
