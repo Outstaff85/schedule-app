@@ -521,7 +521,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   });
   ok(as.noSaveBtn && as.saved === '0547770000' && as.closed, 'worker window: no Save button; a tap outside saves and closes ' + JSON.stringify(as));
   ok(as.nameKept === 'Dana Levi' && as.closedEmpty && as.noNew, 'worker window: an empty name is not saved; an empty new worker is not created ' + JSON.stringify(as));
-  // The header's language select: English by default; Hebrew from i18n/he.json, Russian (an empty dictionary) falls back to English.
+  // The header's language select: English by default; Hebrew from i18n/he.json, Russian from i18n/ru.json.
   // The Language button is the React frame's (LanguageButton): its window lists every language, with a search.
   const hdrLang = 'header [data-testid=lang-btn]', list = '[data-testid=lang-list]';
   const lg = await p.evaluate(() => ({def: I18N_LANG, firmField: !!document.getElementById('firmEditLanguage')}));
