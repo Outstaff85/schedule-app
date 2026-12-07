@@ -1847,6 +1847,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     window.__wfKeep = (workers[i].docs || []).map(d => d.id);
     ManagerBridge.addDocs('w1', [{id:'dv', type:'visa', name:'visa.pdf', fileId:r.id, mediaType:'application/pdf', uploadedAt:new Date().toISOString(), expiry:''}]);
     openWorkerCard(i); await T.until(() => document.querySelector('#workerCardModal [data-testid="worker-doc"][data-doc="dv"]'), 5000);
+    // the file the app hands to the new tab (a blob URL), kept to read back
+    window.__blobs = []; const make = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = b => { window.__blobs.push(b); return make(b); };
   });
   const wfo = {tries: 0};
   for (; wfo.tries < 12 && wfo.status !== 200; wfo.tries++) {
@@ -1857,11 +1860,11 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     await p.click('[role="menuitem"]:has-text("Open")');
     const r = await resp;
     wfo.status = r && r.status(); wfo.type = r && r.headers()['content-type'];
-    if (wfo.status === 200) { const w = await pop; wfo.popup = !!w; if (w) { await w.waitForURL(/^blob:/, {timeout: 10000}).catch(() => {}); wfo.url = w.url().slice(0, 5); wfo.body = await w.evaluate(async () => (await (await fetch(location.href)).text())).catch(e => 'error ' + e.message); await w.close().catch(() => {}); } }
+    if (wfo.status === 200) { const w = await pop; wfo.popup = !!w; await waitFor(p, () => (window.__blobs || []).length > 0, 10000); wfo.body = await p.evaluate(async () => { const b = window.__blobs[window.__blobs.length - 1]; return b.type + ' ' + await b.text(); }); if (w) await w.close().catch(() => {}); }
     else { const w = await Promise.race([pop, sleep(300).then(() => null)]); if (w) await w.close().catch(() => {}); }
   }
   await p.evaluate(async () => { ManagerBridge.removeDocs('w1', ['dv']); closeModal('workerCardOverlay'); await T.tick(100); });
-  ok(wfo.status === 200 && /application\/pdf/.test(wfo.type || '') && wfo.body === '%PDF-1.4 visa' && wfo.popup,
+  ok(wfo.status === 200 && /application\/pdf/.test(wfo.type || '') && wfo.body === 'application/pdf %PDF-1.4 visa' && wfo.popup,
     'worker documents: Open goes through worker_docs `file` (no token link) and opens the stored file in a new tab ' + JSON.stringify(wfo));
   // Scan pages (docs/contracts.md → Scanned pages, D1): each page its own JPEG, the signature a PNG.
   await p.route(/cloudfunctions\.net\/fill_form_101$/, r => r.fulfill({status: 200, contentType: 'application/json',
