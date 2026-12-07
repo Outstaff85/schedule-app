@@ -1,8 +1,8 @@
 # Form 101 field map
 
-What `build_form101_pdf()` of **builders b1 and b2** (`functions/builders/form101_b1.py`, `form101_b2.py`: the same on the two form pages) writes into each field of the PDF template `form101/v1.pdf` (template revision 0101/130, 11.2025, two pages, A4 595.3 × 841.9 pt). b1 is frozen ([form101.md](form101.md) → The builders): a field change is a new builder (`form101_b2.py`, a new template file when the PDF changes), and this file then describes the new one, its section for b1 kept. Keep this file in sync with the current builder. The request that feeds it and where the PDF is stored are in [form101.md](form101.md).
+What `build_form101_pdf()` of **builder b3** (`functions/builders/form101_b3.py`) writes into each field of the PDF template `form101/v2.pdf` — the owner's own placing of `v1.pdf`'s fields (2026-12-07: the same 104 names, 8 moved; builders b1 and b2 fill `v1.pdf` with the same rules, at the rects given here in brackets as v1) (template revision 0101/130, 11.2025, two pages, A4 595.3 × 841.9 pt). b1 is frozen ([form101.md](form101.md) → The builders): a field change is a new builder (`form101_b2.py`, a new template file when the PDF changes), and this file then describes the new one, its section for b1 kept. Keep this file in sync with the current builder. The request that feeds it and where the PDF is stored are in [form101.md](form101.md).
 
-The template file is `functions/assets/form101/v1.pdf`, which the builder reads — the only copy, checked by its hash at import (`FORM101_TEMPLATES`).
+The template files are `functions/assets/form101/v1.pdf` (b1, b2) and `v2.pdf` (b3), which the builders read — the only copies, each checked by its hash at import (`FORM101_TEMPLATES`).
 
 ## How values are written
 
@@ -31,13 +31,13 @@ Rectangles below are page coordinates as PyMuPDF reports them: origin top-left, 
 | `employer_name` | 417.2,167.4,537.4,181.4 | `companyName`, `set_hebrew` 11 |
 | `employer_address` | 209.5,166.8,412.6,180.8 | `street streetNumber, city`, `set_hebrew` 11 |
 | `employer_phone` | 131.4,166.8,207.5,180.8 | `phone`, `set_hebrew` 10 |
-| `employer_deductions` | 40.0,167.5,129.4,181.5 | the last 8 digits of `deductionsFileNumber` (the form prints the leading 9), comb 8, size 11 |
+| `employer_deductions` | 37.8,168.5,131.0,182.5 (v1 40.0,167.5,129.4,181.5) | the last 8 digits of `deductionsFileNumber` (the form prints the leading 9), comb 8, size 11 |
 
 ### Tax year
 
 | Field | Rect | Value |
 |---|---|---|
-| `tax_year` | 220.3,85.4,284.7,98.4 | the current year, comb 4, size 10 |
+| `tax_year` | 220.3,87.4,284.7,100.4 (v1 220.3,85.4,284.7,98.4) | the current year, comb 4, size 10 |
 
 ### ב. The worker
 
@@ -48,13 +48,13 @@ Rectangles below are page coordinates as PyMuPDF reports them: origin top-left, 
 | `employer_zeut_num` | 439.3,220.9,538.7,234.9 | the **worker's** Israeli ID (`p.no`, digits only, an 8-digit ID zero-padded to 9 — `_israeli_id`), comb 9, size 10 — Israeli ID only. The name is misleading; the field sits under "מספר זהות (9 ספרות)" |
 | `dob` | 119.7,221.2,209.1,235.2 | `p.dob` → `DDMMYYYY` (`_ddmmyyyy`), comb 8, size 10 |
 | `aliyah` | 28.5,220.9,117.9,234.9 | not filled |
-| `passport_no` | 393.1,250.9,538.4,264.9 | `p.no`, comb 13, size 10 — foreign passport only |
-| `addr_street` | 231.4,244.1,389.8,258.1 | `p.street` (with `p.houseNumber` empty, split by `_split_street` — an older record keeps the number in the street); without it the street from `p.address` (`_split_street`: the number may be first or last), `set_hebrew` 11 |
+| `passport_no` | 391.1,251.9,536.4,265.9 (v1 393.1,250.9,538.4,264.9) | `p.no`, comb 13, size 10 — foreign passport only |
+| `addr_street` | 231.1,244.1,389.5,258.1 (v1 231.4,244.1,389.8,258.1) | `p.street` (with `p.houseNumber` empty, split by `_split_street` — an older record keeps the number in the street); without it the street from `p.address` (`_split_street`: the number may be first or last), `set_hebrew` 11 |
 | `addr_number` | 204.1,243.8,227.1,257.8 | `p.houseNumber` as it is (`12א`, `12/3`); without it the number from `p.street` / `p.address`, `set_text_centered` |
 | `addr_city` | 109.3,243.5,199.9,257.5 | `p.city`, `set_hebrew` 11 |
 | `addr_zip` | 30.5,243.8,107.4,257.8 | not filled |
-| `worker_phone` | 83.0,311.9,159.1,325.9 | `p.workerPhone`, `set_hebrew` 10 |
-| `home_phone` (251.6,311.6,327.6,325.6), `email_employer` (364.8,311.8,537.4,325.8) | — | not filled |
+| `worker_phone` | 87.0,312.9,163.1,326.9 (v1 83.0,311.9,159.1,325.9) | `p.workerPhone`, `set_hebrew` 10 |
+| `home_phone` (257.6,312.6,333.6,326.6; v1 251.6,311.6,327.6,325.6), `email_employer` (364.8,312.8,537.4,326.8; v1 364.8,311.8,537.4,325.8) | — | not filled |
 
 The address and the children are filled for both document types: an Israeli ID worker's come from the ספח, a foreign worker's are typed by hand.
 
@@ -118,7 +118,7 @@ Spouse income (`SPOUSE_INCOME_CB` by `income`): `none` → `cb_p1_22` (אין ל
 | `resident_h` | 510.5,39.9,520.5,49.9 | ח.1 "אני תושב/ת ישראל" — checked for an Israeli ID worker |
 | `cb_p2_1` … `cb_p2_16` | x ≈ 511, y 55–460 | the tax-relief declarations of ח and ט — never checked: a scan can't know them |
 | `sign_date` | 147.4,641.6,223.5,655.6 | `p.signDate` — the app sends the date the worker was first saved (`createdAt`), else today; the signing sends the signing date; `set_text` 10 |
-| `sign` | 33.1,636.7,129.5,658.7 | not filled as text. The signature image (`p.signaturePngBase64`) is drawn into `SIG_RECT` = x 34.02, bottom 186, 87.99 × 15 (page y 640.9–655.9), downscaled by `_shrink_for_embed` |
+| `sign` | 33.1,631.4,129.9,659.7 (v1 33.1,636.7,129.5,658.7) | not filled as text. The signature image (`p.signaturePngBase64`) is drawn into this field's own rect in b3; b1 and b2 draw it into `SIG_RECT` = x 34.02, bottom 186, 87.99 × 15 (page y 640.9–655.9), downscaled by `_shrink_for_embed` |
 
 The section ט table of other employers has no fields and is left as printed.
 
@@ -134,12 +134,12 @@ The section ט table of other employers has no fields and is left as printed.
 
 The fields' font is the PDF's own Helvetica (`/Helv`), with no font file in the template ([form101.md](form101.md) → Building the PDF). A new template saved from an editor that names an embedded font in its fields (Calibri, Arial…) is set back to `/Helv` the same way before it is committed.
 
-A template is never replaced: a new one is a new file (`functions/assets/form101/v2.pdf`) with a new builder version. Dump its fields and compare them with this file:
+A template is never replaced: a new one is a new file (`functions/assets/form101/v3.pdf`) with a new builder version. Dump its fields and compare them with this file:
 
 ```
 python - <<'PY'
 import pymupdf
-for i, page in enumerate(pymupdf.open('functions/assets/form101/v1.pdf')):
+for i, page in enumerate(pymupdf.open('functions/assets/form101/v2.pdf')):
     page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).save(f'page{i+1}.png')
     for w in page.widgets():
         print(i + 1, w.field_name, w.field_type_string, w.rect, w.text_maxlen)

@@ -13,7 +13,7 @@ import pathlib
 BUILDER_VERSION = "b3"
 
 _ASSETS = pathlib.Path(__file__).resolve().parent.parent / "assets"
-FORM101_TEMPLATES = {"v1": "83f60ef6066dd4fb49b3075e187867f7858f7bfc13b8329355aae44985545b56"}
+FORM101_TEMPLATES = {"v1": "83f60ef6066dd4fb49b3075e187867f7858f7bfc13b8329355aae44985545b56", "v2": "3822363ebfb39d32a6648432021b7fd0d0464eb1b0a2a99b44accab6b119dabf"}
 FONT_SHA256 = "95549e378d1f97fc12c070177dd4dc9770304fd34f1f525ccf82658c72ac67df"
 
 # What goes into a builder's bytes, as functions/requirements.lock pins it (mupdf: pymupdf.VersionFitz, pymupdf: VersionBind).
@@ -44,7 +44,8 @@ from . import contract_b1, form101_b1, form101_b2, form101_b3, sheets_b1, sheets
 BUILDERS = {
     "b1": {"form101": form101_b1.build_form101_pdf, "contract": contract_b1.fill, "sheet": sheets_b1.sheet_pdf},
     "b2": {"form101": form101_b2.build_form101_pdf, "contract": contract_b1.fill, "sheet": sheets_b2.sheet_pdf},
-    # b3 (owner, 2026-12-07): a passport's second page on the sheet beside the first; the rest as b2
+    # b3 (owner, 2026-12-07): a passport's second page on the sheet beside the first, and the template v2 (the owner's
+    # placing of the fields, the signature in its `sign` field); the contract as b2
     "b3": {"form101": form101_b3.build_form101_pdf, "contract": contract_b1.fill, "sheet": sheets_b3.sheet_pdf},
 }
 

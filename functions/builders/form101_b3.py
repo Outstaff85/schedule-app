@@ -1,9 +1,10 @@
 """FROZEN (builder b3, docs/documents-plan.md → S1): never edit this file; a change is a new file, form101_b4.py.
-form101_b2.py with one change: the attached sheet is sheets_b3.py (a passport's two pages on one A4). The two form pages
-are as in b1 and b2.
+form101_b2.py with two changes (owner, 2026-12-07): the attached sheet is sheets_b3.py (a passport's two pages on one
+A4), and the template is assets/form101/v2.pdf — the owner's own placing of the fields (the same 104 names, 8 of them
+moved), the signature drawn in its `sign` field.
 The golden hashes (tests/auth/builder_golden.json) guard its output; docs/form101-field-map.md describes it.
 
-Form 101 (docs/form101.md): `build_form101_pdf` fills assets/form101/v1.pdf with the worker / employer values the
+Form 101 (docs/form101.md): `build_form101_pdf` fills assets/form101/v2.pdf with the worker / employer values the
 manager app sends (`form101Payload`, src/manager/logic/form101.ts), the scanned pages and the signature. Field
 positions: docs/form101-field-map.md.
 
@@ -25,7 +26,7 @@ from bidi.algorithm import get_display
 from . import sheets_b3
 
 ASSETS_DIR = pathlib.Path(__file__).resolve().parent.parent / "assets"
-TEMPLATE_PATH = ASSETS_DIR / "form101" / "v1.pdf"
+TEMPLATE_PATH = ASSETS_DIR / "form101" / "v2.pdf"
 FONT_PATH = ASSETS_DIR / "heebo-hebrew.ttf"
 FONT_NAME = "Heebo"
 
@@ -487,7 +488,7 @@ def build_form101_pdf(p, flatten=True, strict=False, manifest_sha256=None, repor
     if sig_b64:
         try:
             sig_bytes = base64.b64decode(sig_b64)
-            rect = pdf_rect(page_h, *SIG_RECT)
+            rect = b.widgets["sign"][1].rect if "sign" in b.widgets else pdf_rect(page_h, *SIG_RECT)  # the template's own place for it
             embed_bytes, sw, sh = _shrink_for_embed(sig_bytes, rect.width, rect.height)
             if sw is None:
                 if strict:

@@ -483,7 +483,21 @@ def test_b3_lays_a_passport_s_second_page_on_the_sheet_and_leaves_the_id_card_as
     assert [i["kind"] for i in sheets_b3.split(idw, False)[0]] == [i["kind"] for i in sheets_b2.split(idw, False)[0]] == ["id_front", "id_back", "sefach"]
     assert len(sheets_b3.split(idw, False)[1]) == len(sheets_b2.split(idw, False)[1]) == 2
     b2, b3 = selftest.run("b2"), selftest.run("b3")
-    assert {k: b3[k] for k in b2} == b2  # every case b2 has (an ID card, a one-page passport, the contracts) is b2's to the byte
+    # the ID sheet and the contracts are b2's to the byte; Form 101 is on the template v2 now, so every form case is new
+    assert {k: b3[k] for k in b2 if not k.startswith("form101")} == {k: v for k, v in b2.items() if not k.startswith("form101")}
+    assert all(b3[k] != b2[k] for k in b2 if k.startswith("form101"))
     assert set(b3) - set(b2) == {"form101_passport_two_pages", "sheet_passport_two_pages"}
     assert builders.BUILDERS["b3"]["contract"] is contract_b1.fill
+
+
+def test_b3_fills_the_template_v2_with_the_signature_in_its_sign_field():
+    assert form101_b3.TEMPLATE_PATH.name == "v2.pdf" and form101_b2.TEMPLATE_PATH.name == "v1.pdf"
+    assert hashlib.sha256((FN / "assets" / "form101" / "v2.pdf").read_bytes()).hexdigest() == builders.FORM101_TEMPLATES["v2"]
+    v1 = {w.field_name for pg in _doc((FN / "assets" / "form101" / "v1.pdf").read_bytes()) for w in pg.widgets()}
+    v2 = {w.field_name: w.rect for pg in _doc((FN / "assets" / "form101" / "v2.pdf").read_bytes()) for w in pg.widgets()}
+    assert set(v2) == v1  # the same fields, only moved
+    pdf = _doc(form101_b3.build_form101_pdf(dict(selftest.FORM, signaturePngBase64=selftest.SIGNATURE_PNG))[0])
+    box = pdf[1].get_image_rects(pdf[1].get_images()[0][0])[0]
+    sign = v2["sign"]
+    assert sign.x0 - 0.5 <= box.x0 and box.x1 <= sign.x1 + 0.5 and sign.y0 - 0.5 <= box.y0 and box.y1 <= sign.y1 + 0.5
 
