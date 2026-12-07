@@ -363,11 +363,13 @@ def _put(page, rect, png, cache, key, keep=True, rotate=0):
 
 # Every picture a contract draws (a signature, the firm's signature, the stamp) is this much larger than it was (owner, 2026-12-07).
 GROW = 7.0
+# …and then 15% larger again (owner, 2026-12-07).
+SCALE = 1.15
 
 
 def _sign_box(rect, rtl):
-    """The box a signature fills above its mark: three lines high (+ GROW), at least 2.5 times as wide; anchored right in a Hebrew line."""
-    h = max(rect.height * 3, 30) + GROW
+    """The box a signature fills above its mark: three lines high (+ GROW, then × SCALE), at least 2.5 times as wide; anchored right in a Hebrew line."""
+    h = (max(rect.height * 3, 30) + GROW) * SCALE
     w = max(rect.width, h * 2.5)
     return pymupdf.Rect(rect.x1 - w, rect.y1 - h, rect.x1, rect.y1) if rtl else pymupdf.Rect(rect.x0, rect.y1 - h, rect.x0 + w, rect.y1)
 
@@ -377,8 +379,8 @@ def _draw_signature(page, rect, png, rtl, cache=None, key="signer"):
 
 
 def _draw_stamp(page, rect, png, cache):
-    """{{stamp}}: a square of 56–110 pt (five times the mark's height), + GROW, centred on the mark."""
-    side = min(110.0, max(56.0, rect.height * 5)) + GROW
+    """{{stamp}}: a square of 56–110 pt (five times the mark's height), + GROW, × SCALE, centred on the mark."""
+    side = (min(110.0, max(56.0, rect.height * 5)) + GROW) * SCALE
     cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
     _put(page, pymupdf.Rect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2), png, cache, "stamp")
 
@@ -401,14 +403,17 @@ def _fit_bottom_right(box, size):
 def seal_boxes(page):
     """Where the every-page seal goes, in what the reader sees (page.rect: rotation taken into account) →
     (the firm's signature box, the stamp box): bottom right, 120 × 48 pt and 80 × 80 pt on an A4, each GROW
-    larger (the signature up and left, the stamp about its centre), the stamp over the signature's right 60 pt;
+    larger and then × SCALE (the signature up and left, the stamp about its centre), the stamp over the signature's right 60 pt;
     scaled with the page (k = its short side / 595, 0.6–1.6)."""
     W, H = page.rect.width, page.rect.height
     k = min(1.6, max(0.6, min(W, H) / 595))
     R, B = W - 28 * k, H - 22 * k
     g = GROW * k
-    return (pymupdf.Rect(R - 150 * k - g, B - 48 * k - g, R - 30 * k, B),
-            pymupdf.Rect(R - 90 * k - g / 2, B - 70 * k - g / 2, R - 10 * k + g / 2, B + 10 * k + g / 2))
+    sw, sh = (120 * k + g) * SCALE, (48 * k + g) * SCALE   # the signature box, anchored at its bottom right
+    side = (80 * k + g) * SCALE                            # the stamp's square, about its old centre
+    cx, cy = R - 50 * k, B - 30 * k
+    return (pymupdf.Rect(R - 30 * k - sw, B - sh, R - 30 * k, B),
+            pymupdf.Rect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2))
 
 
 def _seal_page(page, seal, cache, sizes):
