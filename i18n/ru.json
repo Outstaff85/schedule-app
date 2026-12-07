@@ -1887,5 +1887,16 @@
   "Upload from the phone: photos or PDF files": "Загрузить с телефона: фото или PDF-файлы",
   "Upload from the computer: photos or PDF files": "Загрузить с компьютера: фото или PDF-файлы",
   "Add documents": "Добавить документы",
-  "ID card, its appendix (ספח), passport": "Удостоверение личности, приложение к нему (ספח), паспорт"
+  "ID card, its appendix (ספח), passport": "Удостоверение личности, приложение к нему (ספח), паспорт",
+  "Firm company number": "Номер компании фирмы (ח.פ)",
+  "Line of work": "Направление работы",
+  "General labourer": "Разнорабочий",
+  "Driver": "Водитель",
+  "Firm email": "Эл. почта фирмы",
+  "HR logins": "Логины HR",
+  "Workers with an HR": "Работники с HR",
+  "Workers without an HR": "Работники без HR",
+  "New HR": "Новый HR",
+  "No HR logins yet": "Логинов HR пока нет",
+  "An HR login looks after the workers you assign to it: their records, hours and documents.": "Логин HR ведёт работников, которых вы ему назначаете: их карточки, часы и документы."
 }

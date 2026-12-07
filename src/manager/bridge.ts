@@ -502,6 +502,8 @@ export type ManagerBridge = WorkerBridge & {
 
   // ── Admin (stage 6f-1: the section chooser and the punch log) ──
   admin(): AdminSnapshot;
+  /** the HR tab (the owner's and the super-admin's): the firm's HR logins and the workers they own */
+  hr(): HrSnapshot;
   /** opens an Admin section (null: none — the tiles); the old panes not moved yet are shown by the page */
   setAdminPane(pane: AdminPane | null): void;
   /** every punch in the cache now (Clear Log counts its months after loading the whole history) */
@@ -536,8 +538,8 @@ export type ManagerBridge = WorkerBridge & {
   firmsPayable(): Promise<{ name: string; hours: number; pay: number; error?: boolean }[]>;
   /** the firm's logins (`listUsers`, this firm only, cached); then a redraw */
   loadUsers(): Promise<void>;
-  /** the user window: a saved login (from the cache, else the server) or a new one (null) */
-  openUserWindow(id: string | null): void;
+  /** the user window: a saved login (from the cache, else the server) or a new one (null; `preset` starts it on a role) */
+  openUserWindow(id: string | null, preset?: UserPreset): void;
   /** deletes logins (their Undo time is up): `deleteUser` each; the toast; the list again */
   deleteUsers(ids: string[]): Promise<void>;
   /** Errors / Timings: another period (loaded, cached per period) */
@@ -570,7 +572,7 @@ export type ManagerBridge = WorkerBridge & {
 };
 
 /** A firm of the super-admin's list (`listTenants`), with what Form 101 would leave empty (`firmProfileMissing`). */
-export type FirmProfile = { companyName?: string; deductionsFileNumber?: string; phone?: string; street?: string; streetNumber?: string; city?: string };
+export type FirmProfile = { companyName?: string; companyNumber?: string; deductionsFileNumber?: string; phone?: string; email?: string; street?: string; streetNumber?: string; city?: string };
 export type FirmRow = FirmProfile & { tenantId: string; workerCount?: number; clientCount?: number; savedAt?: string; active?: boolean; missing: string[] };
 export type FirmWindowInfo = {
   mode: 'create' | 'edit' | 'mine';
@@ -703,6 +705,19 @@ export type AdminSnapshot = {
   logs: LogPane | null;
   /** the firms' names (a measurement's firm) */
   firmNames: Record<string, string>;
+};
+
+/** A new login's start in the user window: a client's or a supplier's login for that one, or an HR login (the HR tab's New HR). */
+export type UserPreset = { role: 'client' | 'supplier'; id: string } | { role: 'hr' };
+
+/** The HR tab: the firm's HR logins (null until loaded; the load error) and what their plates show. */
+export type HrSnapshot = {
+  ready: boolean;
+  users: UserRow[] | null;
+  usersError: string;
+  team: TeamWorker[];
+  suppliers: { id: string; name: string }[];
+  clients: { id: string; name: string }[];
 };
 
 // ── Clients and Suppliers (stage 6d) ──
@@ -854,6 +869,8 @@ export type ManagerIsland = {
   // ── Clients and Suppliers (stage 6d) ──
   renderClients(): void;
   renderSuppliers(): void;
+  /** the HR tab (#hrRoot): the firm's HR logins */
+  renderHr(): void;
   openClient(c: ClientRecord, editId: string | null): void;
   /** the client window's save (`saveClient`) */
   saveClient(opts: { auto?: boolean }): void;
@@ -883,7 +900,7 @@ export type ManagerIsland = {
   /** the firm window, drawn into the page's #firmModal */
   openFirm(): void;
   /** the user window, drawn into the page's #userFormModal (a new login: the role and its client / supplier may be set) */
-  openUser(u: UserRow | null, preset?: { role: 'client' | 'supplier'; id: string }): void;
+  openUser(u: UserRow | null, preset?: UserPreset): void;
   /** "Add workers", drawn into the page's #hrAssignModal */
   openAssign(team: AssignTeam): void;
 };

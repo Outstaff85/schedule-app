@@ -10,7 +10,7 @@ import { byId, qsa } from './dom';
 import { NAV_TABS, canAddWorkers, hasPermission, homeTab, isAccTab, tabAllowed } from '../logic/access';
 import { prepareScanEarly } from '../../scan/open';
 import { setFrame } from '../frame';
-import { island } from '../bridge';
+import { bridge, hasBridge, island } from '../bridge';
 Object.defineProperties(window, {
   "switchTab": {get: () => switchTab, configurable: true},
 });
@@ -38,6 +38,8 @@ export function setPortal(p: {role: 'supplier'|'client', username: string} | nul
 export function portalInfo(){ return __portal ? {...__portal, tab: currentTab} : null; }
 
 export function switchTab(tab?: any){
+  // The HR tab is the owner's and the super-admin's only: any other login asking for it lands on its home tab.
+  if(tab==='hr' && !__portal && !tabAllowed('hr')) tab=homeTab();
   currentTab=tab;
   setFrame({tab});
   if(__portal){
@@ -55,6 +57,7 @@ export function switchTab(tab?: any){
   if(tab==='workers'){   renderWorkersPage(); prepareScanEarly(canAddWorkers()); }
   if(tab==='clients')    renderClientsPage();
   if(tab==='suppliers')  renderSuppliersPage();
+  if(tab==='hr'){        island()?.renderHr(); if(hasBridge()) void bridge().loadUsers(); } // the logins afresh each time the tab opens (prefetchAdminUsers)
   // setupAdminPaneBar() (role-gated pane visibility + default pane) only
   // runs here, on an actual tab switch — NOT from render()'s own
   // per-mutation renderAdmin() call below, or clicking into e.g. the Firms

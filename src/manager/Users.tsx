@@ -31,9 +31,9 @@ import { Window } from '@/components/shared/window';
 import { Plate } from '@/components/shared/plate';
 import { Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
-import { SelectBar, SelectHead, useSelection } from '@/components/shared/select-mode';
+import { SelectBar, SelectHead, useSelection, type Selection } from '@/components/shared/select-mode';
 import { undoDelete } from '@/components/shared/undo';
-import type { AdminSnapshot, AssignTeam, ManagerBridge, TeamWorker, UserWindowInfo } from './bridge';
+import type { AdminSnapshot, AssignTeam, ManagerBridge, TeamWorker, UserPreset, UserWindowInfo } from './bridge';
 import { EditorHead, Field, RateInput } from './ClientEditor';
 import { useTapOpen } from './Clients';
 import { moneyShort } from './clients';
@@ -52,22 +52,65 @@ import { island } from './bridge';
 const HOUR_RIGHTS = ['hours', 'approveHours', 'disputeHours', 'fixHours'];
 // Logins deleted here and still inside their Undo time: left out of the list.
 const hiddenUsers = new Set<string>();
-const redrawUsers = () => island()?.renderAdmin();
+// The Users section and the HR tab both show logins: both are drawn again (the HR tab only while it is open).
+const redrawUsers = () => { island()?.renderAdmin(); if (document.body.dataset.tab === 'hr') island()?.renderHr(); };
 
 /** The login goes behind the Undo snack, then `deleteUser`. */
-function deleteLater(ids: string[], label: string, api: ManagerBridge) {
+export function deleteLater(ids: string[], label: string, api: ManagerBridge) {
   ids.forEach(id => hiddenUsers.add(id)); redrawUsers();
   undoDelete(label,
     () => { void api.deleteUsers(ids).finally(() => { ids.forEach(id => hiddenUsers.delete(id)); redrawUsers(); }); },
     () => { ids.forEach(id => hiddenUsers.delete(id)); redrawUsers(); });
 }
+/** The logins to show: those not behind an Undo snack, the owner pinned first. */
+export function shownUsers(list: UserRow[]): UserRow[] { return sortUsers(list.filter(u => !hiddenUsers.has(u.id))); }
+/** How many logins are behind an Undo snack now (a list memoised on its logins also follows this). */
+export const hiddenCount = () => hiddenUsers.size;
 
 const workersText = (n: number) => (n === 1 ? tr('1 worker{1}', { 1: '' }) : tr('{0} workers{1}', { 0: n, 1: '' }));
+
+/** What a login's plate reads beside the login itself: the workers (an HR's, a supplier's), the suppliers and the clients. */
+export type UserRowCtx = { team: TeamWorker[]; suppliers: { id: string; name: string }[]; clients: { id: string; name: string }[] };
+
+/**
+ * A login's plate (Admin → Users and the HR tab): its role as the coloured mark, its login and phone, its template,
+ * what it reaches (an HR's workers, "sees all workers"), its hours ticks; a tap opens the user window, ⋮ / swipe Delete.
+ */
+export function UserPlate({ u, ctx, templates, tap, sel, api }: {
+  u: UserRow; ctx: UserRowCtx; templates: PermTemplate[] | null; tap: ReturnType<typeof useTapOpen>; sel: Selection; api: ManagerBridge;
+}) {
+  const sup = u.role === 'supplier' ? ctx.suppliers.find(s => s.id === u.supplierId) : null;
+  const perms = u.role !== 'staff' && u.role !== 'hr' ? '' : (u.rights || []).filter(k => RIGHT_TABS.includes(k)).map(k => tr(RIGHT_LABELS[k])).join(', ') || '—';
+  const count = u.role === 'hr' ? ctx.team.filter(w => w.hrId === u.id).length : u.role === 'supplier' && u.supplierId ? ctx.team.filter(w => w.supplierId === u.supplierId).length : null;
+  const team = count == null ? '' : workersText(count) + (u.role === 'hr' && u.ownOnly === false ? ' · ' + tr('sees all workers') : '');
+  const what = u.role === 'supplier' ? (sup ? sup.name : '—') : u.role === 'client' ? (ctx.clients.find(c => c.id === u.clientId)?.name || '—') : perms;
+  const name = u.fullName || u.username || '?', col = roleColor(u.role);
+  // the hours ticks among its flat rights
+  const hourKeys = (u.rights || []).filter(k => HOUR_RIGHTS.includes(k));
+  const ticks = u.role !== 'staff' && !isAdminRole(u.role) ? hourKeys.map(k => tr(RIGHT_LABELS[k])).join(', ') : '';
+  const tpl = isAdminRole(u.role) ? null : (templates || []).find(t => t.id === u.templateId);
+  const selectable = !UNSELECTABLE.includes(u.role);
+  return (
+    <Plate data-testid="user-row" data-uid={u.id} data-role={u.role} className={cn('mb-1.5', u.active === false && 'opacity-70')} color={col}
+      icon={u.role === 'tenant_admin' ? <IconPin /> : undefined}
+      title={<span>{name} <span className="text-[11px] font-normal text-ink-2">{tr(ROLE_LABELS[u.role] || u.role)}</span>{u.active === false && <span className="text-[11px] font-normal text-warn"> {tr('inactive')}</span>}</span>}
+      sub={<span className="grid whitespace-normal">
+        <span>{tr('login: {0}{1}', { 0: u.username, 1: u.phone ? ' · ' + u.phone : '' })}</span>
+        {!isAdminRole(u.role) && templates && <span className="inline-flex items-center gap-1" data-testid="user-row-template">
+          <IconTemplate className="size-3.5" />{tpl ? tpl.name : <span className="text-warn">{tr('No template')}</span>}</span>}
+        {(what || team) && <span>{[what, team].filter(Boolean).join(' · ')}</span>}
+        {ticks && <span className="inline-flex items-center gap-1"><IconClock className="size-3.5" />{ticks}</span>}
+      </span>}
+      {...tap(u.id)}
+      onDelete={() => deleteLater([u.id], u.username, api)}
+      selecting={sel.on && selectable} selected={sel.picked.has(u.id)} onToggle={() => sel.toggle(u.id)} />
+  );
+}
 
 export function UsersPane({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }) {
   React.useEffect(() => { void api.loadUsers(); void loadTemplates(api.adminCall); }, [api]);
   const tpls = useTemplates();
-  const users = React.useMemo(() => sortUsers((snap.users || []).filter(u => !hiddenUsers.has(u.id))), [snap.users, hiddenUsers.size]); // eslint-disable-line react-hooks/exhaustive-deps
+  const users = React.useMemo(() => shownUsers(snap.users || []), [snap.users, hiddenCount()]); // eslint-disable-line react-hooks/exhaustive-deps
   const ids = React.useMemo(() => users.filter(u => !UNSELECTABLE.includes(u.role)).map(u => u.id), [users]);
   const sel = useSelection(ids);
   const tap = useTapOpen(id => api.openUserWindow(id));
@@ -81,34 +124,7 @@ export function UsersPane({ snap, api }: { snap: AdminSnapshot; api: ManagerBrid
     if (!which.length) return;
     deleteLater(which, which.length === 1 ? (users.find(u => u.id === which[0])?.username || '') : tr('{0} users', { 0: which.length }), api);
   };
-  const row = (u: UserRow) => {
-    const sup = u.role === 'supplier' ? snap.suppliers.find(s => s.id === u.supplierId) : null;
-    const perms = u.role !== 'staff' && u.role !== 'hr' ? '' : (u.rights || []).filter(k => RIGHT_TABS.includes(k)).map(k => tr(RIGHT_LABELS[k])).join(', ') || '—';
-    const count = u.role === 'hr' ? snap.team.filter(w => w.hrId === u.id).length : u.role === 'supplier' && u.supplierId ? snap.team.filter(w => w.supplierId === u.supplierId).length : null;
-    const team = count == null ? '' : workersText(count) + (u.role === 'hr' && u.ownOnly === false ? ' · ' + tr('sees all workers') : '');
-    const what = u.role === 'supplier' ? (sup ? sup.name : '—') : u.role === 'client' ? (snap.clients.find(c => c.id === u.clientId)?.name || '—') : perms;
-    const name = u.fullName || u.username || '?', col = roleColor(u.role);
-    // the hours ticks among its flat rights
-    const hourKeys = (u.rights || []).filter(k => HOUR_RIGHTS.includes(k));
-    const ticks = u.role !== 'staff' && !isAdminRole(u.role) ? hourKeys.map(k => tr(RIGHT_LABELS[k])).join(', ') : '';
-    const tpl = isAdminRole(u.role) ? null : (tpls.list || []).find(t => t.id === u.templateId);
-    const selectable = !UNSELECTABLE.includes(u.role);
-    return (
-      <Plate key={u.id} data-testid="user-row" data-uid={u.id} data-role={u.role} className={cn('mb-1.5', u.active === false && 'opacity-70')} color={col}
-        icon={u.role === 'tenant_admin' ? <IconPin /> : undefined}
-        title={<span>{name} <span className="text-[11px] font-normal text-ink-2">{tr(ROLE_LABELS[u.role] || u.role)}</span>{u.active === false && <span className="text-[11px] font-normal text-warn"> {tr('inactive')}</span>}</span>}
-        sub={<span className="grid whitespace-normal">
-          <span>{tr('login: {0}{1}', { 0: u.username, 1: u.phone ? ' · ' + u.phone : '' })}</span>
-          {!isAdminRole(u.role) && tpls.list && <span className="inline-flex items-center gap-1" data-testid="user-row-template">
-            <IconTemplate className="size-3.5" />{tpl ? tpl.name : <span className="text-warn">{tr('No template')}</span>}</span>}
-          {(what || team) && <span>{[what, team].filter(Boolean).join(' · ')}</span>}
-          {ticks && <span className="inline-flex items-center gap-1"><IconClock className="size-3.5" />{ticks}</span>}
-        </span>}
-        {...tap(u.id)}
-        onDelete={() => deleteLater([u.id], u.username, api)}
-        selecting={sel.on && selectable} selected={sel.picked.has(u.id)} onToggle={() => sel.toggle(u.id)} />
-    );
-  };
+  const row = (u: UserRow) => <UserPlate key={u.id} u={u} ctx={snap} templates={tpls.list} tap={tap} sel={sel} api={api} />;
   return (
     <div data-testid="users">
       <TemplatesSection isSuper={snap.isSuper} api={api} />
@@ -297,7 +313,7 @@ function TemplateWindow({ t, isSuper, api, onClose }: { t: PermTemplate | null; 
   );
 }
 
-export type UserProps = { u: UserRow | null; preset?: { role: 'client' | 'supplier'; id: string }; seq: number };
+export type UserProps = { u: UserRow | null; preset?: UserPreset; seq: number };
 
 /** The user window: a new login (u null) or a saved one; the owner's row edits only its name, phone and password. */
 export function UserWindow({ props, info, api }: { props: UserProps; info: UserWindowInfo; api: ManagerBridge }) {
@@ -310,7 +326,8 @@ export function UserWindow({ props, info, api }: { props: UserProps; info: UserW
   const [f, setF] = React.useState<UserForm>(() => {
     if (u) return formOf(u, ch);
     let n = newForm();
-    if (props.preset) n = props.preset.role === 'client' ? { ...n, role: 'client', clientId: props.preset.id } : { ...n, role: 'supplier', supplierId: props.preset.id };
+    const p = props.preset;
+    if (p) n = p.role === 'hr' ? { ...n, role: 'hr' } : p.role === 'client' ? { ...n, role: 'client', clientId: p.id } : { ...n, role: 'supplier', supplierId: p.id };
     return n;
   });
   const [open, setOpen] = React.useState<string[]>(['person']);

@@ -69,6 +69,36 @@ def test_a_stamp_photo_loses_its_paper():
     assert b > r and b > g  # still blue
 
 
+def test_a_painted_checkerboard_background_goes_with_the_paper():
+    # a "transparent" stamp saved with its checkerboard painted in: white and light grey squares of 16 px
+    im = Image.new("RGB", (600, 600), (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    for y in range(0, 600, 16):
+        for x in range(0, 600, 16):
+            if (x // 16 + y // 16) % 2:
+                d.rectangle((x, y, x + 15, y + 15), fill=(204, 204, 204))
+    d.ellipse((100, 100, 500, 500), outline=(30, 60, 170), width=14)
+    png, w, h = seal.clean_stamp(_jpeg_or_png(im))
+    out = Image.open(io.BytesIO(png))
+    a = out.getchannel("A")
+    assert 400 <= w <= 440 and 400 <= h <= 440  # cropped to the ring, not the squares
+    inside = [a.getpixel((x, y)) for x in range(w // 2 - 60, w // 2 + 60, 7) for y in range(h // 2 - 60, h // 2 + 60, 7)]
+    assert max(inside) == 0  # no square left
+    assert max(a.getpixel((x, h // 2)) for x in range(0, 30)) > 200  # the ring kept
+    # a plain photo on white is untouched by the check
+    plain = Image.new("RGB", (300, 300), (250, 250, 250))
+    ImageDraw.Draw(plain).ellipse((50, 50, 250, 250), outline=(30, 60, 170), width=10)
+    import numpy as np
+    arr = np.asarray(plain)
+    assert (seal._no_checkerboard(arr) == arr).all()
+
+
+def _jpeg_or_png(im):
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    return out.getvalue()
+
+
 def test_a_big_photo_is_scaled_down():
     png, w, h = seal.clean_stamp(photo(2400, 1800))
     assert max(w, h) <= seal.OUT_PX

@@ -103,7 +103,7 @@ Drawn by `FirmsPane` in `src/manager/Firms.tsx` from `ManagerBridge.admin()`: `i
   - **HR commission** (HR): "HR commission ₪/h" (`commissionRate`) and "₪/day (daily workers)" (`commissionDayRate`, empty = by the hour); its summary is the rate and this month's commission on its workers (`hrMonthCommission` → the Salary rows and `commissionFor`, as in Payable by HR);
   - **Own workers** (an HR's saved login, and a supplier's): the team's workers (paged, each with Unassign) and **Add workers**. The team is an HR's workers (`hrId` = its uid; `assignWorkers('hr', …)` → `assignWorkersToHr`, which also moves their punches) or the workers of the supplier picked in the form (`supplierId`; `assignWorkers('supplier', …)` → `assignWorkersToSupplier`: sets `supplierId`, saves — punches carry no supplier), so every login of that supplier shares them; the section shows for a supplier also while creating, and follows the supplier select.
   - **Add workers** (`AssignWindow`, `#hrAssignModal` of `#hrAssignOverlay`, opened over the user window): the firm's other workers with a search (name or document) and a tick tile each, a worker of another HR or supplier marked "now: <name>"; **Assign** saves them, the toast gives the count.
-  - A new login starts on the first template of its role (Staff, or the supplier / client it was opened for) once the list is in.
+  - A new login starts on the first template of its role (Staff, or the preset's: the supplier / client it was opened for, or HR from the HR tab's New HR) once the list is in.
   - An owner's (or a super-admin's) row shows only Person & login; it saves only Full name and Phone (and the password).
   - **Save** (`createBody` / `updateBody`, sent with `adminCall`): first `formProblem` (a new login, or a role change, needs a template; a client needs its client; an HR its full name; a new login its username and password); a new login → `createTenantUser` (`username`, `password`, `role`, `fullName`, `phone`, `templateId`; for HR `commissionRate`, `commissionDayRate`; a supplier's `supplierId`, a client's `clientId`) — the form never sends ticks: the server takes the role and copies the rights from the template; a saved login → `updateUser` with the same fields (another template may change the role between Staff, HR, Supplier and Client — the template's role wins; the server drops ticks sent for a login on a template; the user signs in again when its rights really changed). Then `userSaved` on the page: a former HR's workers are unassigned (`assignWorkersToHr(ids, null)`), editing one's own row updates the header name, the window closes, the toast, the list is read again. A server error stays in the window's error line.
 
@@ -115,7 +115,7 @@ The server rules (only staff/hr/supplier/client users are created here, own firm
 
 ## HR logins
 
-HR logins are created and edited here (form above); what they can do and how it is enforced: [hr.md](hr.md).
+HR logins are created and edited here (form above) or in the side menu's **HR** tab (owner, super-admin: only the HR logins, the same plates — `UserPlate`, factored out of `UsersPane` — and the same user window; New HR opens it with the preset role `hr`, `UserPreset` in `bridge.ts`); what they can do and how it is enforced: [hr.md](hr.md).
 
 ## Contract templates pane
 

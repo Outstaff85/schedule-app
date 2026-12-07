@@ -33,6 +33,7 @@ export function render(){
   if(currentTab==='workers')    renderWorkersPage();
   if(currentTab==='clients')    renderClientsPage();
   if(currentTab==='suppliers')  renderSuppliersPage();
+  if(currentTab==='hr')         island()?.renderHr();
   if(currentTab==='admin')      renderAdmin();
   if(currentTab==='dashboard')  renderDashboard();
   if(isAccTab(currentTab)) renderAccounting();

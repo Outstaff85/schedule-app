@@ -3,7 +3,7 @@
 // (src/manager/page/entry.ts) imports this after the page's own script; it draws a moved tab
 // through `window.ManagerIsland` — now the Today tab into #todayRoot, the
 // Schedule tab into #scheduleRoot, the Workers list into #workersRoot and the
-// Clients and Suppliers tabs into #clientsRoot / #suppliersRoot — and the
+// Clients, Suppliers and HR tabs into #clientsRoot / #suppliersRoot / #hrRoot — and the
 // worker windows (stage 6c-2: the card, the notices sheet, the worker window,
 // Add document, Upload / Export hours) and the client, supplier and manual
 // punch windows (stage 6d), and the Accounting tab into #accountingRoot with
@@ -33,6 +33,7 @@ import { WorkerCard } from './WorkerCard';
 import { WorkerEditor, editor, type Draft, type EditorProps } from './WorkerEditor';
 import { DocUpload, HoursExport, HoursImport, NoticesSheet } from './worker-windows';
 import { Clients, Suppliers } from './Clients';
+import { HrPane } from './Hr';
 import { ClientEditor, clientWindow, type ClientProps } from './ClientEditor';
 import { SupplierEditor, type SupplierProps } from './SupplierEditor';
 import { ManualPunch } from './ManualPunch';
@@ -102,6 +103,8 @@ const renderSchedule = island('scheduleRoot', b => b.schedule(), (s, api) => <Sc
 const renderWorkers = island('workersRoot', b => b.workers(), (s, api) => <Workers snap={s} api={api} />);
 const renderClients = island('clientsRoot', b => b.clients(), (s, api) => <Clients snap={s} api={api} />);
 const renderSuppliers = island('suppliersRoot', b => b.suppliers(), (s, api) => <Suppliers snap={s} api={api} />);
+// The HR tab (the owner's and the super-admin's): the firm's HR logins.
+const renderHr = island('hrRoot', b => b.hr(), (s, api) => <HrPane snap={s} api={api} />);
 const renderAccounting = island('accountingRoot', b => b.accounting(), (s, api) => <Accounting snap={s} api={api} />);
 // An HR's Commission tab: the Accounting tab in its pay view (payOnly); its Hours tab: the hours review.
 const renderCommission = island('commissionRoot', b => b.accounting(), (s, api) => <div data-testid="commission"><Accounting snap={s} api={api} /></div>);
@@ -200,7 +203,7 @@ if (loginEl && hasBridge()) {
 }
 
 provideIsland({
-  renderToday, renderSchedule, renderWorkers, renderClients, renderSuppliers,
+  renderToday, renderSchedule, renderWorkers, renderClients, renderSuppliers, renderHr,
   openCard: id => card.show({ id, seq: ++seq }),
   openNotices: id => notices.show({ id }),
   openEditor: (w, editId) => workerWin.show({ w, editId, seq: ++seq }),

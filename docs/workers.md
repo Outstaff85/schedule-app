@@ -12,7 +12,8 @@ One object per worker in the global `workers` array. It is saved as part of the 
 | `name` | always `docGiven + ' ' + docSurname`, rebuilt on every save |
 | `docGiven`, `docSurname` | given name, surname (Latin for a foreign passport) |
 | `colorIdx` | index into `WORKER_COLORS` (8 colors) |
-| `phone`, `notes` | |
+| `phone`, `email`, `notes` | |
+| `jobType` | the line of work: `cleaning`, `labourer`, `driver` or empty (`JOB_TYPES` / `JOB_LABELS`, `src/manager/worker.ts`; printed by `{{job}}`) |
 | `status` | `active` / `vacation` / `fired` (shown as פעיל / בחופשה / לא פעיל, Active / On vacation / Inactive) |
 | `hourlyRate` | the worker's own rate (₪/h, or ₪/day when `payMode` is `daily`); `otRate`, `shabbatRate`; the older `regRate`. All set in the pay window (Accounting → Salary row, or the worker card's Pay) ([accounting.md](accounting.md)) |
 | `clientRates` | `{clientId: {rate, otRate, shabbatRate}}` — per-client override, see [accounting.md](accounting.md) |

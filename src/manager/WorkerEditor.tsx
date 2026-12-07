@@ -36,7 +36,7 @@ import { NoticeChipsAll, initials } from './worker-head';
 import { Line, TodayPin } from './pieces';
 import { hoursShort } from './today';
 import {
-  DAYS_EN, DAYS_HE, HEALTH_FUND_LABELS, INCOME_LABELS, MARITAL_LABELS, OTHER_INCOME_LABELS, SCAN_FIELDS, SEX_LABELS, SPOUSE_INCOME_LABELS,
+  DAYS_EN, DAYS_HE, HEALTH_FUND_LABELS, JOB_TYPES, INCOME_LABELS, MARITAL_LABELS, OTHER_INCOME_LABELS, SCAN_FIELDS, SEX_LABELS, SPOUSE_INCOME_LABELS,
   WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,
 } from './worker';
 import { ContractSection } from './WorkerContract';
@@ -48,8 +48,8 @@ type Mark = { k: 'missing' | 'busy' | 'none' | 'check' | 'found'; msg?: React.Re
 const NONE = '-';
 const INPUT_ID: Record<string, string> = {
   docGiven: 'wGiven', docSurname: 'wSurname', docId: 'wDocId', docExpiry: 'wDocExpiry', docSex: 'wSex', maritalStatus: 'wMaritalStatus',
-  healthFund: 'wHealthFund', docDob: 'wDob', phone: 'wPhone', address: 'wAddress', houseNumber: 'wHouseNumber', city: 'wCity',
-  supplierId: 'wSupplierId', hrId: 'wHrId', startDate: 'wStartDate', expiryMonths: 'wExpiryMonths', expiryWarnMonths: 'wExpiryWarnMonths',
+  healthFund: 'wHealthFund', docDob: 'wDob', phone: 'wPhone', email: 'wEmail', address: 'wAddress', houseNumber: 'wHouseNumber', city: 'wCity',
+  supplierId: 'wSupplierId', hrId: 'wHrId', startDate: 'wStartDate', jobType: 'wJobType', expiryMonths: 'wExpiryMonths', expiryWarnMonths: 'wExpiryWarnMonths',
   notes: 'wNotes', incomeType: 'wIncomeType', otherIncomeType: 'wOtherIncomeType', spouseSurname: 'wSpouseSurname', spouseGiven: 'wSpouseGiven',
   spouseId: 'wSpouseId', spouseDob: 'wSpouseDob', spouseIncome: 'wSpouseIncome',
 };
@@ -333,7 +333,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const personVals = [v.docGiven, v.docSurname, v.docId, v.docExpiry, SEX_LABELS[v.docSex], MARITAL_LABELS[v.maritalStatus], HEALTH_FUND_LABELS[v.healthFund], v.docDob, v.phone];
   const addrVals = [v.address, v.houseNumber, v.city];
   const clientName = (id: string) => info.clients.find(c => c.id === id)?.name;
-  const workVals = [...clientIds.map(clientName), info.suppliers.find(s => s.id === v.supplierId)?.name, fmtDMY(v.startDate), v.notes];
+  const workVals = [...clientIds.map(clientName), info.suppliers.find(s => s.id === v.supplierId)?.name, JOB_TYPES[v.jobType] ? tr(JOB_TYPES[v.jobType]) : '', fmtDMY(v.startDate), v.notes];
   const f101Vals = [INCOME_LABELS[v.incomeType], OTHER_INCOME_LABELS[v.otherIncomeType], v.spouseGiven, v.spouseSurname];
   const geo = clientIds.map(id => info.clients.find(c => c.id === id)).find(c => c && c.lat && c.lng);
   const spouseFilled = [v.spouseSurname, v.spouseGiven, v.spouseId, v.spouseDob].some(x => String(x || '').trim());
@@ -397,6 +397,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               {text('docDob', { label: 'תאריך לידה', placeholder: tr('DD/MM/YYYY'), date: true })}
               {text('phone', { label: 'טלפון', placeholder: '+972...' })}
             </FieldRow>
+            {text('email', { label: tr('Email'), placeholder: 'name@example.com' })}
           </AccordionContent>
         </AccordionItem>
 
@@ -442,9 +443,14 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
                 </Field>
               )}
             </div>
-            <Field label="תאריך תחילת עבודה">
-              <DatePicker id="wStartDate" value={v.startDate} onChange={val => set('startDate', val)} />
-            </Field>
+            <FieldRow>
+              <Field label={tr('Line of work')}>
+                <Choice id="wJobType" value={v.jobType} empty={tr('— None —')} opts={Object.entries(JOB_TYPES).map(([k, l]) => [k, tr(l)] as [string, string])} onChange={val => set('jobType', val)} />
+              </Field>
+              <Field label="תאריך תחילת עבודה">
+                <DatePicker id="wStartDate" value={v.startDate} onChange={val => set('startDate', val)} />
+              </Field>
+            </FieldRow>
             <div>
               <Button size="sm" className="w-full justify-between" data-testid="editor-roster-btn" aria-expanded={rosterOpen} onClick={() => setRosterOpen(!rosterOpen)}>
                 <span className="inline-flex items-center gap-1.5"><IconCalendar className="size-4" />{tr('Weekly schedule')}</span>{rosterOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}

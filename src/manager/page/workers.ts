@@ -40,6 +40,7 @@ Object.defineProperties(window, {
   "parseHoursExcelFile": {get: () => parseHoursExcelFile, configurable: true},
   "renderClientsPage": {get: () => renderClientsPage, configurable: true},
   "renderSuppliersPage": {get: () => renderSuppliersPage, configurable: true},
+  "renderHrPage": {get: () => renderHrPage, configurable: true},
 });
 
 // ── The worker plate (redesign stage 3, docs/workers.md → Workers tab) ──
@@ -247,3 +248,5 @@ export function openHoursExportModal(workerId?: any){
 // Clients.tsx; the page keeps the data and the deletes.
 export function renderClientsPage(){ if(island()) island()!.renderClients(); }
 export function renderSuppliersPage(){ if(island()) island()!.renderSuppliers(); }
+// The HR tab (the owner's and the super-admin's; docs/hr.md → Who does what): the firm's HR logins, React — src/manager/Hr.tsx.
+export function renderHrPage(){ if(island()) island()!.renderHr(); }

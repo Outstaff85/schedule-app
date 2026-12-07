@@ -175,6 +175,34 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     return r;
   }, hrUid);
   ok(pw.shown && /New password/.test(pw.label) && pw.empty && pw.noKey && pw.shortErr && pw.closed, 'owner: password changed in the user form, no key button ' + JSON.stringify(pw));
+  // The HR tab (the owner's, docs/hr.md → Who does what): the firm's HR logins only — Rina HR with her one worker;
+  // a tap opens her user window; New HR opens the user window as a new HR login (an HR template picked).
+  const ht = await p.evaluate(async () => {
+    const r = {menu: !!document.querySelector('[data-testid=shell-menu] [data-testid=tab-hr]')};
+    switchTab('hr');
+    await T.until(() => [...document.querySelectorAll('#hrRoot [data-testid="user-row"]')].some(x => x.innerText.includes('Rina HR')), 9000);
+    const rows = [...document.querySelectorAll('#hrRoot [data-testid="user-row"]')];
+    Object.assign(r, {shown: document.getElementById('sectionHr').classList.contains('visible'), roles: rows.map(x => x.dataset.role).join(),
+      text: rows.map(x => x.innerText.replace(/\s+/g, ' ')).join('|'), figs: (document.querySelector('#hrRoot [data-slot=figures]') || {}).innerText || '',
+      select: !!document.querySelector('#hrRoot [data-testid="hr-select"] button')});
+    // a tap (touch) reads: the user window
+    const pl = rows[0].querySelector('.og-plate');
+    for (const t of ['pointerdown', 'pointerup']) pl.dispatchEvent(new PointerEvent(t, {bubbles: true, pointerType: 'touch', isPrimary: true}));
+    await T.until(() => document.getElementById('userFormOverlay').classList.contains('open') && T.q('[data-testid="user-window"]'), 5000);
+    r.tapOpen = (T.q('[data-testid="user-window"]') || {dataset: {}}).dataset.edit === rows[0].dataset.uid;
+    closeModal('userFormOverlay'); await T.tick(150);
+    document.querySelector('#hrRoot [data-testid="hr-new"]').click(); await T.tick(150);
+    r.open = document.getElementById('userFormOverlay').classList.contains('open');
+    await T.until(() => / · HR$/.test(T.q('[data-testid="user-template"]').innerText.trim()), 8000);
+    r.role = T.q('[data-testid="user-window"]').dataset.role; r.edit = T.q('[data-testid="user-window"]').dataset.edit;
+    r.tpl = T.q('[data-testid="user-template"]').innerText.trim();
+    closeModal('userFormOverlay'); await T.tick(100);
+    switchTab('admin'); switchAdminPane('users');
+    return r;
+  });
+  ok(ht.menu && ht.shown && ht.roles === 'hr' && /Rina HR/.test(ht.text) && /login: hr1/.test(ht.text) && /\b1 worker\b/.test(ht.text) && /HR logins/.test(ht.figs) && ht.select,
+    'owner: the HR tab lists the firm\'s HR logins only, with their workers, figures and Select ' + JSON.stringify(ht));
+  ok(ht.tapOpen && ht.open && ht.role === 'hr' && ht.edit === '' && / · HR$/.test(ht.tpl), 'owner: HR tab — a tap opens the HR\'s user window; New HR opens a new login on an HR template ' + JSON.stringify(ht));
 
   // ── HR session ──
   let hctx = await newCtx(); let h = await page(hctx);
@@ -187,8 +215,11 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     // the React frame's side menu shows only the sections this login may see
     const vis = k => !!document.querySelector('[data-testid=shell-menu] [data-testid=tab-' + k + ']');
     return {tab: currentTab, today: vis('dashboard'), admin: vis('admin'), workersTab: vis('workers'), sched: vis('schedule'),
-      acc: vis('accounting'), com: vis('commission'), hours: vis('hours'), name: workers[0].name, punches: getPunchLog().map(e => e.workerId)};
+      acc: vis('accounting'), com: vis('commission'), hours: vis('hours'), hrTab: vis('hr'), name: workers[0].name, punches: getPunchLog().map(e => e.workerId)};
   });
+  // The HR tab is the owner's: an HR login has none, and asking for it lands on its home tab.
+  const hno = await h.evaluate(() => { switchTab('hr'); const r = {tab: currentTab, shown: document.getElementById('sectionHr').classList.contains('visible')}; switchTab('workers'); return r; });
+  ok(!hv.hrTab && hno.tab === 'workers' && !hno.shown, 'hr: no HR tab; switching to it lands on Workers ' + JSON.stringify(hno));
   ok(hv.tab === 'workers' && !hv.today && !hv.admin && hv.workersTab && !hv.sched && !hv.acc && hv.com && hv.hours,
     'hr: the Workers tab, Commission (its template\'s Commission tick) and Hours (its hours ticks), never Accounting; lands on Workers ' + JSON.stringify(hv));
   const pv = await h.evaluate(async () => {

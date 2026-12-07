@@ -5,7 +5,7 @@
 // carries them from a login without it. {{signature}}, {{sign_date}} and {{today}} are the
 // server's. Pure: the worker and its context in, the values out.
 import { workerAddress, workerDocId } from '../worker';
-import { HEALTH_FUND_LABELS, MARITAL_LABELS, SEX_LABELS } from '../worker';
+import { HEALTH_FUND_LABELS, JOB_LABELS, MARITAL_LABELS, SEX_LABELS } from '../worker';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Rec = Record<string, any>;
@@ -48,14 +48,14 @@ export function contractValues(w: Rec, ctx: ValuesCtx): Record<string, string> {
   const out: Record<string, string> = {
     given, surname, full_name: [given, surname].filter(Boolean).join(' '),
     id: workerDocId(w as any), id_type: passport ? 'דרכון' : 'ת.ז.', id_expiry: dmy(w.docExpiry), dob: dmy(w.docDob),
-    sex: SEX_LABELS[w.docSex] || '', marital: MARITAL_LABELS[w.maritalStatus] || '', phone: String(w.phone || ''),
+    sex: SEX_LABELS[w.docSex] || '', marital: MARITAL_LABELS[w.maritalStatus] || '', phone: String(w.phone || ''), email: String(w.email || ''),
     address: street, city: String(w.city || ''), full_address: [street, w.city].filter(Boolean).join(', '),
     health_fund: HEALTH_FUND_LABELS[w.healthFund] || '',
     start_date: dmy(start), end_date: months ? addMonths(start, months) : '', contract_months: months ? String(months) : '',
     site: (w.clientIds || []).map((id: string) => ctx.clients.find(c => c.id === id)?.name).filter(Boolean).join(', '),
     supplier: (w.supplierId && ctx.suppliers.find(s => s.id === w.supplierId)?.name) || '',
-    schedule: scheduleText(w.schedule),
-    company: String(p.companyName || ''), company_address: firmAddress, company_phone: String(p.phone || ''),
+    schedule: scheduleText(w.schedule), job: JOB_LABELS[w.jobType] || '',
+    company: String(p.companyName || ''), company_no: String(p.companyNumber || ''), company_address: firmAddress, company_phone: String(p.phone || ''), company_email: String(p.email || ''),
     deductions_file: String(p.deductionsFileNumber || ''),
   };
   for (let i = 0; i < 5; i++) out['terms_' + (i + 1)] = String(terms[i] || '');
@@ -84,8 +84,8 @@ export function clientContractValues(c: Rec, ctx: { profile: Rec | null; seeBill
   const out: Record<string, string> = {
     client_name: s(c.name), client_company_no: s(c.companyNumber), client_address: s(c.address), client_phone: s(c.contactPhone),
     client_email: s(c.email), client_signer: s(c.signerName), client_signer_role: s(c.signerRole),
-    company: s(p.companyName), company_address: [((p.street || '') + ' ' + (p.streetNumber || '')).trim(), p.city].filter(Boolean).join(', '),
-    company_phone: s(p.phone), deductions_file: s(p.deductionsFileNumber),
+    company: s(p.companyName), company_no: s(p.companyNumber), company_address: [((p.street || '') + ' ' + (p.streetNumber || '')).trim(), p.city].filter(Boolean).join(', '),
+    company_phone: s(p.phone), company_email: s(p.email), deductions_file: s(p.deductionsFileNumber),
   };
   if (ctx.seeBilling) {
     const mode = c.rateMode === 'fixed' ? 'fixed' : c.rateMode === 'daily' ? 'daily' : 'tiered';
@@ -102,7 +102,7 @@ export function clientContractValues(c: Rec, ctx: { profile: Rec | null; seeBill
 
 // ── What the signed documents print about the worker (D4: data changed → a new signature) ──
 // The firm's details, signature and stamp: a change of them asks no worker to sign again.
-const FIRM_MARKS = ['company', 'company_address', 'company_phone', 'deductions_file', 'company_signature', 'stamp'];
+const FIRM_MARKS = ['company', 'company_no', 'company_address', 'company_phone', 'company_email', 'deductions_file', 'company_signature', 'stamp'];
 const PAY_MARKS = ['rate', 'pay_mode', 'ot_rate', 'shabbat_rate', 'travel', 'bank'];
 function hash(s: string): string {
   let h = 5381;

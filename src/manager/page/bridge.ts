@@ -27,7 +27,7 @@ import { genToken } from '../data/ids';
 import { fileForStorage, fileToUploadPages } from '../logic/uploads';
 import { reportError } from '../data/telemetry';
 import { bellAct, bellItems, loadFirmMessages, markAllNotifRead, openNotif, renderGreeting, saveFirmMessage, toggleBell, waTemplate } from './header';
-import { editFromWorkerCard, openHoursExportModal, openHoursImportModal, openNotices, openWorkerCard, openWorkerDocUpload, parseHoursExcelFile, parseHoursImagePage, renderClientsPage, renderSuppliersPage, renderWorkersPage, rescanFromWorkerCard, setWorkersStatus, todayPunchLog, workerBarColor, workerNotices, workerSiteName, workerToday } from './workers';
+import { editFromWorkerCard, openHoursExportModal, openHoursImportModal, openNotices, openWorkerCard, openWorkerDocUpload, parseHoursExcelFile, parseHoursImagePage, renderClientsPage, renderHrPage, renderSuppliersPage, renderWorkersPage, rescanFromWorkerCard, setWorkersStatus, todayPunchLog, workerBarColor, workerNotices, workerSiteName, workerToday } from './workers';
 import { portalInfo, switchTab } from './nav';
 import { buildPunchLink, copyWorkerLink, deleteWorkerNow, findScanFields, openAddWorker, openEditWorker, regenerateWorkerToken, rescanFromWorkerModal, setWorkerStatus, supplierMonthPayable, workerHasScanPages, workerScanLive } from './worker-window';
 import { render } from './render';
@@ -98,7 +98,7 @@ function renderSchedulePage(){
   loadShiftRequests();
   if(island()) island()!.renderSchedule();
 }
-window.addEventListener('manager-island-ready', () => { if(currentTab==='dashboard') renderDashboard(); if(currentTab==='schedule') renderSchedulePage(); if(currentTab==='workers') renderWorkersPage(); if(currentTab==='clients') renderClientsPage(); if(currentTab==='suppliers') renderSuppliersPage(); if(isAccTab(currentTab)) renderAccounting(); if(currentTab==='admin') renderAdmin(); if(byId('firmsScreen').style.display==='block') island()!.renderFirmsScreen(); });
+window.addEventListener('manager-island-ready', () => { if(currentTab==='dashboard') renderDashboard(); if(currentTab==='schedule') renderSchedulePage(); if(currentTab==='workers') renderWorkersPage(); if(currentTab==='clients') renderClientsPage(); if(currentTab==='suppliers') renderSuppliersPage(); if(currentTab==='hr') renderHrPage(); if(isAccTab(currentTab)) renderAccounting(); if(currentTab==='admin') renderAdmin(); if(byId('firmsScreen').style.display==='block') island()!.renderFirmsScreen(); });
 provideBridge({
   lang:()=>currentLang(),
   dict:()=>currentDict(),
@@ -327,6 +327,13 @@ provideBridge({
       firmNames:Object.fromEntries(((__firmsCache&&__firmsCache.length)?__firmsCache:(loadFirmsCache()||[])).map((t?: any)=>[t.tenantId, t.companyName||t.tenantId])),
     };
   },
+  // The HR tab (the owner's and the super-admin's; docs/hr.md → Who does what): the firm's HR logins
+  // from the same cached list as Admin → Users, with the workers they own.
+  hr(){
+    const c=loadAdminCache('users_'+activeTenantIdForAdmin());
+    return {ready:__dataReady, users:Array.isArray(c)?c.filter((u?: any)=>u.role==='hr'):null, usersError:__usersErr, team:adminTeam(),
+      suppliers:suppliers.map((x?: any)=>({id:x.id, name:x.name||''})), clients:clients.map((x?: any)=>({id:x.id, name:x.name||''}))};
+  },
   setAdminPane:(p?: any)=>switchAdminPane(p),
   punchLog:()=>getPunchLog().map((e?: any)=>({...e, id:e.id, site:punchSite(e), rawSite:e.site||''})),
   loadEarlierPunches:()=>loadEarlierPunchMonth(),
@@ -350,7 +357,7 @@ provideBridge({
   openFirmWindow:(mode?: any,id?: any)=>{ if(mode==='create') openCreateFirmForm(); else if(mode==='mine') openMyFirmForm(); else openEditFirmForm(id); },
   firmsPayable:()=>firmsPayableRows(__firmsCache),
   loadUsers:()=>prefetchAdminUsers(),
-  openUserWindow:(id?: any)=>{ if(id) openEditUserForm(id); else openCreateUserForm(); },
+  openUserWindow:(id?: any,preset?: any)=>{ if(id) openEditUserForm(id); else openCreateUserForm(preset); },
   deleteUsers:(ids?: any)=>deleteUsersNow(ids),
   setLogPeriod:(kind?: any,v?: any)=>{ __logPeriod[kind]=v; renderAdmin(); loadLogPane(kind); },
   reloadLog:(kind?: any)=>loadLogPane(kind),

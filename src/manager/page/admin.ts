@@ -16,7 +16,7 @@ import { workerDocId } from '../logic/workers';
 import { isAccTab, isFirmAdminSession } from '../logic/access';
 import { cacheTenantProfile, renderAccountControl } from './gate';
 import { closeModal } from './windows';
-import { renderWorkersPage } from './workers';
+import { renderHrPage, renderWorkersPage } from './workers';
 import { showToast } from '../toast';
 import { island } from '../bridge';
 Object.defineProperties(window, {
@@ -176,14 +176,15 @@ export function prefetchAdminUsers(){
       __usersErr='';
       saveAdminCache('users_'+tenantId,(json.users||[]).filter((u?: any)=>u.tenantId===tenantId));
       if(currentTab==='admin') renderAdmin();
+      if(currentTab==='hr') renderHrPage();
       // The HR names on the worker tiles come from this list.
       if(currentTab==='workers' && workers.some((w?: any)=>w.hrId)) renderWorkersPage();
       // ...and the HR commissions in Accounting → Payable by HR.
       if(isAccTab(currentTab) && workers.some((w?: any)=>w.hrId)) renderAccounting();
       // ...and the HR field of a worker window already open.
       if(island()) island()!.refreshWindows();
-    } else { __usersErr=(json&&json.error)||'Load failed'; if(currentTab==='admin') renderAdmin(); }
-  }).catch(()=>{ __usersErr='Network error'; if(currentTab==='admin') renderAdmin(); });
+    } else { __usersErr=(json&&json.error)||'Load failed'; if(currentTab==='admin') renderAdmin(); if(currentTab==='hr') renderHrPage(); }
+  }).catch(()=>{ __usersErr='Network error'; if(currentTab==='admin') renderAdmin(); if(currentTab==='hr') renderHrPage(); });
 }
 // The Admin tab opens with no section (the React tiles): nothing is loaded
 // until a section is picked; the React section loads its own data. The

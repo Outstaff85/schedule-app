@@ -10,7 +10,7 @@ import { normDigits } from '@/scan-process/ids';
 /** The form's fields, as strings (the inputs' values). */
 export type WorkerForm = {
   docGiven: string; docSurname: string; docId: string; docExpiry: string; docSex: string;
-  maritalStatus: string; healthFund: string; docDob: string; phone: string;
+  maritalStatus: string; healthFund: string; docDob: string; phone: string; email: string; jobType: string;
   address: string; houseNumber: string; city: string;
   supplierId: string; hrId: string; startDate: string;
   expiryEnabled: boolean; expiryMonths: string; expiryWarnMonths: string; notes: string;
@@ -68,6 +68,9 @@ export const OTHER_INCOME_LABELS: Record<string, string> = { none: 'אין הכ�
 export const MARITAL_LABELS: Record<string, string> = { marital_single: 'רווק/ה', marital_married: 'נשוי/אה', marital_divorced: 'גרוש/ה', marital_widowed: 'אלמן/ה' };
 export const HEALTH_FUND_LABELS: Record<string, string> = { Clalit: 'כללית', Maccabi: 'מכבי', Meuhedet: 'מאוחדת', Leumit: 'לאומית' };
 export const SEX_LABELS: Record<string, string> = { M: 'זכר', F: 'נקבה' };
+/** The worker's line of work (owner, 2026-12-07): the UI's English names (through tr) and the contract's Hebrew ({{job}}). */
+export const JOB_TYPES: Record<string, string> = { cleaning: 'Cleaning', labourer: 'General labourer', driver: 'Driver' };
+export const JOB_LABELS: Record<string, string> = { cleaning: 'ניקיון', labourer: 'פועל כללי', driver: 'נהג' };
 export const SPOUSE_INCOME_LABELS: Record<string, string> = { none: 'אין לבן/בת הזוג כל הכנסה', work: 'יש הכנסה: עבודה/קצבה/עסק', other: 'יש הכנסה: הכנסה אחרת' };
 export const WORKER_DOC_TYPES: Record<string, string> = { contract: 'Contract', visa: 'Visa', work_permit: 'Work permit', other: 'Other' };
 export const DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -83,7 +86,7 @@ export function formOf(w: WorkerRecord): WorkerForm {
   return {
     docGiven: given, docSurname: surname, docId: workerDocId(w), docExpiry: w.docExpiry || '', docSex: w.docSex || '',
     // a new worker from a foreign passport is single unless set (owner, 2026-12-06); an Israeli ID's comes from its ספח
-    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''), healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '',
+    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''), healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '', email: String(w.email || ''), jobType: String(w.jobType || ''),
     address: workerAddress(w), houseNumber: w.houseNumber || '', city: w.city || '',
     supplierId: w.supplierId || '', hrId: w.hrId || '',
     startDate: w.startDate || w.workStartDate || localYMD(new Date()),
@@ -131,7 +134,7 @@ export function commonFields(v: WorkerForm, o: {
   const maritalStatus = !v.maritalStatus && (spouseSurname || spouseGiven || spouseId) ? 'marital_married' : v.maritalStatus;
   const startDate = v.startDate || '';
   return {
-    name: (docGiven + ' ' + docSurname).trim(), colorIdx: o.colorIdx, phone: t(v.phone), status: o.status,
+    name: (docGiven + ' ' + docSurname).trim(), colorIdx: o.colorIdx, phone: t(v.phone), email: t(v.email), jobType: v.jobType || '', status: o.status,
     startDate, workStartDate: startDate, docSex: v.docSex || '',
     expiryEnabled: !!v.expiryEnabled, expiryMonths: parseInt(v.expiryMonths) || 9, expiryWarnMonths: parseInt(v.expiryWarnMonths) || 0,
     docId: normDocId(v.docId, o.docType), address: t(v.address), houseNumber: t(v.houseNumber), city: t(v.city), docDob: t(v.docDob), docExpiry: t(v.docExpiry), notes: t(v.notes),

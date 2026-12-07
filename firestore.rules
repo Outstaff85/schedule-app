@@ -120,7 +120,7 @@ service cloud.firestore {
     // (updateTenant). Activation and counters stay superadmin/function-only.
     function onlyProfileFields() {
       return request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly(['companyName', 'deductionsFileNumber', 'phone', 'street', 'streetNumber', 'city']);
+        .hasOnly(['companyName', 'companyNumber', 'deductionsFileNumber', 'phone', 'email', 'street', 'streetNumber', 'city']);
     }
 
     // tenants/{t}/firmSeal/current (the firm's signature and stamp) has no match below: no browser

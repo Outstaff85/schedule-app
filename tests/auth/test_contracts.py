@@ -83,6 +83,17 @@ def test_fill_writes_values_in_place_of_marks():
     assert len(doc[0].get_images()) == 1  # the signature
 
 
+def test_a_shekel_in_the_template_beside_the_mark_is_not_written_twice():
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_htmlbox(pymupdf.Rect(40, 60, 550, 120), '<p dir="rtl" style="font-size:12pt">סכום של {{rate}}₪ ברוטו</p>')
+    page.insert_text((50, 200), "Travel {{travel}} per day", fontsize=12)
+    out, _ = contracts.light(doc.tobytes())
+    text = pymupdf.open(stream=contracts.fill(out, dict(contracts.SAMPLE_VALUES, rate="40 ₪", travel="22 ₪")))[0].get_text()
+    assert text.count("₪") == 2  # the template's own beside {{rate}}, and {{travel}}'s value (no ₪ next to it)
+    assert "40" in text and "22" in text
+
+
 def test_fill_leaves_an_empty_value_empty_and_no_signature_blank():
     out, _ = contracts.light(_pdf())
     doc = pymupdf.open(stream=contracts.fill(out, {"given": "Avi"}, None, None))
