@@ -567,10 +567,11 @@ def apply_signed(db, bucket, tenant, rid):
             f101, ctr = r["parts"]["form101"], r["parts"]["contract"]
             signed_at = r.get("signedAtIso") or now
             entry = {"id": "d" + hashlib.sha256(rid.encode()).hexdigest()[:10], "type": "contract", "name": ctr.get("name") or "",
-                     "fileId": ctr["path"], "url": download_url(bucket, bucket.blob(ctr["path"]), ctr["path"]),
+                     "fileId": ctr["path"],
                      "mediaType": "application/pdf", "uploadedAt": now, "expiry": "", "signed": True,
                      "templateId": r.get("templateId") or "", "templateVersion": r.get("templateVersion"), "signRequestId": rid}
-            upd = {"docUrl": download_url(bucket, bucket.blob(f101["path"]), f101["path"]), "docFileId": f101["path"],
+            # no token links (N2b): the app opens the files through worker_docs `file`
+            upd = {"docUrl": "", "docFileId": f101["path"],
                    "docSavedAt": now, "docUploadFailed": False, "docHasSignature": True,
                    "docs": [d for d in (w.get("docs") or []) if not (isinstance(d, dict) and d.get("signed"))] + [entry],
                    "signedAt": signed_at, "signDate": r.get("signDate") or "", "signedRequestId": rid,

@@ -27,7 +27,8 @@ import { undoDelete } from '@/components/shared/undo';
 import type { CardSnapshot, ManagerBridge, SignRequestView, WorkerDoc } from './bridge';
 import { SignWindow, takeSign } from './SignWindow';
 import { isStuck, signCall } from './logic/signing';
-import { contractDocDate, statusFromSwitch, statusSwitchOn } from './logic/workers';
+import { contractDocDate, hasForm101, statusFromSwitch, statusSwitchOn } from './logic/workers';
+import { openWorkerFile } from './logic/workerdocs';
 import { WORKER_DOCS_FN_URL, warmCloudFunctions } from './logic/functions';
 import { DownloadData } from './DownloadData';
 import { HOURS_STATUS, NoticeChipsAll, WorkerHeadLine } from './worker-head';
@@ -124,7 +125,11 @@ function DocsBox({ snap, api }: { snap: CardSnapshot; api: ManagerBridge }) {
       () => { gone.forEach(d => hiddenDocs.delete(String(d.id))); api.removeDocs(w.id, gone.map(d => String(d.id))); },
       () => { gone.forEach(d => hiddenDocs.delete(String(d.id))); redraw(); });
   };
-  const open = (d: WorkerDoc) => { if (d.url) window.open(d.url, '_blank', 'noopener'); };
+  // through the server (worker_docs `file`, N2b): no token link; an entry from before with only a link keeps it
+  const open = (d: WorkerDoc) => {
+    if (d.fileId) openWorkerFile({ workerId: w.id, fileId: String(d.fileId) }).catch(e => api.toast(tr('Could not open the file') + ': ' + (e instanceof Error ? e.message : String(e))));
+    else if (d.url) window.open(d.url, '_blank', 'noopener');
+  };
   const plate = (d: WorkerDoc) => {
     const x = snap.docExpiry[String(d.id)];
     const c = x ? (x.level === 'error' ? 'var(--red)' : 'var(--amber)') : 'var(--green)';
@@ -248,7 +253,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
         {downloading && <DownloadData w={w} api={api} onClose={() => setDownloading(false)} />}
         {can && (
           <div className="mb-3 grid grid-cols-2 gap-2 min-[701px]:flex min-[701px]:justify-end min-[701px]:gap-2.5" data-testid="card-tools">
-            <Button data-testid="card-scan" className="justify-center" onClick={() => api.rescanFromCard(w.id)}><IconScan className="size-[18px]" />{tr(w.docUrl ? 'Rescan' : 'Scan document')}</Button>
+            <Button data-testid="card-scan" className="justify-center" onClick={() => api.rescanFromCard(w.id)}><IconScan className="size-[18px]" />{tr(hasForm101(w) ? 'Rescan' : 'Scan document')}</Button>
             <Button data-testid="card-sign" className="justify-center" onClick={() => setSigning(true)}><IconSignature className="size-[18px]" />
               <span className="min-[701px]:hidden">{tr('To sign')}</span><span className="hidden min-[701px]:inline">{tr('Documents to sign')}</span>
             </Button>

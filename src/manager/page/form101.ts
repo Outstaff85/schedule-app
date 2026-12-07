@@ -8,7 +8,7 @@
 // (the other parts and the browser tests use them).
 import { FORM101_FN_URL } from '../logic/functions';
 import { tr } from '../logic/i18n';
-import { DOC_STORE } from '../logic/workers';
+import { DOC_STORE, hasForm101 } from '../logic/workers';
 import { firmProfileMissing } from '../logic/admin';
 import { loadFirestoreBackend, uploadWorkerFile } from '../data/api';
 import { getSession, gsAuth } from '../data/session';
@@ -44,7 +44,7 @@ async function saveScanContract(w?: any,pages?: any[]){
     let r=await send().catch(()=>null);
     if(!r||!r.ok) r=await send().catch(()=>null);
     if(!r||!r.ok) throw new Error((r&&r.error)||'network error');
-    const doc={id:'d'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),type:'contract',name:fileName,fileId:r.id,url:r.url,mediaType:'application/pdf',uploadedAt:new Date().toISOString(),expiry:''};
+    const doc={id:'d'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),type:'contract',name:fileName,fileId:r.id,mediaType:'application/pdf',uploadedAt:new Date().toISOString(),expiry:''};
     bridge().addDocs(w.id,[doc]); // clears contractUploadFailed
     showToast(tr('The contract ({0} pages) was added to the documents of {1}',{0:pages!.length,1:w.name||''}));
   }catch(e: any){
@@ -175,7 +175,7 @@ async function aiFillForm101(isId?: any,workerId?: any,presetAssets?: any){
     if(showBlockingProgress) renderWorkerUploadProgress(tr('Uploaded successfully'),100);
     w=liveWorker();
     if(w){
-      if(!json.kept){ w.docUrl=json.url; w.docSavedAt=new Date().toISOString(); w.docFileId=json.id; }
+      if(!json.kept){ w.docSavedAt=new Date().toISOString(); w.docFileId=json.id; }
       w.docUploadFailed=false;
       if(saved) applySavedPages(w,saved);
       // Completeness flags for workerDocStatus(): what this saved document contains.
@@ -272,7 +272,7 @@ function maybeRegenAfterFirmEdit(){
 // `workers` (see firmSaved()) — there's nothing to regenerate for a
 // firm whose schedule isn't the one open right now.
 async function regenerateAllWorkerDocs(){
-  const targets=workers.filter((w?: any)=>w.docUrl&&hasStoredAssets(w)&&!w.signedAt);
+  const targets=workers.filter((w?: any)=>hasForm101(w)&&hasStoredAssets(w)&&!w.signedAt);
   if(!targets.length) return;
   let done=0, failed=0;
   for(const w of targets){

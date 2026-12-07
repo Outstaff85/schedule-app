@@ -1672,7 +1672,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.isoShort = parseDocDate('2027-2-1') && localYMD(parseDocDate('2027-2-1'));
     r.failed = await look({docUploadFailed: true});
     r.sig = await look({docHasSignature: false});
-    r.noF101 = await look({docUrl: ''});
+    r.noF101 = await look({docUrl: '', docFileId: '', signedAt: ''});
     const at = new Date().toISOString();
     const visa = id => ({id, type: 'visa', name: id + '.jpg', fileId: 'f', url: 'u', mediaType: 'image/jpeg', uploadedAt: at, expiry: day(-2)});
     await look({docs: [visa('vfront'), visa('vback')]});
@@ -1835,10 +1835,34 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     const old = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:'1AbCdriveId'})})).json();
     return {r, a, back, del, old};
   });
-  ok(up.r.ok && /^tenants\/tenant-one\/workers\/w1\/docs\//.test(up.r.id) && !!up.r.url, 'upload: worker document to Storage with a URL');
+  ok(up.r.ok && /^tenants\/tenant-one\/workers\/w1\/docs\//.test(up.r.id) && !up.r.url, 'upload: worker document to Storage, no token link (opened through worker_docs)');
   ok(up.a.ok && /\/assets\//.test(up.a.id) && !up.a.url, 'upload: sidecar to Storage, no URL');
   ok(up.back.ok && up.back.scanB64 === 'SCAN' && up.back.extraPages.length === 1, 'loadWorkerAssets reads the sidecar back');
   ok(up.del.ok && up.old.ok, 'deleteWorkerDoc: Storage file deleted; a non-Storage id is a no-op');
+  // N2b (docs/documents-plan.md → N2): a worker's document opens through worker_docs `file` — no token link — and comes
+  // back as stored, in a new tab; the record must name the file (the save reaches the server first: tried until it has)
+  await p.evaluate(async () => {
+    const r = await uploadWorkerFile({action:'saveWorkerFile', workerId:'w1', fileBase64:btoa('%PDF-1.4 visa'), fileName:'visa.pdf', mimeType:'application/pdf'}, ()=>{});
+    const i = workers.findIndex(x => x.id === 'w1');
+    window.__wfKeep = (workers[i].docs || []).map(d => d.id);
+    ManagerBridge.addDocs('w1', [{id:'dv', type:'visa', name:'visa.pdf', fileId:r.id, mediaType:'application/pdf', uploadedAt:new Date().toISOString(), expiry:''}]);
+    openWorkerCard(i); await T.until(() => document.querySelector('#workerCardModal [data-testid="worker-doc"][data-doc="dv"]'), 5000);
+  });
+  const wfo = {tries: 0};
+  for (; wfo.tries < 12 && wfo.status !== 200; wfo.tries++) {
+    if (wfo.tries) await sleep(1000);
+    const resp = p.waitForResponse(r => /cloudfunctions\.net\/worker_docs$/.test(r.url()) && r.request().method() === 'POST' && /"file"/.test(r.request().postData() || ''), {timeout: 15000}).catch(() => null);
+    const pop = p.waitForEvent('popup', {timeout: 15000}).catch(() => null);
+    await p.click('#workerCardModal [data-testid="worker-doc"][data-doc="dv"] button[aria-label="Actions"]'); await sleep(200);
+    await p.click('[role="menuitem"]:has-text("Open")');
+    const r = await resp;
+    wfo.status = r && r.status(); wfo.type = r && r.headers()['content-type'];
+    if (wfo.status === 200) { wfo.body = (await r.body()).toString(); const w = await pop; wfo.popup = !!w; if (w) await w.close().catch(() => {}); }
+    else { const w = await Promise.race([pop, sleep(300).then(() => null)]); if (w) await w.close().catch(() => {}); }
+  }
+  await p.evaluate(async () => { ManagerBridge.removeDocs('w1', ['dv']); closeModal('workerCardOverlay'); await T.tick(100); });
+  ok(wfo.status === 200 && /application\/pdf/.test(wfo.type || '') && wfo.body === '%PDF-1.4 visa' && wfo.popup,
+    'worker documents: Open goes through worker_docs `file` (no token link) and opens the stored file in a new tab ' + JSON.stringify(wfo));
   // Scan pages (docs/contracts.md → Scanned pages, D1): each page its own JPEG, the signature a PNG.
   await p.route(/cloudfunctions\.net\/fill_form_101$/, r => r.fulfill({status: 200, contentType: 'application/json',
     body: JSON.stringify({pdfBase64: btoa('%PDF-1.4 test'), fileName: 'f101.pdf', firmMissing: []})}));
@@ -1905,7 +1929,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     applyData(JSON.parse(JSON.stringify(getDataObj())));
     const done = await run;
     const w = workers.find(x => x.id === id);
-    const r = {done, file: !!w.docFileId && w.docFileId !== 'old-file', url: !!w.docUrl && w.docUrl !== 'https://old.example/f.pdf', at: !!w.docSavedAt, type: w.docType};
+    const r = {done, file: !!w.docFileId && w.docFileId !== 'old-file', noNewUrl: w.docUrl === 'https://old.example/f.pdf', at: !!w.docSavedAt, type: w.docType};
     ManagerBridge.deleteWorkers([id]);
     await T.until(() => !workers.some(x => x.id === id), 5000);
     return r;
@@ -1926,7 +1950,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   });
   await p.unroute(/cloudfunctions\.net\/fill_form_101$/);
   ok(/2 scanned pages could not be placed/.test(dropNote), 'form 101: a page the build left out of the stored form is told in a note ' + dropNote);
-  ok(rpl.done && rpl.file && rpl.url && rpl.at && rpl.type === 'israeli_id', 'form 101: a rebuild finishing after a merged save replaced the worker objects writes the new PDF onto the live worker ' + JSON.stringify(rpl));
+  ok(rpl.done && rpl.file && rpl.noNewUrl && rpl.at && rpl.type === 'israeli_id', 'form 101: a rebuild finishing after a merged save replaced the worker objects writes the new PDF onto the live worker ' + JSON.stringify(rpl));
   ok(sp.ok1 && sp.kinds === 'id_front*,sefach' && sp.sig && sp.noSidecar && sp.paths && sp.sigPath && sp.hasSig === true && sp.extra === 1 && sp.back,
     'scan pages: a new worker from a scan stores each page as its own JPEG (with its kind, the ID card first) and the signature as a PNG, read back in one call ' + JSON.stringify(sp));
   ok(sp.rescan && sp.oldFrontGone, 'scan pages: a rescan of the front keeps the stored ספח and signature, the replaced front is deleted ' + JSON.stringify(sp));
@@ -2032,7 +2056,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     await ManagerBridge.reloadSignRequests();
     const w = workers.find(x => x.id === 'w1');
     const signedDoc = (w.docs || []).find(d => d.signed);
-    const r = {docFile: /\/form101\//.test(w.docFileId || ''), url: !!w.docUrl, contract: !!signedDoc && /\/docs\//.test(signedDoc.fileId) && !!signedDoc.url, signedAt: !!w.signedAt, signDate: w.signDate, sig: /\/signature\//.test(w.sigFileId || '')};
+    const r = {docFile: /\/form101\//.test(w.docFileId || ''), noUrl: !w.docUrl, contract: !!signedDoc && /\/docs\//.test(signedDoc.fileId) && !signedDoc.url, signedAt: !!w.signedAt, signDate: w.signDate, sig: /\/signature\//.test(w.sigFileId || '')};
     const before = w.docFileId;
     r.regen = await regenerateWorkerDoc('w1');
     r.kept = w.docFileId === before;
@@ -2041,7 +2065,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     closeModal('workerCardOverlay');
     return r;
   });
-  ok(sgTook.docFile && sgTook.url && sgTook.contract && sgTook.signedAt && sgTook.sig && sgTook.regen && sgTook.kept && /Signed/.test(sgTook.chip),
+  ok(sgTook.docFile && sgTook.noUrl && sgTook.contract && sgTook.signedAt && sgTook.sig && sgTook.regen && sgTook.kept && /Signed/.test(sgTook.chip),
     'signing: the manager app puts the signed Form 101 and contract on the worker (and the signature); a rebuild leaves the signed Form 101 as it is; the card says Signed with the date ' + JSON.stringify(sgTook));
   // A firm with a default contract template expects a contract: Missing and Documents incomplete, the signed, added or scanned one counting.
   const ctMiss = await p.evaluate(async () => {

@@ -118,8 +118,8 @@ export type WorkerRow = {
   /** YYYY-MM-DD or '' */
   startDate: string;
   createdAt?: string | number;
-  /** the Form 101 PDF */
-  docUrl: string;
+  /** the stored Form 101's file (opened through worker_docs `file`); '' when none */
+  docFileId: string;
   site: string;
   today: WorkerToday;
   notices: Notice[];

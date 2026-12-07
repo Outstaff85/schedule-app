@@ -40,7 +40,7 @@ import {
   WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,
 } from './worker';
 import { ContractSection } from './WorkerContract';
-import { contractDocDate, currentContractDoc } from './logic/workers';
+import { contractDocDate, currentContractDoc, hasForm101 } from './logic/workers';
 import { saveWorker, type EditorState } from './worker-save';
 
 /** A scan field's mark: empty and searchable, searching, not found, "check" (two reads differ), found (green for a moment). */
@@ -350,7 +350,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const idColor = info.docFailed || info.docExpiryLevel === 'error' ? 'var(--bad)' : info.docIdMissing.length || info.docExpiryLevel === 'warn' ? 'var(--warn)' : 'var(--ok)';
   const idUpload = !!(info.docIdMissing.length || info.docFailed || info.docExpiryText);
   // the Form 101 line: its PDF (built on save) and the signature (drawn in this window's Form 101 section — Sign opens it)
-  const sigMissing = info.docF101Missing.length > 0 && !!live.docUrl;
+  const sigMissing = info.docF101Missing.length > 0 && hasForm101(live);
   const openForm101 = () => { setOpen(o => (o.includes('form101') ? o : [...o, 'form101'])); requestAnimationFrame(() => document.querySelector('#workerModal [data-sec="form101"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
 
   return (
@@ -498,7 +498,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               <DocLine color={idColor} icon={<IconId />} title={tr('ID / Passport')} sub={info.docExpiryText || v.docId} doc="id"
                 act={idUpload ? <Button size="sm" data-testid="editor-doc-upload" onClick={() => api.rescan()}>{tr('Upload')}</Button> : null} />
               <DocLine color={info.docF101Missing.length ? 'var(--warn)' : 'var(--ok)'} icon={<IconFileText />} title={tr('Form 101')} doc="form101"
-                sub={!live.docUrl ? tr('Not saved yet') : sigMissing ? tr('Saved — signature missing') : tr('Saved')}
+                sub={!hasForm101(live) ? tr('Not saved yet') : sigMissing ? tr('Saved — signature missing') : tr('Saved')}
                 act={sigMissing ? <Button size="sm" data-testid="editor-doc-sign" onClick={openForm101}>{tr('Sign')}</Button> : null} />
               <PagedList items={docs} render={d => { const x = info.docExpiry[String(d.id)], cd = d.type === 'contract' ? contractDocDate(live, d) : null;
                 return <DocLine key={d.id} className="mb-1.5" doc={String(d.id)} color={x ? (x.level === 'error' ? 'var(--bad)' : 'var(--warn)') : 'var(--ok)'} icon={d.type === 'contract' ? <IconFileCertificate /> : <IconIdBadge2 />}
@@ -518,13 +518,13 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         </AccordionItem>
 
         <AccordionItem value="form101" data-sec="form101" color={colorOf([], f101Vals)}>
-          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && !w.docUrl ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && !hasForm101(w) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
           <AccordionContent {...body('form101')} className="grid gap-2.5">
             <div className="grid gap-2.5 min-[480px]:grid-cols-2 [&>*]:min-w-0">
               <Field label="סוג הכנסה (טופס 101)"><Choice id="wIncomeType" value={v.incomeType} opts={Object.entries(INCOME_LABELS)} onChange={val => set('incomeType', val)} /></Field>
               <Field label="הכנסה נוספת (טופס 101)"><Choice id="wOtherIncomeType" value={v.otherIncomeType} opts={Object.entries(OTHER_INCOME_LABELS)} onChange={val => set('otherIncomeType', val)} /></Field>
             </div>
-            <Hint tone="muted">{w.docUrl ? tr('Changing these fields (or the address, city or income type above) updates the saved Form 101 by itself.') : tr('The Form 101 PDF is built by itself when the worker is saved.')}</Hint>
+            <Hint tone="muted">{hasForm101(w) ? tr('Changing these fields (or the address, city or income type above) updates the saved Form 101 by itself.') : tr('The Form 101 PDF is built by itself when the worker is saved.')}</Hint>
             <FieldRow>
               <Button size="sm" className="justify-between" aria-expanded={spouseOpen} data-testid="editor-spouse-btn" onClick={() => setSpouseOpen(!spouseOpen)}>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap" dir="rtl"><IconHeart className="size-4" />בן/בת הזוג{spouseFilled && <IconCheck className="size-4 text-ok" data-testid="editor-spouse-filled" />}</span>{spouseOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}

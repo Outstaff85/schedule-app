@@ -79,7 +79,7 @@ export function currentContractDoc(w: Rec): {doc: Rec; date: Date} | null {
 // ── Worker document completeness ──
 // One status per worker, used by the Workers list badge, the worker card and
 // the "Documents incomplete" filter. A firm with a default contract template also expects a contract.
-//   missing — ID/passport number (workerDocId), Form 101 PDF (w.docUrl), the
+//   missing — ID/passport number (workerDocId), Form 101 PDF (hasForm101), the
 //     scan (workerHasScan: its stored pages, or the old sidecar), signature and, for an Israeli ID, the ספח page. Signature /
 //     ספח are only known for documents saved since these flags existed
 //     (w.docHasSignature / w.docExtraPages, set by aiFillForm101()); older
@@ -138,13 +138,18 @@ export function workerDocExpiryMap(w: Rec): Record<string, {level: 'error' | 'wa
   for (const d of currentDocs(w)) { const x = byKey.get(d.type + '|' + d.expiry); if (x) out[String(d.id)] = {level: x.level, text: x.text}; }
   return out;
 }
+/** Whether the worker has a stored Form 101 — its file (`docFileId`), a link kept from before N2b, or a signed set —
+ *  read from data, never from a link (N2b, docs/documents-plan.md → N2). */
+export const hasForm101 = (w: { docFileId?: unknown; docUrl?: unknown; signedAt?: unknown } | null | undefined): boolean =>
+  !!(w && (w.docFileId || w.docUrl || w.signedAt));
+
 export function workerDocStatus(w: Rec) {
   const missing: string[] = [];
   // idMissing: what a new scan supplies (the ID / Passport line's Upload); f101Missing: the Form 101 line's (it is built
   // on save, the signature drawn in the worker window — a photo supplies neither)
   const idMissing: string[] = [], f101Missing: string[] = [];
   if (!workerDocId(w as Parameters<typeof workerDocId>[0])) { missing.push(tr('ID/passport no.')); idMissing.push(tr('ID/passport no.')); }
-  if (!w.docUrl) { missing.push(tr('Form 101')); f101Missing.push(tr('Form 101')); }
+  if (!hasForm101(w)) { missing.push(tr('Form 101')); f101Missing.push(tr('Form 101')); }
   if (!workerHasScan(w)) { missing.push(tr('document scan')); idMissing.push(tr('document scan')); }
   if (w.docHasSignature === false) { missing.push(tr('signature')); f101Missing.push(tr('signature')); }
   if ((w.docType || 'israeli_id') === 'israeli_id' && w.docExtraPages === 0) { missing.push(tr('ספח (ID appendix)')); idMissing.push(tr('ספח (ID appendix)')); }

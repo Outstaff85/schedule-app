@@ -28,7 +28,7 @@ export async function workerDocsCall(body: Record<string, unknown>): Promise<Wor
     // the language picked in the app: it sets the words of the attached ID sheet
     body: JSON.stringify({ ...gsAuth(), lang: storedLanguage(), ...body }),
   });
-  if (!resp.ok || !/application\/pdf/.test(resp.headers.get('Content-Type') || '')) {
+  if (!resp.ok || /application\/json/.test(resp.headers.get('Content-Type') || '')) {
     const json = await resp.json().catch(() => null);
     throw new Error((json && json.error) || 'HTTP ' + resp.status);
   }
@@ -52,4 +52,22 @@ export function storedInclude(): DownloadInclude {
 }
 export function storeInclude(v: DownloadInclude): void {
   try { localStorage.setItem(PICKS_KEY, JSON.stringify(v)); } catch { /* not kept: the default next time */ }
+}
+
+/** One stored file of a worker opened in a new tab through the server (N2b, docs/documents-plan.md → N2: no token
+ *  link is kept): `file` — its Form 101 (`docFileId`) or a document (`docs[].fileId`) —, or `signed` — a signed
+ *  request's part. The tab is opened at once (a browser lets a tab open only on the tap itself) and given the file
+ *  when it comes; with the tab blocked the file is saved instead. Throws the server's error (the tab closed). */
+export async function openWorkerFile(body: { workerId: string; fileId: string } | { workerId: string; requestId: string; which: 'form101' | 'contract' }): Promise<void> {
+  const win = window.open('', '_blank');
+  try {
+    const r = await workerDocsCall({ action: 'fileId' in body ? 'file' : 'signed', ...body });
+    const url = URL.createObjectURL(r.blob);
+    if (win) win.location.href = url;
+    else { const a = document.createElement('a'); a.href = url; a.download = r.name; document.body.appendChild(a); a.click(); a.remove(); }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) {
+    if (win) win.close();
+    throw e;
+  }
 }

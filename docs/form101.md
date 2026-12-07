@@ -21,7 +21,7 @@ All paths call `aiFillForm101(isId, workerId, presetAssets?)`, which builds the 
 The live path reads the live globals (the scan image, `__aiPacketOtherPages`, `__wCapturedSigPng`, `__aiRescanWorkerId`) into locals before its first `await`, and only the live path clears them at its end. A background rebuild (`presetAssets`) never reads nor clears them, so a rebuild of worker B that ends while worker A is being scanned leaves A's ספח pages, signature and rescan target as they are.
 | A Form 101 field changed on an existing worker | `regenerateWorkerDoc(id)` in the background | the stored pages and signature (`loadStoredAssets(w)`, `src/manager/data/pages.ts`) — never the live globals, which may belong to another scan; when they can't be read, nothing is rebuilt |
 | — a worker with signed documents (`signedAt`) | never: `regenerateWorkerDoc` does nothing, `regenerateAllWorkerDocs` skips them, the save of the worker window rebuilds nothing, and a rescan stores only its pages — a signed Form 101 changes only by a new signing ([contracts.md](contracts.md) → Signing) | — |
-| Firm profile changed (employer block) | `regenerateAllWorkerDocs()`, one worker at a time, for workers that have `docUrl` and stored pages or a signature (`hasStoredAssets`) | the stored pages |
+| Firm profile changed (employer block) | `regenerateAllWorkerDocs()`, one worker at a time, for workers that have a stored Form 101 (`hasForm101`) and stored pages or a signature (`hasStoredAssets`) | the stored pages |
 
 The trigger fields are `FORM101_WATCHED` in `src/manager/worker.ts`, checked by `form101Changed()` in `saveWorker()` (`src/manager/worker-save.ts`, [workers.md](workers.md)). A worker window opened and closed with nothing changed saves nothing and rebuilds nothing.
 
@@ -111,12 +111,12 @@ The PDF and the scan's pages are uploaded at the same time; the progress bar run
 
 | What | Action | Stored at |
 |---|---|---|
-| PDF | `saveWorkerDoc` `{fileBase64, fileName, previousFileId, workerId}` | Storage `tenants/<t>/workers/<id>/form101/<ms>-<name>`, with a download URL |
+| PDF | `saveWorkerDoc` `{fileBase64, fileName, previousFileId, workerId}` | Storage `tenants/<t>/workers/<id>/form101/<ms>-<name>` (no download URL: opened through `worker_docs` `file`) |
 | Each scanned page (the ID card or passport first, then the other pages; not the contract's pages) | `saveScanPages()` (`src/manager/data/pages.ts`): `saveWorkerPage` per page, all at once, each shrunk to a JPEG of at most 2000 px (`pageForStorage`) | Storage `…/pages/<ms>-<index>-<kind>.jpg` (no URL); listed on the worker as `scanPages` |
 | The signature | `saveWorkerSignature`, with the pages | Storage `…/signature/<ms>-signature.png` (no URL); `sigFileId`, `sigSavedAt` |
 
 - **Pages:** stored when the save has a scan of this session (a new worker, a rescan), or a new signature, or on a rebuild of a worker still on the old sidecar (its pages are split then). A part that came from Storage unchanged (the other pages kept on a rescan, the signature not drawn again) keeps its stored file. Once the new files are up, the replaced ones and the old sidecar are deleted; a failed upload keeps what the worker had ([contracts.md](contracts.md) → Scanned pages).
-- **The worker record after a successful save:** `docUrl`, `docFileId`, `docSavedAt`, `scanPages`, `sigFileId`, `sigSavedAt`, `docHasSignature`, `docExtraPages`; `docUploadFailed` is set to `false`; `assetsFileId` (the old sidecar) is removed. These fields (and `docType`, `previousFileId`, and `docUploadFailed` on a failure) go to the worker as the list holds it after each await (`liveWorker()`), not to the object the build started with: a merged save or an HR's live list may replace every worker object while the PDF is built, and a write onto the replaced object would be lost.
+- **The worker record after a successful save:** `docFileId`, `docSavedAt`, `scanPages`, `sigFileId`, `sigSavedAt`, `docHasSignature`, `docExtraPages`; `docUploadFailed` is set to `false`; `assetsFileId` (the old sidecar) is removed. These fields (and `docType`, `previousFileId`, and `docUploadFailed` on a failure) go to the worker as the list holds it after each await (`liveWorker()`), not to the object the build started with: a merged save or an HR's live list may replace every worker object while the PDF is built, and a write onto the replaced object would be lost.
 - **Replacing the old file:** the file being replaced (`previousFileId`) is deleted after the new one is up, through `users_admin`.
 - **Failure:** any error sets `docUploadFailed = true`, which shows the UPLOAD FAILED / NO DOCUMENT badge, and a toast.
 
