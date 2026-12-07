@@ -550,7 +550,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   lg.en = await setLang('en');
   ok(lg.sheet.open && lg.sheet.all === 'English/English,עברית/Hebrew,Русский/Russian' && lg.sheet.ticked === 'en' && lg.sheet.found === 'he' && lg.sheet.none && lg.sheet.closed, 'language: the Language button opens a window with every language (own name + English), the current one ticked, a search, closes with Escape ' + JSON.stringify(lg.sheet));
   ok(lg.he.lang === 'he' && lg.he.tab === 'חשבונות' && lg.he.head === 'עובד' && lg.he.sec === 'חישוב שכר' && lg.he.period === 'השבוע' && lg.he.stored === 'he' && lg.he.selects && lg.def === 'en' && !lg.firmField, 'language: English by default; the header Language button switches to Hebrew sees Accounting in Hebrew ' + JSON.stringify(lg.he));
-  ok(lg.ru.lang === 'ru' && lg.ru.tab === 'Accounting' && lg.ru.head === 'Worker', 'language: Russian with an empty dictionary shows English ' + JSON.stringify(lg.ru));
+  ok(lg.ru.lang === 'ru' && lg.ru.tab === 'Бухгалтерия' && lg.ru.head === 'Работник' && lg.ru.sec === 'Расчёт зарплаты' && lg.ru.stored === 'ru', 'language: Russian shows Accounting in Russian ' + JSON.stringify(lg.ru));
   ok(lg.en.lang === 'en' && lg.en.tab === 'Accounting' && lg.en.sec === 'Salary Calculation' && lg.en.period === 'This Week', 'language: back to English ' + JSON.stringify(lg.en));
   // One Language button per page; the user's last choice follows them to a new device.
   await p.evaluate(() => setLanguage('he')); await sleep(1500);
