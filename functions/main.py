@@ -411,7 +411,9 @@ def _scan_stats(db, stats_ref):
     memory=options.MemoryOption.GB_1,
     cpu=1,
     concurrency=20,
-    timeout_sec=120,
+    # a Word file's prepare converts twice in a row (the file, then its sample filled in Word), each up to 110 s on a
+    # cold docx2pdf service: 300 s, so a cold start never cuts the upload off
+    timeout_sec=300,
 )
 def contract_templates(req: https_fn.Request) -> https_fn.Response:
     """Admin → Contract templates: {"action": "list" | "file" | "prepare" | "sample" | "save" |
@@ -443,7 +445,8 @@ def contract_templates(req: https_fn.Request) -> https_fn.Response:
     memory=options.MemoryOption.GB_1,
     cpu=1,
     concurrency=20,
-    timeout_sec=120,
+    # 180, not 120: a contract from a Word template waits for the docx2pdf service (a cold LibreOffice and a retry)
+    timeout_sec=180,
 )
 def sign_documents(req: https_fn.Request) -> https_fn.Response:
     """The worker's page ({"token", "action": "mine" | "view" | "sign" | "build"}, the punch link's

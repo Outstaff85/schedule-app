@@ -23,7 +23,8 @@ tenants/<t>/signRequests/<id>: workerId, hrId, status (sent → signing → sign
 withdrawn), frozen {today, pages, workerName, lang, builder}, buildErrors {form101, contract: text | None}, way, templateId / templateName / templateVersion / templatePath (the template version's own
 file, tenants/<t>/contracts/<id>/v<n>.pdf — documents plan N3; a send made before it has its own copy,
 workers/<w>/sign/<id>/contract-template.pdf, read as stored) / templateSha256 (that file's hash, checked at every
-build; none on an older send) / placed, values, form101, signDate (fixed, or None = the day of signing), seal
+build; none on an older send) / templateDocxPath / templateDocxSha256 (a Word template's version: its .docx, filled in
+Word at every build, its hash checked; absent for a PDF template and an older send) / placed, values, form101, signDate (fixed, or None = the day of signing), seal
 {signature, stamp: the firm's pictures frozen at the send (seal.py) | None, everyPage: the
 template's tick} (a send made before it has none and draws no seal), sentAt, sentBy,
 signedAt (server time), sigPath, parts {form101, contract: {path, name, size}}.
@@ -66,6 +67,7 @@ E_PAGE_DAMAGED = "A scanned page is damaged: it must be scanned again, then the 
 E_CONTRACT_BROKEN = "The contract could not be filled: check its template, then send the documents again"
 E_NOT_BUILT = "The signed documents could not be built: withdraw them and send the documents again"
 E_STILL_SAVING = "The documents are still being saved: try again in a few minutes"
+E_CONVERT_BUSY = contracts.E_CONVERT_BUSY
 
 
 def today_il():
@@ -269,13 +271,37 @@ def template_bytes(bucket, path, sha256=None):
     return tpl
 
 
-def fill_contract(bucket, path, values, placed, signature, seal, sha256=None):
-    """The contract filled from a template file → bytes. What cannot be filled is TemplateBroken (also a file whose
-    sha256 is not the one given — template_bytes); the file's own read and a Storage that does not answer are not: they
-    stay what they are (problem)."""
-    tpl = template_bytes(bucket, path, sha256)
+def template_files(bucket, path, sha256=None, docx_path=None, docx_sha256=None, tenant=None):
+    """The files a contract is built from → (the PDF's bytes or None, the .docx's bytes or None). A request frozen on a
+    Word template's .docx (templateDocxPath / templateDocxSha256) is built from the .docx alone: it must lie in its own
+    firm's templates (tenants/<tenant>/contracts/ — a request never reads another firm's file), be there and be the one
+    sent (its sha256); otherwise TemplateBroken. Without one: the PDF, as template_bytes."""
+    if docx_path:
+        if not tenant or not str(docx_path).startswith(f"tenants/{tenant}/contracts/"):
+            raise TemplateBroken("the template's Word file is not the firm's")
+        b = bucket.blob(str(docx_path))
+        if not b.exists():
+            raise TemplateBroken("the template's Word file is gone")
+        data = b.download_as_bytes()
+        if not docx_sha256 or _sha(data) != docx_sha256:
+            raise TemplateBroken("the template's Word file is not the one sent: its sha256 changed")
+        return None, data
+    return template_bytes(bucket, path, sha256), None
+
+
+def fill_contract(bucket, path, values, placed, signature, seal, sha256=None, docx_path=None, docx_sha256=None,
+                  sign_mark="signature", tenant=None, db=None):
+    """The contract filled from a template file → bytes; a Word template's from its .docx, its marks filled in Word and
+    the result turned into a PDF by the docx2pdf service (contracts.fill_template; docs/contracts.md → Word templates).
+    What cannot be filled is TemplateBroken (also a file whose sha256 is not the one given — template_files); the
+    file's own read and a Storage that does not answer are not: they stay what they are (problem); nor is a docx2pdf
+    service that did not answer now (contracts.ConvertUnavailable → E_CONVERT_BUSY: try again)."""
+    tpl, docx = template_files(bucket, path, sha256, docx_path, docx_sha256, tenant)
     try:
-        return contracts.fill(tpl, values, placed, signature, seal=seal)
+        return contracts.fill_template(tpl, values, placed, signature, seal=seal, sign_mark=sign_mark, docx=docx,
+                                       convert=lambda d: contracts.server_convert(db, d))
+    except contracts.ConvertUnavailable:
+        raise
     except Exception as e:
         raise TemplateBroken(str(e)) from e
 
@@ -301,7 +327,7 @@ def _current(db, tenant, wid):
     return best
 
 
-def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict=False, lang=None):
+def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict=False, lang=None, tenant=None, db=None):
     """One of the two documents filled for this request → (bytes, file name). A document with the signature (or strict)
     is built strictly: a signature or a page that cannot be placed stops it (a ValueError), never a signed form without it."""
     date = date or req.get("signDate") or today_il()
@@ -309,7 +335,8 @@ def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict
     if which == "contract":
         values = dict(req.get("values") or {}, sign_date=date, today=frozen.get("today") or today_il())
         data = fill_contract(bucket, req["templatePath"], values, req.get("placed"), signature, seal_mod.read_frozen(bucket, req.get("seal")),
-                             sha256=req.get("templateSha256"))
+                             sha256=req.get("templateSha256"), docx_path=req.get("templateDocxPath"),
+                             docx_sha256=req.get("templateDocxSha256"), tenant=tenant, db=db)
         name = (req.get("templateName") or "Contract") + " - " + (frozen.get("workerName") or worker.get("name") or "").strip()
         return data, re.sub(r"[\\/:*?\"<>|]", " ", name).strip() + ".pdf"
     strict = strict or bool(signature)
@@ -325,18 +352,21 @@ def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict
 
 def problem(which, e):
     """What a failed strict build of a document means, for the people who can act on it. A refusal is a ValueError (Form
-    101's pages, signature or date; a template that cannot be filled); anything else is no judgment on the documents
-    (Storage not answering): raised again, so the caller's own error says what happened."""
+    101's pages, signature or date; a template that cannot be filled); the docx2pdf service not answering now is
+    E_CONVERT_BUSY (nothing changed: try again); anything else is no judgment on the documents (Storage not answering):
+    raised again, so the caller's own error says what happened."""
+    if isinstance(e, contracts.ConvertUnavailable):
+        return E_CONVERT_BUSY
     if not isinstance(e, ValueError):
         raise e
     return E_PAGE_DAMAGED if which == "form101" else E_CONTRACT_BROKEN
 
 
-def not_ready(req, worker, bucket, build101, signature=None):
+def not_ready(req, worker, bucket, build101, signature=None, tenant=None, db=None):
     """A dry run of both documents, strict, thrown away → None, or the error that stops the send or the signature."""
     for which in WHICH:
         try:
-            _pdf(req, which, worker, bucket, build101, signature=signature, strict=True)
+            _pdf(req, which, worker, bucket, build101, signature=signature, strict=True, tenant=tenant, db=db)
         except Exception as e:
             return problem(which, e)
     return None
@@ -464,8 +494,11 @@ def run(db, bucket, claims, body, build101, server_time=None):
             return {"error": E_NO_TEMPLATE}
         if contracts.kind_of(tpl) == "client":
             return {"error": E_CLIENT_TEMPLATE}
-        # The send signs on the template version's own file (documents plan N3), with its sha256: no copy per send.
-        tpath, tsha = contracts.version_of(db, tenant, tsnap.id, tpl)
+        # The send signs on the template version's own file (documents plan N3), with its sha256: no copy per send; a
+        # Word template's version also its .docx with its sha256 (the build fills the marks in Word).
+        vf = contracts.version_files(db, tenant, tsnap.id, tpl)
+        tpath, tsha = vf["path"], vf["sha256"]
+        word = {"templateDocxPath": vf["docxPath"], "templateDocxSha256": vf["docxSha256"]} if vf["docxPath"] else {}
         if not tsha:  # a template saved before the versions: its file as it is now
             try:
                 tsha = _sha(template_bytes(bucket, tpath))
@@ -473,10 +506,10 @@ def run(db, bucket, claims, body, build101, server_time=None):
                 return {"error": E_CONTRACT_BROKEN}
         # Both documents built now and thrown away: a damaged page is the manager's to put right, before the worker signs.
         rec = seal_mod.record(db, tenant)
-        error = not_ready({"templatePath": tpath, "templateSha256": tsha, "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
-                           "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None,
-                           "seal": {"signature": (rec.get("signature") or {}).get("path"), "stamp": (rec.get("stamp") or {}).get("path"),
-                                    "everyPage": contracts.seal_every_page(tpl)}}, worker, bucket, build101)
+        error = not_ready(dict({"templatePath": tpath, "templateSha256": tsha, "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
+                                "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None,
+                                "seal": {"signature": (rec.get("signature") or {}).get("path"), "stamp": (rec.get("stamp") or {}).get("path"),
+                                         "everyPage": contracts.seal_every_page(tpl)}}, **word), worker, bucket, build101, tenant=tenant, db=db)
         if error:
             return {"error": error}
         rid = uuid.uuid4().hex[:20]
@@ -487,7 +520,7 @@ def run(db, bucket, claims, body, build101, server_time=None):
         req = {"workerId": wid, "hrId": worker.get("hrId") or None, "status": "sent",
                "way": "person" if body.get("way") == "person" else "remote",
                "templateId": tsnap.id, "templateName": tpl.get("name") or "", "templateVersion": int(tpl.get("version") or 1),
-               "templatePath": tpath, "templateSha256": tsha, "placed": tpl.get("placed") or [], "values": values, "seal": seal,
+               "templatePath": tpath, "templateSha256": tsha, **word, "placed": tpl.get("placed") or [], "values": values, "seal": seal,
                "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None, "dateFixed": bool(sign_date),
                # what the documents print about the worker (the app's printHash): a later change asks for a new signature (D4)
                "printHash": str(body.get("printHash") or "")[:40], "printPay": bool(body.get("printPay")) and may_see_pay(claims),
@@ -637,7 +670,7 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
         if req.get("status") != "sent":
             return {"error": E_NO_REQUEST}
         try:
-            data, name = _pdf(req, which, worker, bucket, build101, strict=True, lang=body.get("lang"))
+            data, name = _pdf(req, which, worker, bucket, build101, strict=True, lang=body.get("lang"), tenant=tenant, db=db)
         except Exception as e:
             return {"error": problem(which, e)}
         return {"ok": True, "pdfBase64": base64.b64encode(data).decode(), "name": name, "signDate": req.get("signDate") or today_il(),
@@ -660,7 +693,7 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
         lang = builders.sheet_lang(body.get("lang"))
         frozen = {"today": today_il(), "pages": refs, "workerName": (worker.get("name") or "").strip(), "lang": lang,
                   "builder": builders.BUILDER_VERSION if lang else "b1"}
-        error = not_ready(dict(req, frozen=frozen, signDate=date), worker, bucket, build101, signature=sig)
+        error = not_ready(dict(req, frozen=frozen, signDate=date), worker, bucket, build101, signature=sig, tenant=tenant, db=db)
         if error:
             return {"error": error}
         # two at once never share a file: the one that loses below removes its own
@@ -691,8 +724,11 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
             return {"ok": True, "part": part, "status": _finish(db, ref, bucket, tenant)}
         sig = bucket.blob(req["sigPath"]).download_as_bytes()
         try:
-            data, name = _pdf(req, which, worker, bucket, build101, signature=sig, date=req.get("signDate"))
+            data, name = _pdf(req, which, worker, bucket, build101, signature=sig, date=req.get("signDate"), tenant=tenant, db=db)
         except Exception as e:
+            if isinstance(e, contracts.ConvertUnavailable):  # the docx2pdf service did not answer: nothing kept, the next build finishes it
+                contracts.log_error(db, tenant, f"A signed contract waits for the Word conversion (request {rid}): {e}", "signing.build")
+                return {"error": E_CONVERT_BUSY}
             problem(which, e)  # a Storage that did not answer goes up as it is, with no error kept: Try again finishes it
             ref.update({"buildErrors." + which: E_NOT_BUILT})
             contracts.log_error(db, tenant, f"A signed document could not be built ({which}, request {rid}): {e}", "signing.build")

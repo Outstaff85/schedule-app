@@ -21,12 +21,18 @@ export type ContractTemplate = {
   clientId?: string | null;
   /** the firm's signature and stamp at the bottom right of every page (absent: a template saved before it — on too; only false is off) */
   sealEveryPage?: boolean;
+  /** the current version keeps its Word file (.docx): its marks are filled in Word, the text flowing as typed */
+  hasDocx?: boolean;
+  /** made from a Word file (one saved before the .docx was kept has no hasDocx: uploading it once more enables the Word fill) */
+  fromWord?: boolean;
 };
 /** The every-page seal of a template: on unless explicitly off (functions/contracts.py seal_every_page — the same rule). */
 export const sealOn = (t: Pick<ContractTemplate, 'sealEveryPage'> | null | undefined) => t?.sealEveryPage !== false;
 export type Prepared = {
   lightBase64: string; sampleBase64: string; origSize: number; lightSize: number; pictures: number[];
   marks: string[]; unknown: string[]; pages: { w: number; h: number; png: string }[]; heavy: boolean;
+  /** made from a Word file: its sample was filled in Word, and the .docx goes with the save */
+  word?: boolean;
 };
 
 /** The marks a template may carry, in the order docs/contracts.md → The marks lists them (functions/contracts.py MARKS). */
@@ -77,11 +83,14 @@ export const prepareTemplate = (b64: string, name: string, word = false, sealEve
   call<Prepared>({ action: 'prepare', [word ? 'docxBase64' : 'pdfBase64']: b64, name, sealEveryPage, kind });
 export const isWordFile = (f: File) => /\.docx$/i.test(f.name) || f.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 export const TEMPLATE_ACCEPT = 'application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-export const sampleTemplate = (pdfBase64: string, placed: Placed[], sealEveryPage = true, kind: TemplateKind = 'worker') =>
-  call<{ sampleBase64: string }>({ action: 'sample', pdfBase64, placed, sealEveryPage, kind });
+/** The sample again (a mark placed by hand, the seal tick); a Word file's own .docx (`docxBase64`) has it filled in Word. */
+export const sampleTemplate = (pdfBase64: string, placed: Placed[], sealEveryPage = true, kind: TemplateKind = 'worker', docxBase64?: string) =>
+  call<{ sampleBase64: string }>({ action: 'sample', pdfBase64, placed, sealEveryPage, kind, ...(docxBase64 ? { docxBase64 } : {}) });
+/** Saved as a new template or a new version: the light PDF, and for a Word file its .docx (kept with the version: the
+ * signings fill its marks in Word — docs/contracts.md → Word templates). */
 export const saveTemplate = (b: {
   pdfBase64: string; name: string; category?: string; placed?: Placed[]; origSize?: number; workerId?: string; replaceId?: string; sealEveryPage?: boolean;
-  kind?: TemplateKind; clientId?: string;
+  kind?: TemplateKind; clientId?: string; docxBase64?: string;
 }) => call<{ template: ContractTemplate }>({ action: 'save', ...b });
 export const updateTemplate = (id: string, ch: { name?: string; category?: string; isDefault?: boolean; sealEveryPage?: boolean }) =>
   call<{ template: ContractTemplate }>({ action: 'update', id, ...ch });

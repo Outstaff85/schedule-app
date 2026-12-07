@@ -15,7 +15,9 @@ the manager's phone (way `person`, no link).
       replaced, withdrawn), way (remote | person), templateId / templateName /
       templateVersion / templatePath (the template version's own file, tenants/<t>/contracts/<id>/v<n>.pdf —
       documents plan N3; a send made before it has its own copy under sign/<id>/, read as stored) / templateSha256
-      (that file's hash, checked at every build; none on an older send) / placed, values (the firm's
+      (that file's hash, checked at every build; none on an older send) / templateDocxPath / templateDocxSha256 (a Word
+      template's version: its .docx, tenants/<t>/contracts/<id>/v<n>.docx, filled in Word at every build, its hash
+      checked; absent for a PDF template and any send before it) / placed, values (the firm's
       and the billing marks at the send), details (the prefill), clientDetails (as
       signed), seal {signature, stamp, everyPage}, signDate, dateFixed, tokenHash,
       expiresAt (the send + 30 days), sentAt, sentBy, signedAt (server time),
@@ -169,17 +171,18 @@ def _name(req, details):
     return re.sub(r"[\\/:*?\"<>|]", " ", name).strip(" -") + ".pdf"
 
 
-def _pdf(req, bucket, details, signature=None, date=None):
+def _pdf(req, bucket, details, signature=None, date=None, tenant=None, db=None):
     """The client's contract filled → (bytes, file name): the frozen values (the firm's, what the client pays), the client's
-    details over its marks, the date, the frozen seal; the client's signature at {{client_signature}}."""
+    details over its marks, the date, the frozen seal; the client's signature at {{client_signature}}. A Word template's
+    send (templateDocxPath) is filled in Word first (signing.fill_contract; docs/contracts.md → Word templates)."""
     date = date or req.get("signDate") or signing.today_il()
-    tpl = signing.template_bytes(bucket, req["templatePath"], req.get("templateSha256"))
     values = dict(req.get("values") or {})
     for k, mark in DETAIL_MARKS.items():
         values[mark] = str((details or {}).get(k) or "")
     values.update(client_sign_date=date, sign_date=date, today=req.get("today") or signing.today_il())
-    data = contracts.fill(tpl, values, req.get("placed"), signature, seal=seal_mod.read_frozen(bucket, req.get("seal")),
-                          sign_mark="client_signature")
+    data = signing.fill_contract(bucket, req["templatePath"], values, req.get("placed"), signature, seal_mod.read_frozen(bucket, req.get("seal")),
+                                 sha256=req.get("templateSha256"), docx_path=req.get("templateDocxPath"),
+                                 docx_sha256=req.get("templateDocxSha256"), sign_mark="client_signature", tenant=tenant, db=db)
     return data, _name(req, details)
 
 
@@ -236,9 +239,11 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
             return {"error": signing.E_NO_REQUEST}
         details = dict(req.get("details") or {}, **clean_details(body.get("details")))
         try:
-            data, name = _pdf(req, bucket, details)
+            data, name = _pdf(req, bucket, details, tenant=tenant, db=db)
         except signing.TemplateBroken:
             return {"error": signing.E_CONTRACT_BROKEN}
+        except contracts.ConvertUnavailable:
+            return {"error": signing.E_CONVERT_BUSY}
         return {"ok": True, "pdfBase64": base64.b64encode(data).decode(), "name": name,
                 "signDate": req.get("signDate") or signing.today_il(), "dateFixed": bool(req.get("dateFixed")), "signed": False}
 
@@ -250,9 +255,11 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
         sig = signing._sig_bytes(body.get("signaturePng"))
         if not sig:
             return {"error": signing.E_SIG}
-        # the file it signs on, checked before anything is kept: there, and the one sent (its sha256)
+        # the file it signs on, checked before anything is kept: there, and the one sent (its sha256) — a Word template's
+        # .docx, in the firm's own templates
         try:
-            signing.template_bytes(bucket, req["templatePath"], req.get("templateSha256"))
+            signing.template_files(bucket, req["templatePath"], req.get("templateSha256"), req.get("templateDocxPath"),
+                                   req.get("templateDocxSha256"), tenant)
         except signing.TemplateBroken:
             return {"error": signing.E_CONTRACT_BROKEN}
         details = dict(req.get("details") or {}, **clean_details(body.get("details")))
@@ -280,7 +287,10 @@ def _documents(db, bucket, tenant, rid, req, body, server_time):
         sig = bucket.blob(req["sigPath"]).download_as_bytes()
         details = req.get("clientDetails") or req.get("details") or {}
         try:
-            data, name = _pdf(req, bucket, details, signature=sig, date=req.get("signDate"))
+            data, name = _pdf(req, bucket, details, signature=sig, date=req.get("signDate"), tenant=tenant, db=db)
+        except contracts.ConvertUnavailable as e:  # the docx2pdf service did not answer: nothing kept, the next build finishes it
+            contracts.log_error(db, tenant, f"A client's contract waits for the Word conversion (request {rid}): {e}", "client_signing.build")
+            return {"error": signing.E_CONVERT_BUSY}
         except signing.TemplateBroken as e:
             contracts.log_error(db, tenant, f"A client's contract could not be built (request {rid}): {e}", "client_signing.build")
             return {"error": signing.E_CONTRACT_BROKEN}
@@ -398,10 +408,15 @@ def _send(db, bucket, claims, body, tenant):
     if contracts.kind_of(tpl) != "client":
         return {"error": E_WORKER_TEMPLATE}
     # the send signs on the template version's own file and its sha256 (documents plan N3): no copy per send
-    tpath, tsha = contracts.version_of(db, tenant, tsnap.id, tpl)
+    # … and a Word template's version also on its .docx and its sha256 (the build fills the marks in Word)
+    vf = contracts.version_files(db, tenant, tsnap.id, tpl)
+    tpath, tsha = vf["path"], vf["sha256"]
+    word = {"templateDocxPath": vf["docxPath"], "templateDocxSha256": vf["docxSha256"]} if vf["docxPath"] else {}
     try:
         data = signing.template_bytes(bucket, tpath, tsha)
         tsha = tsha or signing._sha(data)  # a template saved before the versions: its file as it is now
+        if word:
+            signing.template_files(bucket, tpath, tsha, word["templateDocxPath"], word["templateDocxSha256"], tenant)
     except signing.TemplateBroken:
         return {"error": signing.E_CONTRACT_BROKEN}
     rid = uuid.uuid4().hex[:20]
@@ -417,7 +432,7 @@ def _send(db, bucket, claims, body, tenant):
     details.update(clean_details(body.get("details")))
     req = {"clientId": cid, "status": "sent", "way": "remote" if remote else "person",
            "templateId": tsnap.id, "templateName": tpl.get("name") or "", "templateVersion": int(tpl.get("version") or 1),
-           "templatePath": tpath, "templateSha256": tsha, "placed": tpl.get("placed") or [], "values": values, "details": details, "seal": seal,
+           "templatePath": tpath, "templateSha256": tsha, **word, "placed": tpl.get("placed") or [], "values": values, "details": details, "seal": seal,
            "signDate": sign_date or None, "dateFixed": bool(sign_date), "tokenHash": token_hash(token) if token else None,
            "expiresAt": expires, "sentAt": _iso(now), "sentBy": claims.get("uid", "")}
     # written only while the template is not being deleted (contracts.live_guard): a delete at this moment either finds

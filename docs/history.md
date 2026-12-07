@@ -388,3 +388,28 @@ Form 101, the signature, the ספח, the card's Saved date — are read from the
 signing. The "upload failed" status went with it: it was a stored flag of the PDF's upload, and a failed scan save now
 shows from data (no pages → "document scan"). The old files are taken off the workers by
 `scripts/migrate/unsigned_docs.py` (docs/form101.md → The migration).
+
+## Word contract templates filled in Word, not over the PDF (2026-12-07)
+
+Until then a Word template was turned into a PDF once, at upload (the docx2pdf service), the `.docx` thrown away, and
+at signing each value was drawn into that PDF over the place the mark's *text* took (`contracts.fill` / `_draw_value`:
+the mark whited out, the value written in its box). Two faults followed from the layout being fixed by the mark's name,
+not its value (owner, 2026-12-07): a value shorter than its mark left a blank the rest of the line could not close —
+"{{rate}}₪ברוטו" came out "40      ₪ברוטו", "{{pay_mode}}" as "שעתי" and a gap —, and a long mark name in a narrow
+table cell had already wrapped to the next line at conversion, so the value landed on the line under its label
+("כתובת:" / {{company_address}}, "דוא''ל:" / {{company_email}}). No drawing on the PDF can reflow the text after it.
+Now a Word template keeps its `.docx` per version, the marks are replaced in the `.docx` itself at build time
+(`functions/docxfill.py`) and only the filled file is turned into a PDF, so the text flows as typed; the pictures (the
+signatures, the stamp) and the marks placed by hand are still drawn on the converted PDF. Templates uploaded before
+keep the PDF way until their `.docx` is uploaded once more (docs/contracts.md → Word templates).
+Its review (2026-12-07) found five more points, fixed before it was merged: the Word fill's ₪ rule read the paragraph's
+text without its tabs and line breaks, so a ₪ ending the line before (a Shift+Enter) or in another column dropped the
+value's own ₪ — a tab or a break now stops the look, as the PDF stage looks only on the mark's line; a Hebrew value went
+into the Latin-typed run of its mark, which often has no complex-script size, weight or font, so it could look unlike
+its label — the run now gains the ones it lacks; the functions' token for the service was cached 50 minutes from its
+fetch, not from its own expiry, and kept after a 401, so a token the metadata server made earlier could fail every
+Word build on an instance for up to 50 minutes — it is now cached until its exp less 5 minutes and dropped on 401/403;
+a Word file's `prepare` converts twice (the file, then its sample) within `contract_templates`' 120 s — now 300 s; and
+the real-LibreOffice test's "no gap" check measured the nearest word on either side of "40", so the label one space away
+hid a gap after it — it now measures "40" to "₪ברוטו". A picture mark kept as typed can still wrap in a narrow cell
+(pre-existing, now only for pictures): a mark placed by hand is the way there.

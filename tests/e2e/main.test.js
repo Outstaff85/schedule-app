@@ -2386,6 +2386,12 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   const word = d7.find(t => t.name === 'Word contract') || {};
   ok(d7busy === 2 && (word.marks || []).includes('full_name') && (word.marks || []).includes('signature') && /\.pdf$/.test(word.fileId || ''),
     'word templates: a .docx is turned into a PDF (LibreOffice), made light and its marks found — the Hebrew line too ' + JSON.stringify(d7.map(t => ({n: t.name, m: t.marks}))));
+  // the .docx is kept beside the PDF (its marks are filled in Word at signing): v<n>.docx with its hash, the template a Word one
+  ok(/\/v1\.docx$/.test(word.docxFileId || '') && /^[0-9a-f]{64}$/.test(word.docxSha256 || '') && word.source === 'word',
+    'word templates: the .docx is kept with its version ' + JSON.stringify({d: word.docxFileId, s: word.source}));
+  // its line carries the Word chip (the PDF's none), and no "upload the .docx once" note on either
+  ok(await waitFor(p, () => document.querySelectorAll('[data-testid="contract-word"]').length === 1 && !document.querySelector('[data-testid="contract-word-note"]'), 15000),
+    'word templates: the Word chip on the Word template only, no note');
   // Client contracts (docs/contracts.md → Client contracts): a template For a client; the client window's contact fields
   // saved; Send to sign → a wa.me/972… link with the text and the link, Copy; the client's own page (/client-sign, no
   // login) — its details prefilled, one changed, the end of the contract, one signature → the signed PDF on the client and

@@ -1,3 +1,6 @@
 flask
 gunicorn
 firebase-admin
+# the functions' own Google ID token (main.check)
+google-auth
+requests
