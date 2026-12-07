@@ -15,7 +15,7 @@ export const MARK_GROUPS: { title: string; note?: string; marks: [Mark, string][
   { title: 'Worker', marks: [
     ['given', 'Given name'], ['surname', 'Surname'], ['full_name', 'Given name and surname'], ['id', 'ID or passport number'],
     ['id_type', 'ID or passport, as a word'], ['id_expiry', 'ID or passport expiry date'], ['dob', 'Date of birth'], ['sex', 'Sex'],
-    ['marital', 'Marital status'], ['phone', 'Phone'], ['address', 'Street and house number'], ['city', 'City'],
+    ['marital', 'Marital status'], ['phone', 'Phone'], ['email', 'Email'], ['address', 'Street and house number'], ['city', 'City'],
     ['full_address', 'Street, house number and city'], ['health_fund', 'Health fund'],
   ] },
   { title: 'Work', marks: [
@@ -27,7 +27,7 @@ export const MARK_GROUPS: { title: string; note?: string; marks: [Mark, string][
     ['travel', 'Travel allowance'], ['bank', 'Bank, branch and account number'],
   ] },
   { title: 'Firm', marks: [
-    ['company', 'Firm name'], ['company_address', 'Firm address'], ['company_phone', 'Firm phone'], ['deductions_file', 'Deductions file number'],
+    ['company', 'Firm name'], ['company_no', 'Firm company number'], ['company_address', 'Firm address'], ['company_phone', 'Firm phone'], ['deductions_file', 'Deductions file number'],
     ['company_signature', "Firm's signature (a picture)"], ['stamp', "Firm's stamp (a picture)"],
   ] },
   { title: "The worker's own terms", marks: [

@@ -54,7 +54,7 @@ HOUR_PERMS = ("hours", "approve", "dispute", "fix", "schedule", "export")
 HOUR_ROLES = ("hr", "supplier", "client")
 E_ROLE = "The role must be staff, supplier, hr or client"
 ADMIN_ROLES = ("tenant_admin", "superadmin")
-PROFILE_FIELDS = ("companyName", "deductionsFileNumber", "phone", "street", "streetNumber", "city")
+PROFILE_FIELDS = ("companyName", "companyNumber", "deductionsFileNumber", "phone", "street", "streetNumber", "city")
 # The UI languages a person can pick in the page header (docs/translations.md).
 LANGUAGES = ("en", "he", "ru")
 # The themes a person can pick in the account menu (docs/redesign.md → Light theme).

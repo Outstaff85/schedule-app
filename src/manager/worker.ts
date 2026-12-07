@@ -10,7 +10,7 @@ import { normDigits } from '@/scan-process/ids';
 /** The form's fields, as strings (the inputs' values). */
 export type WorkerForm = {
   docGiven: string; docSurname: string; docId: string; docExpiry: string; docSex: string;
-  maritalStatus: string; healthFund: string; docDob: string; phone: string;
+  maritalStatus: string; healthFund: string; docDob: string; phone: string; email: string;
   address: string; houseNumber: string; city: string;
   supplierId: string; hrId: string; startDate: string;
   expiryEnabled: boolean; expiryMonths: string; expiryWarnMonths: string; notes: string;
@@ -83,7 +83,7 @@ export function formOf(w: WorkerRecord): WorkerForm {
   return {
     docGiven: given, docSurname: surname, docId: workerDocId(w), docExpiry: w.docExpiry || '', docSex: w.docSex || '',
     // a new worker from a foreign passport is single unless set (owner, 2026-12-06); an Israeli ID's comes from its ספח
-    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''), healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '',
+    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''), healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '', email: String(w.email || ''),
     address: workerAddress(w), houseNumber: w.houseNumber || '', city: w.city || '',
     supplierId: w.supplierId || '', hrId: w.hrId || '',
     startDate: w.startDate || w.workStartDate || localYMD(new Date()),
@@ -131,7 +131,7 @@ export function commonFields(v: WorkerForm, o: {
   const maritalStatus = !v.maritalStatus && (spouseSurname || spouseGiven || spouseId) ? 'marital_married' : v.maritalStatus;
   const startDate = v.startDate || '';
   return {
-    name: (docGiven + ' ' + docSurname).trim(), colorIdx: o.colorIdx, phone: t(v.phone), status: o.status,
+    name: (docGiven + ' ' + docSurname).trim(), colorIdx: o.colorIdx, phone: t(v.phone), email: t(v.email), status: o.status,
     startDate, workStartDate: startDate, docSex: v.docSex || '',
     expiryEnabled: !!v.expiryEnabled, expiryMonths: parseInt(v.expiryMonths) || 9, expiryWarnMonths: parseInt(v.expiryWarnMonths) || 0,
     docId: normDocId(v.docId, o.docType), address: t(v.address), houseNumber: t(v.houseNumber), city: t(v.city), docDob: t(v.docDob), docExpiry: t(v.docExpiry), notes: t(v.notes),

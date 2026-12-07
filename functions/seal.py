@@ -108,6 +108,29 @@ def _png(im):
         im = im.resize((max(1, round(im.width * 0.8)), max(1, round(im.height * 0.8))), Image.LANCZOS)
 
 
+def _no_checkerboard(rgb):
+    """A picture whose "transparent" background is a painted checkerboard (white and light grey squares, as a
+    picture saved from a browser or an editor often is) → the same with the grey squares made white, so they go
+    with the paper instead of showing as faint squares (owner, 2026-12-07). Found by its two light neutral levels:
+    each covers a tenth of the picture at least. Any other picture is returned as it is."""
+    import numpy as np
+    a = rgb.astype(np.int16)
+    neutral = (a.max(axis=2) - a.min(axis=2) <= 6) & (a.min(axis=2) >= 150)
+    level = a.mean(axis=2).round().astype(np.int16)
+    counts = np.bincount(level[neutral].ravel(), minlength=256)
+    total = level.size
+    top = int(counts.argmax())
+    rest = counts.copy()
+    rest[max(0, top - 7):top + 8] = 0
+    second = int(rest.argmax())
+    if counts[top] < total / 10 or rest[second] < total / 10:
+        return rgb
+    grey = min(top, second)
+    out = rgb.copy()
+    out[neutral & (np.abs(level - grey) <= 6)] = 255
+    return out
+
+
 def _ink(im):
     """A photo or scan of ink on paper → RGBA with the paper transparent. The light is flattened first:
     each pixel is divided by the paper around it (the picture with its ink taken out by a max filter
@@ -123,6 +146,7 @@ def _ink(im):
         bg.alpha_composite(rgba)
         im = bg
     im = im.convert("RGB")
+    im = Image.fromarray(_no_checkerboard(np.asarray(im)), "RGB")
     if max(im.size) > 2 * OUT_PX:  # what is kept is OUT_PX at most: work on a copy twice that
         k = 2 * OUT_PX / max(im.size)
         im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)

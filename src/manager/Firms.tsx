@@ -136,6 +136,7 @@ function OwnFirm({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }) {
       <Plate data-testid="own-firm" size="lg" color={missing.length ? 'var(--warn)' : 'var(--ok)'} icon={<IconBuildingSkyscraper />}
         title={p.companyName || <span className="text-warn">{tr('Company name')} —</span>}
         sub={<span className="grid whitespace-normal">
+          {p.companyNumber ? <span>{tr('Firm company number')}: {p.companyNumber}</span> : null}
           <span>מספר תיק ניכויים: {v(p.deductionsFileNumber)}</span>
           <span>{tr('Phone')}: {v(p.phone)}</span>
           <span>{tr('Address')}: {v(addr)}</span>
@@ -180,7 +181,7 @@ function Payable({ api }: { api: ManagerBridge }) {
   );
 }
 
-const PROFILE_KEYS: (keyof FirmProfile)[] = ['companyName', 'deductionsFileNumber', 'phone', 'street', 'streetNumber', 'city'];
+const PROFILE_KEYS: (keyof FirmProfile)[] = ['companyName', 'companyNumber', 'deductionsFileNumber', 'phone', 'street', 'streetNumber', 'city'];
 const profileOf = (p: FirmProfile) => Object.fromEntries(PROFILE_KEYS.map(k => [k, String(p[k] ?? '')])) as Record<keyof FirmProfile, string>;
 
 /**
@@ -257,9 +258,10 @@ export function FirmWindow({ api }: { api: ManagerBridge }) {
       )}
       <Field label="שם המעסיק" htmlFor="fCompanyName"><Input id="fCompanyName" value={f.companyName} onChange={e => set('companyName', e.target.value)} /></Field>
       <FieldRow>
+        <Field label={tr('Firm company number')} htmlFor="fCompanyNumber"><Input id="fCompanyNumber" maxLength={20} placeholder="512345678" value={f.companyNumber} onChange={e => set('companyNumber', e.target.value)} /></Field>
         <Field label="מספר תיק ניכויים (8 ספרות)" htmlFor="fDeductions"><Input id="fDeductions" maxLength={8} inputMode="numeric" value={f.deductionsFileNumber} onChange={e => set('deductionsFileNumber', e.target.value)} /></Field>
-        <Field label="טלפון" htmlFor="fPhone"><Input id="fPhone" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
       </FieldRow>
+      <Field label="טלפון" htmlFor="fPhone"><Input id="fPhone" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
       <FieldRow>
         <Field label="רחוב" htmlFor="fStreet"><Input id="fStreet" value={f.street} onChange={e => set('street', e.target.value)} /></Field>
         <Field label="מספר בית" htmlFor="fStreetNumber"><Input id="fStreetNumber" value={f.streetNumber} onChange={e => set('streetNumber', e.target.value)} /></Field>

@@ -48,7 +48,7 @@ type Mark = { k: 'missing' | 'busy' | 'none' | 'check' | 'found'; msg?: React.Re
 const NONE = '-';
 const INPUT_ID: Record<string, string> = {
   docGiven: 'wGiven', docSurname: 'wSurname', docId: 'wDocId', docExpiry: 'wDocExpiry', docSex: 'wSex', maritalStatus: 'wMaritalStatus',
-  healthFund: 'wHealthFund', docDob: 'wDob', phone: 'wPhone', address: 'wAddress', houseNumber: 'wHouseNumber', city: 'wCity',
+  healthFund: 'wHealthFund', docDob: 'wDob', phone: 'wPhone', email: 'wEmail', address: 'wAddress', houseNumber: 'wHouseNumber', city: 'wCity',
   supplierId: 'wSupplierId', hrId: 'wHrId', startDate: 'wStartDate', expiryMonths: 'wExpiryMonths', expiryWarnMonths: 'wExpiryWarnMonths',
   notes: 'wNotes', incomeType: 'wIncomeType', otherIncomeType: 'wOtherIncomeType', spouseSurname: 'wSpouseSurname', spouseGiven: 'wSpouseGiven',
   spouseId: 'wSpouseId', spouseDob: 'wSpouseDob', spouseIncome: 'wSpouseIncome',
@@ -397,6 +397,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               {text('docDob', { label: 'תאריך לידה', placeholder: tr('DD/MM/YYYY'), date: true })}
               {text('phone', { label: 'טלפון', placeholder: '+972...' })}
             </FieldRow>
+            {text('email', { label: tr('Email'), placeholder: 'name@example.com' })}
           </AccordionContent>
         </AccordionItem>
 

@@ -44,10 +44,10 @@ from bidi.algorithm import get_display
 
 # The marks (docs/contracts.md → The marks), in the order the upload lists them.
 WORKER_MARKS = ("given", "surname", "full_name", "id", "id_type", "id_expiry", "dob", "sex", "marital",
-                "phone", "address", "city", "full_address", "health_fund")
+                "phone", "email", "address", "city", "full_address", "health_fund")
 WORK_MARKS = ("start_date", "end_date", "contract_months", "site", "supplier", "schedule")
 PAY_MARKS = ("rate", "pay_mode", "ot_rate", "shabbat_rate", "travel", "bank")
-FIRM_MARKS = ("company", "company_address", "company_phone", "deductions_file")
+FIRM_MARKS = ("company", "company_no", "company_address", "company_phone", "deductions_file")
 # The firm's signature and stamp (seal.py): pictures, drawn at their marks — the signature first, the stamp over it.
 SEAL_MARKS = ("company_signature", "stamp")
 TERMS_MARKS = ("terms_1", "terms_2", "terms_3", "terms_4", "terms_5")
@@ -68,12 +68,12 @@ HEBREW_RE = re.compile(r"[֐-׿]")
 # Made-up values for the sample PDF the admin sees on upload.
 SAMPLE_VALUES = {
     "given": "ישראל", "surname": "ישראלי", "full_name": "ישראל ישראלי", "id": "123456782", "id_type": "ת.ז.",
-    "id_expiry": "01/01/2030", "dob": "01/01/1990", "sex": "זכר", "marital": "נשוי/אה", "phone": "050-1234567",
+    "id_expiry": "01/01/2030", "dob": "01/01/1990", "sex": "זכר", "marital": "נשוי/אה", "phone": "050-1234567", "email": "worker@example.com",
     "address": "הרצל 1", "city": "חיפה", "full_address": "הרצל 1, חיפה", "health_fund": "כללית",
     "start_date": "01/01/2026", "end_date": "01/01/2027", "contract_months": "12", "site": "אתר לדוגמה",
     "supplier": "ספק לדוגמה", "schedule": "א׳–ה׳ 08:00–17:00", "rate": "40 ₪", "pay_mode": "שעתי",
     "ot_rate": "50 ₪", "shabbat_rate": "60 ₪", "travel": "22 ₪ ליום", "bank": "לאומי 10, סניף 800, חשבון 123456",
-    "company": "חברה לדוגמה בע״מ", "company_address": "הנמל 5, חיפה", "company_phone": "04-1234567",
+    "company": "חברה לדוגמה בע״מ", "company_no": "512345678", "company_address": "הנמל 5, חיפה", "company_phone": "04-1234567",
     "deductions_file": "912345678", "terms_1": "תנאי מיוחד 1", "terms_2": "תנאי מיוחד 2", "terms_3": "תנאי מיוחד 3",
     "terms_4": "תנאי מיוחד 4", "terms_5": "תנאי מיוחד 5", "sign_date": "01/01/2026", "today": "01/01/2026",
     "client_name": "לקוח לדוגמה בע״מ", "client_company_no": "512345678", "client_address": "התעשייה 3, חיפה",
@@ -351,9 +351,13 @@ def _put(page, rect, png, cache, key, keep=True, rotate=0):
         cache[key] = page.insert_image(rect, stream=png, keep_proportion=keep, rotate=rotate)
 
 
+# Every picture a contract draws (a signature, the firm's signature, the stamp) is this much larger than it was (owner, 2026-12-07).
+GROW = 7.0
+
+
 def _sign_box(rect, rtl):
-    """The box a signature fills above its mark: three lines high, at least 2.5 times as wide; anchored right in a Hebrew line."""
-    h = max(rect.height * 3, 30)
+    """The box a signature fills above its mark: three lines high (+ GROW), at least 2.5 times as wide; anchored right in a Hebrew line."""
+    h = max(rect.height * 3, 30) + GROW
     w = max(rect.width, h * 2.5)
     return pymupdf.Rect(rect.x1 - w, rect.y1 - h, rect.x1, rect.y1) if rtl else pymupdf.Rect(rect.x0, rect.y1 - h, rect.x0 + w, rect.y1)
 
@@ -363,8 +367,8 @@ def _draw_signature(page, rect, png, rtl, cache=None, key="signer"):
 
 
 def _draw_stamp(page, rect, png, cache):
-    """{{stamp}}: a square of 56–110 pt (five times the mark's height) centred on the mark."""
-    side = min(110.0, max(56.0, rect.height * 5))
+    """{{stamp}}: a square of 56–110 pt (five times the mark's height), + GROW, centred on the mark."""
+    side = min(110.0, max(56.0, rect.height * 5)) + GROW
     cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
     _put(page, pymupdf.Rect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2), png, cache, "stamp")
 
@@ -386,13 +390,15 @@ def _fit_bottom_right(box, size):
 
 def seal_boxes(page):
     """Where the every-page seal goes, in what the reader sees (page.rect: rotation taken into account) →
-    (the firm's signature box, the stamp box): bottom right, 120 × 48 pt and 80 × 80 pt on an A4, the stamp
-    over the signature's right 60 pt; scaled with the page (k = its short side / 595, 0.6–1.6)."""
+    (the firm's signature box, the stamp box): bottom right, 120 × 48 pt and 80 × 80 pt on an A4, each GROW
+    larger (the signature up and left, the stamp about its centre), the stamp over the signature's right 60 pt;
+    scaled with the page (k = its short side / 595, 0.6–1.6)."""
     W, H = page.rect.width, page.rect.height
     k = min(1.6, max(0.6, min(W, H) / 595))
     R, B = W - 28 * k, H - 22 * k
-    return (pymupdf.Rect(R - 150 * k, B - 48 * k, R - 30 * k, B),
-            pymupdf.Rect(R - 90 * k, B - 70 * k, R - 10 * k, B + 10 * k))
+    g = GROW * k
+    return (pymupdf.Rect(R - 150 * k - g, B - 48 * k - g, R - 30 * k, B),
+            pymupdf.Rect(R - 90 * k - g / 2, B - 70 * k - g / 2, R - 10 * k + g / 2, B + 10 * k + g / 2))
 
 
 def _seal_page(page, seal, cache, sizes):

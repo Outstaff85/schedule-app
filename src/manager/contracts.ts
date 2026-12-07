@@ -30,9 +30,9 @@ export type Prepared = {
 };
 
 /** The marks a template may carry, in the order docs/contracts.md → The marks lists them (functions/contracts.py MARKS). */
-export const MARKS = ['given', 'surname', 'full_name', 'id', 'id_type', 'id_expiry', 'dob', 'sex', 'marital', 'phone', 'address', 'city',
+export const MARKS = ['given', 'surname', 'full_name', 'id', 'id_type', 'id_expiry', 'dob', 'sex', 'marital', 'phone', 'email', 'address', 'city',
   'full_address', 'health_fund', 'start_date', 'end_date', 'contract_months', 'site', 'supplier', 'schedule', 'rate', 'pay_mode', 'ot_rate',
-  'shabbat_rate', 'travel', 'bank', 'company', 'company_address', 'company_phone', 'deductions_file', 'company_signature', 'stamp',
+  'shabbat_rate', 'travel', 'bank', 'company', 'company_no', 'company_address', 'company_phone', 'deductions_file', 'company_signature', 'stamp',
   'terms_1', 'terms_2', 'terms_3', 'terms_4', 'terms_5', 'signature', 'sign_date', 'today',
   'client_name', 'client_company_no', 'client_address', 'client_phone', 'client_email', 'client_signer', 'client_signer_role',
   'client_signature', 'client_sign_date', 'client_rate', 'client_pay_mode', 'client_ot_rate', 'client_shabbat_rate'] as const;
@@ -48,7 +48,7 @@ export const CLIENT_BILL_MARKS = ['client_rate', 'client_pay_mode', 'client_ot_r
 /** The marks a template of this kind leaves empty: a worker's marks in a client's contract, a client's in a worker's. */
 export function marksNotFilled(kind: TemplateKind, marks: string[]): string[] {
   const client = new Set([...CLIENT_MARKS, ...CLIENT_BILL_MARKS]);
-  const workerOnly = (m: string) => !client.has(m) && !['company', 'company_address', 'company_phone', 'deductions_file', 'company_signature', 'stamp',
+  const workerOnly = (m: string) => !client.has(m) && !['company', 'company_no', 'company_address', 'company_phone', 'deductions_file', 'company_signature', 'stamp',
     'today', 'sign_date'].includes(m);
   return marks.filter(m => (kind === 'client' ? workerOnly(m) : client.has(m)));
 }
