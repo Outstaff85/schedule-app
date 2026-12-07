@@ -60,8 +60,10 @@ function prepareInBackground(files: File[], api: Api, setPending: React.Dispatch
   setPending(list => [...list, ...items.map(({ key, name }) => ({ key, name }))]);
   void Promise.all(items.map(async it => {
     try {
-      const p = await prepareTemplate(await readFileB64(it.file), it.file.name, isWordFile(it.file), true, kind);
-      await saveTemplate({ pdfBase64: p.lightBase64, name: it.name, origSize: p.origSize, kind });
+      const b64 = await readFileB64(it.file), word = isWordFile(it.file);
+      const p = await prepareTemplate(b64, it.file.name, word, true, kind);
+      // a Word file keeps its .docx: the signings fill its marks in Word
+      await saveTemplate({ pdfBase64: p.lightBase64, name: it.name, origSize: p.origSize, kind, ...(word ? { docxBase64: b64 } : {}) });
       setPending(list => list.filter(x => x.key !== it.key));
       api.toast(tr('Template ready: {0} ({1} → {2})', { 0: it.name, 1: sizeText(p.origSize), 2: sizeText(p.lightSize) }));
       load();
@@ -111,9 +113,12 @@ export function ContractTemplatesPane({ api }: { api: Api }) {
         <span className="flex flex-wrap gap-1">{t.category && <Badge variant="default" data-testid="contract-category">{t.category}</Badge>}
         {t.isDefault && <Badge variant="ok" data-testid="contract-default">{tr('Default')}</Badge>}
         <Badge variant={kindOf(t) === 'client' ? 'info' : 'default'} data-testid="contract-kind" data-kind={kindOf(t)}>{kindOf(t) === 'client' ? tr('For a client') : tr('For a worker')}</Badge>
-        {sealOn(t) && <Badge variant="default" data-testid="contract-seal">{tr('Stamp')}</Badge>}</span>
+        {sealOn(t) && <Badge variant="default" data-testid="contract-seal">{tr('Stamp')}</Badge>}
+        {t.hasDocx && <Badge variant="default" data-testid="contract-word">{tr('Word')}</Badge>}</span>
         <span>{[sizeText(t.size), dateText(t.createdAt), tr('{0} signed', { 0: t.signedCount || 0 })].join(' · ')}</span>
         {!!t.unknown?.length && <span className="inline-flex items-center gap-1 text-warn"><IconAlertTriangle className="size-3.5" />{tr('Unknown marks: {0}', { 0: t.unknown.join(', ') })}</span>}
+        {t.fromWord && !t.hasDocx && <span className="inline-flex items-start gap-1 text-warn" data-testid="contract-word-note">
+          <IconAlertTriangle className="mt-0.5 size-3.5 shrink-0" />{tr('Made from a Word file that was not kept: upload the .docx once (Replace file) and its values will be filled in Word, without gaps.')}</span>}
       </span>}
       onOpen={() => sample(t)}
       onEdit={() => setEdit({ t, what: 'name' })}
@@ -207,23 +212,25 @@ export function UploadWindow({ file, replace, categories, api, workerId, clientI
   // the firm's signature and stamp on every page: on for a new template, a replaced one's own value
   const [sealOn, setSealOn] = React.useState(replace ? replace.sealEveryPage !== false : true); // contracts.ts sealOn: no field = on
   const sealFirst = React.useRef(sealOn);
+  // a Word file's own .docx: its samples are filled in Word, and it is kept with the template (docs/contracts.md → Word templates)
+  const docx = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
     let live = true;
-    readFileB64(file).then(b64 => prepareTemplate(b64, file.name, isWordFile(file), sealFirst.current, kindFirst.current))
+    readFileB64(file).then(b64 => { docx.current = isWordFile(file) ? b64 : undefined; return prepareTemplate(b64, file.name, isWordFile(file), sealFirst.current, kindFirst.current); })
       .then(p => { if (live) { setPrep(p); setSample(p.sampleBase64); } },
         e => { if (live) setErr(String(e?.message || e)); });
     return () => { live = false; };
   }, [file]);
   const resample = (next: Placed[], seal = sealOn, k = kind) => {
     setPlaced(next);
-    if (prep) sampleTemplate(prep.lightBase64, next, seal, k).then(r => setSample(r.sampleBase64), () => {});
+    if (prep) sampleTemplate(prep.lightBase64, next, seal, k, docx.current).then(r => setSample(r.sampleBase64), () => {});
   };
   const save = async () => {
     if (!prep || busy) return;
     setBusy(true);
     try {
       const r = await saveTemplate({ pdfBase64: prep.lightBase64, name: name.trim() || file.name, category: category.trim(), placed, origSize: prep.origSize,
-        sealEveryPage: sealOn, ...(replace ? { replaceId: replace.id } : { kind }), ...(workerId ? { workerId } : {}), ...(clientId ? { clientId } : {}) });
+        sealEveryPage: sealOn, ...(docx.current ? { docxBase64: docx.current } : {}), ...(replace ? { replaceId: replace.id } : { kind }), ...(workerId ? { workerId } : {}), ...(clientId ? { clientId } : {}) });
       api.toast(tr('Template saved'));
       onSaved(r.template);
     } catch (e: any) { api.toast(tr(String(e?.message || e))); setBusy(false); }

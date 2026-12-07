@@ -31,6 +31,12 @@ none is (if_generation_match=0). A new version leaves the old one's file; the te
 files; one someone signed on (signed_on) is soft — `deletedAt`, `isDefault: false`, the record and every version's file
 kept, the `deletedAt` filters hiding it everywhere. `signedCount` counts the contracts signed on it (count_signed).
 A send signs on its version's own file (version_of; documents plan N3) — no copy per send.
+
+Word templates (docs/contracts.md → Word templates): a .docx is turned into a PDF at upload by the docx2pdf service
+(convert_docx, with the admin's own token) for the preview, the marks and the hand-placed marks, and kept beside it per
+version (v<n>.docx, docxFileId / docxSha256 on the version and the record). A build on it fills the marks in the .docx
+(docxfill.py) and converts the filled file with the functions' own identity (server_convert), then fill() draws the
+pictures on that PDF (fill_template). A failure of the service is ConvertUnavailable (E_CONVERT_BUSY: try again).
 """
 
 import base64
@@ -629,7 +635,31 @@ def _placed(lst):
 def _public(doc_id, d):
     keys = ("name", "category", "isDefault", "size", "origSize", "pages", "createdAt", "updatedAt", "version",
             "marks", "unknown", "placed", "workerId", "clientId", "signedCount", "pictures")
-    return dict({k: d.get(k) for k in keys if k in d}, id=doc_id, kind=kind_of(d), sealEveryPage=seal_every_page(d))
+    # hasDocx: the current version keeps its .docx (filled in Word); fromWord: made from a Word file — one saved before
+    # the .docx was kept shows a note in Admin → Contract templates (upload it once again)
+    return dict({k: d.get(k) for k in keys if k in d}, id=doc_id, kind=kind_of(d), sealEveryPage=seal_every_page(d),
+                hasDocx=bool(d.get("docxFileId")), fromWord=bool(d.get("docxFileId")) or d.get("source") == "word")
+
+
+def made_by_word(pdf):
+    """A PDF that Word or LibreOffice made (its producer or creator says so): a template saved before the .docx was kept."""
+    try:
+        meta = _open(pdf).metadata or {}
+    except Exception:
+        return False
+    who = (str(meta.get("producer") or "") + " " + str(meta.get("creator") or "")).lower()
+    return "libreoffice" in who or "word" in who
+
+
+def _learn_source(col, bucket, tid, x):
+    """A template saved before `source` was written: from its PDF's producer, once (written back). Never stops the list."""
+    try:
+        b = bucket.blob(str(x.get("fileId") or ""))
+        src = "word" if x.get("fileId") and b.exists() and made_by_word(b.download_as_bytes()) else "pdf"
+        col.document(tid).update({"source": src})
+        return dict(x, source=src)
+    except Exception:
+        return x
 
 
 def _firm_of_kind(x, kind):
@@ -650,6 +680,16 @@ def _sizes(a, b):
 
 
 E_NO_DOCX = "Word files can't be converted yet — in Word, save it as PDF and upload that"
+E_BAD_DOCX = "This Word file could not be read"
+E_CONVERT_BUSY = "The contract could not be made right now — try again in a minute"
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MAX_DOCX = 20 * 1024 * 1024  # the docx2pdf service's own limit
+
+
+class ConvertUnavailable(RuntimeError):
+    """The docx2pdf service did not make the PDF now (not reached, busy, refused us, too slow). Not a ValueError on
+    purpose: it is no judgment on the template — signing.problem does not call the contract broken, and the request
+    stays as it was, retryable (E_CONVERT_BUSY)."""
 
 
 def docx_service_url(db):
@@ -660,60 +700,281 @@ def docx_service_url(db):
         return ""
 
 
-def convert_docx(db, data, authorization):
-    """A .docx to PDF through the docx2pdf service (D7), with the caller's own ID token; raises ValueError."""
+_tokens = {}  # audience → (ID token, the time it is used until): the functions' own identity, reused for 50 minutes at most
+_tokens_lock = __import__("threading").Lock()
+TOKEN_TTL_S = 50 * 60
+TOKEN_MARGIN_S = 5 * 60  # a token is not reused in the last 5 minutes before its own expiry (exp)
+
+
+def _token_exp(token):
+    """The ID token's own expiry (its exp claim, seconds), or None when it cannot be read. Read only, not verified:
+    it only bounds how long this process reuses a token it fetched itself."""
     import json as _json
+    try:
+        part = token.split(".")[1]
+        return float(_json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)).decode("utf-8"))["exp"])
+    except Exception:
+        return None
+
+
+def _drop_token(audience):
+    """Forget the cached token for this audience (the service refused it): the next call fetches a new one."""
+    with _tokens_lock:
+        _tokens.pop(audience, None)
+
+
+METADATA_IDENTITY = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
+
+
+def _server_id_token(audience):
+    """An ID token of the functions' own service account for the docx2pdf service's address (its audience): from the
+    metadata server on Google Cloud, else (a PC with a key file) google.oauth2.id_token. Cached per audience for
+    TOKEN_TTL_S at most and never past its own exp less TOKEN_MARGIN_S (the metadata server may hand back a token it made
+    earlier); dropped when the service refuses it (convert_docx). Never logged."""
+    import urllib.parse
     import urllib.request
-    url = docx_service_url(db)
-    if not url:
-        raise ValueError(E_NO_DOCX)
+    now = time.time()
+    with _tokens_lock:
+        hit = _tokens.get(audience)
+        if hit and now < hit[1]:
+            return hit[0]
+    try:
+        req = urllib.request.Request(METADATA_IDENTITY + "?" + urllib.parse.urlencode({"audience": audience, "format": "full"}),
+                                     headers={"Metadata-Flavor": "Google"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            token = r.read().decode("utf-8").strip()
+    except Exception:
+        try:
+            import google.auth.transport.requests
+            import google.oauth2.id_token
+            token = google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(), audience)
+        except Exception as e:
+            raise ConvertUnavailable("no identity for the docx2pdf service: " + type(e).__name__) from None
+    until = now + TOKEN_TTL_S
+    exp = _token_exp(token)
+    if exp is not None:
+        until = min(until, exp - TOKEN_MARGIN_S)
+    if until > now:
+        with _tokens_lock:
+            _tokens[audience] = (token, until)
+    return token
+
+
+CONVERT_TRIES = 3
+CONVERT_BACKOFF_S = (1, 3)
+CONVERT_TIMEOUT_S = 60
+CONVERT_DEADLINE_S = 100
+RETRY_STATUS = (401, 403, 429, 500, 502, 503, 504)  # 401/403: the service not yet letting the functions in (deploy order)
+
+
+def _post(url, data, authorization, timeout):
+    """One call of the service → (HTTP status, its JSON answer or None)."""
+    import json as _json
+    import urllib.error
+    import urllib.request
     req = urllib.request.Request(url, data=_json.dumps({"docxBase64": base64.b64encode(data).decode()}).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": authorization or ""}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=110) as r:
-            out = _json.loads(r.read().decode("utf-8"))
-    except Exception as e:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, _json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
         try:
-            out = _json.loads(e.read().decode("utf-8"))  # an HTTP error with the service's reason
+            return e.code, _json.loads(e.read().decode("utf-8"))
         except Exception:
+            return e.code, None
+
+
+def convert_docx(db, data, authorization=None, post=None, sleep=time.sleep, token=None):
+    """A .docx to PDF through the docx2pdf service (D7).
+
+    With `authorization` (an admin's upload, sample or file sample in Admin → Contract templates): the caller's own ID
+    token is forwarded, one call, and every failure is a ValueError with the reason (E_NO_DOCX before the service is
+    deployed) — as before.
+
+    Without it (a build: a worker's or a client's signing, a move — often on a token page, with no admin login): the
+    functions' own service identity (_server_id_token), which the service admits by its ALLOWED_INVOKERS. Up to
+    CONVERT_TRIES calls (1 s, then 3 s apart) on a busy or unreachable service, each CONVERT_TIMEOUT_S, all within
+    CONVERT_DEADLINE_S; still nothing → ConvertUnavailable (E_CONVERT_BUSY: try again). The service's own refusal of
+    the file (HTTP 400: LibreOffice could not convert it) is a ValueError — the template is broken.
+    post / sleep / token: stand-ins for the tests."""
+    url = docx_service_url(db)
+    post = post or _post
+    if authorization is not None:
+        if not url:
+            raise ValueError(E_NO_DOCX)
+        try:
+            status, out = post(url, data, authorization, 110)
+        except Exception as e:
             raise ValueError("Converting the Word file failed: " + str(e)[:200])
-    if not out.get("ok"):
-        raise ValueError(out.get("error") or "Converting the Word file failed")
-    return base64.b64decode(out["pdfBase64"])
+        out = out or {}
+        if not out.get("ok"):
+            raise ValueError(out.get("error") or "Converting the Word file failed")
+        return base64.b64decode(out["pdfBase64"])
+    if not url:
+        raise ConvertUnavailable("the docx2pdf service's address is not written")
+    start, why = time.monotonic(), ""
+    for attempt in range(CONVERT_TRIES):
+        if attempt:
+            pause = CONVERT_BACKOFF_S[min(attempt - 1, len(CONVERT_BACKOFF_S) - 1)]
+            if time.monotonic() - start + pause >= CONVERT_DEADLINE_S:
+                break
+            sleep(pause)
+        left = CONVERT_DEADLINE_S - (time.monotonic() - start)
+        if left <= 1:
+            break
+        audience = url.rstrip("/")  # the audience: the service's own address
+        try:
+            bearer = "Bearer " + (token or _server_id_token)(audience)
+            status, out = post(url, data, bearer, min(CONVERT_TIMEOUT_S, left))
+        except ConvertUnavailable as e:
+            why = str(e)
+            continue
+        except Exception as e:  # not reached, timed out
+            why = type(e).__name__ + ": " + str(e)[:120]
+            continue
+        out = out or {}
+        if status == 200 and out.get("ok") and out.get("pdfBase64"):
+            return base64.b64decode(out["pdfBase64"])
+        if status in (401, 403):  # the token refused (expired, or the service not yet letting the functions in): a new one next
+            _drop_token(audience)
+        reason = str(out.get("error") or "")
+        if status == 400 and "too long" not in reason:
+            raise ValueError("The Word template could not be converted: " + reason[:200])
+        why = "HTTP " + str(status) + (" " + reason[:120] if reason else "")
+        if status not in RETRY_STATUS and status != 400:
+            break
+    raise ConvertUnavailable("the docx2pdf service did not convert: " + why)
 
 
-def new_version(ref, bucket, tenant, tid, data, n, rec, now, uid, tries=20):
+# The functions' own converter for the builds (a .docx → PDF bytes): None = the docx2pdf service with the functions'
+# identity. The tests and the browser tests' server set a stand-in (set_converter).
+_converter = None
+
+
+def set_converter(fn):
+    global _converter
+    _converter = fn
+
+
+def server_convert(db, data):
+    """A build's conversion: the stand-in when one is set, else the service with the functions' own identity."""
+    return (_converter or (lambda d: convert_docx(db, d)))(data)
+
+
+# The PDFs made from filled .docx files, by the filled file's sha256, in this process only: the send's dry run, the
+# worker's views, the sign gate and the build that follows convert the same filled file once on an instance.
+_pdf_cache = __import__("collections").OrderedDict()
+_pdf_cache_lock = __import__("threading").Lock()
+CACHE_ITEMS = 8
+CACHE_BYTES = 40 * 1024 * 1024
+
+
+def _cached_convert(filled, convert):
+    key = hashlib.sha256(filled).hexdigest()
+    with _pdf_cache_lock:
+        if key in _pdf_cache:
+            _pdf_cache.move_to_end(key)
+            return _pdf_cache[key]
+    pdf = convert(filled)
+    with _pdf_cache_lock:
+        _pdf_cache[key] = pdf
+        _pdf_cache.move_to_end(key)
+        while len(_pdf_cache) > CACHE_ITEMS or (len(_pdf_cache) > 1 and sum(len(v) for v in _pdf_cache.values()) > CACHE_BYTES):
+            _pdf_cache.popitem(last=False)
+    return pdf
+
+
+def word_keep(sign_mark="signature"):
+    """The marks a Word fill leaves as typed: the pictures the PDF stage draws — the signer's own signature mark and the
+    firm's signature and stamp. Every other mark is text; a picture mark of the other signer ({{signature}} in a
+    client's contract, {{client_signature}} in a worker's) is emptied, as the PDF stage leaves it blank."""
+    return {sign_mark} | set(SEAL_MARKS)
+
+
+def fill_template(pdf, values, placed=None, signature=None, seal=None, sign_mark="signature", docx=None, convert=None):
+    """A contract filled → PDF bytes. Without a .docx: fill(pdf, …), exactly as always. With the template's .docx (a Word
+    template, docs/contracts.md → Word templates): its text marks filled in Word (docxfill.fill_docx; the ₪ rule; the
+    picture marks left), turned into a PDF (convert — the docx2pdf service; the same filled file converted once per
+    process), then fill() on that PDF with the same values: it draws the signature, the firm's signature and stamp at
+    their marks, the every-page seal and the marks placed by hand (a text mark the Word fill could not reach is still
+    filled the PDF way). A ValueError for a .docx that cannot be read; ConvertUnavailable when the service did not
+    answer."""
+    if not docx:
+        return fill(pdf, values, placed, signature, seal=seal, sign_mark=sign_mark)
+    import docxfill
+    filled, _ = docxfill.fill_docx(docx, values or {}, word_keep(sign_mark), MARKS)
+    out = _cached_convert(filled, convert)
+    return fill(out, values, placed, signature, seal=seal, sign_mark=sign_mark)
+
+
+def check_docx(data):
+    """A .docx kept with a template must be one the build can fill: a Word file, 20 MB at most, its parts readable."""
+    import docxfill
+    if not data or len(data) > MAX_DOCX or not docxfill.is_docx(data):
+        raise ValueError(E_BAD_DOCX)
+    try:
+        docxfill.fill_docx(data, SAMPLE_VALUES, word_keep(), MARKS)
+    except ValueError:
+        raise ValueError(E_BAD_DOCX)
+
+
+def new_version(ref, bucket, tenant, tid, data, n, rec, now, uid, tries=20, docx=None):
     """Writes version n (or the next free one) of template tid: its record with create() — two saves at once never
-    get the same number — then its file, uploaded only where none is. Returns (n, the file's path)."""
+    get the same number — then its file, uploaded only where none is, and, for a Word template, its .docx beside it
+    (v<n>.docx, its sha256 on the version: the build fills the marks in it). Returns (n, the PDF's path, the .docx's
+    path or None). An upload that fails leaves nothing: what was uploaded and the version record are removed."""
     sha = hashlib.sha256(data).hexdigest()
+    docx_sha = hashlib.sha256(docx).hexdigest() if docx else None
     for _ in range(tries):
         vref = ref.collection("versions").document(str(n))
         path = f"tenants/{tenant}/contracts/{tid}/v{n}.pdf"
+        dpath = f"tenants/{tenant}/contracts/{tid}/v{n}.docx" if docx else None
+        extra = {"docxFileId": dpath, "docxSha256": docx_sha} if docx else {}
         try:
-            vref.create(dict(rec, fileId=path, sha256=sha, createdAt=now, createdBy=uid))
+            vref.create(dict(rec, fileId=path, sha256=sha, createdAt=now, createdBy=uid, **extra))
         except Exception as e:  # taken (AlreadyExists): the next number
             if "exist" not in str(e).lower() and type(e).__name__ not in ("AlreadyExists", "Conflict"):
                 raise
             n += 1
             continue
+        up = []
         try:
             bucket.blob(path).upload_from_string(data, content_type="application/pdf", if_generation_match=0)
+            up.append(path)
+            if docx:
+                bucket.blob(dpath).upload_from_string(docx, content_type=DOCX_TYPE, if_generation_match=0)
+                up.append(dpath)
         except Exception:
+            for p in up:  # nothing half-stored: this version's own files go with its record
+                try:
+                    bucket.blob(p).delete()
+                except Exception:
+                    pass
             vref.delete()  # its number is free again; nothing points at a missing file
             raise
-        return n, path
+        return n, path, dpath
     raise RuntimeError("No free version number")
 
 
-def version_of(db, tenant, template_id, tpl):
-    """The file a send signs on (documents plan N3): the template's current version, `versions/<n>` → (its path, its
-    sha256, or None for a template saved before the versions, whose file is its record's `fileId`). The send points at
-    this file, never a copy of it: a version's file is never replaced, and kept while anyone signed on it (signed_on)."""
+def version_files(db, tenant, template_id, tpl):
+    """The files a send signs on (documents plan N3): the template's current version, `versions/<n>` → {path, sha256,
+    docxPath, docxSha256} — the PDF, and for a Word template its .docx (None for a PDF template and a Word template
+    saved before the .docx was kept). A template saved before the versions has no version record: its record's
+    `fileId` (sha256 None). The send points at these files, never a copy: a version's files are never replaced, and
+    kept while anyone signed on them (signed_on)."""
     n = int(tpl.get("version") or 1)
     v = (db.collection("tenants").document(tenant).collection("contractTemplates").document(str(template_id))
          .collection("versions").document(str(n)).get())
-    vd = (v.to_dict() or {}) if v.exists else {}
-    return vd.get("fileId") or tpl.get("fileId"), vd.get("sha256") or None
+    vd = (v.to_dict() or {}) if v.exists else None
+    src = vd if vd is not None else tpl
+    return {"path": (vd or {}).get("fileId") or tpl.get("fileId"), "sha256": (vd or {}).get("sha256") or None,
+            "docxPath": src.get("docxFileId") or None, "docxSha256": src.get("docxSha256") or None}
+
+
+def version_of(db, tenant, template_id, tpl):
+    """version_files' PDF alone → (its path, its sha256 or None)."""
+    f = version_files(db, tenant, template_id, tpl)
+    return f["path"], f["sha256"]
 
 
 def live_guard(db, tenant, template_id, path):
@@ -763,7 +1024,7 @@ def count_signed(db, tenant, template_id):
 def run(db, bucket, claims, body, authorization="", docx=None):
     """One action of the `contract_templates` function. claims: the caller's verified token claims;
     authorization: the caller's own "Bearer <ID token>", forwarded to the docx2pdf service for a Word file
-    (docx: a stand-in converter for the tests)."""
+    (docx: a stand-in converter for the tests — it then makes every conversion of this call)."""
     action = str(body.get("action") or "")
     role = claims.get("role")
     tenant = body.get("asTenantId") if role == "superadmin" else claims.get("tenantId")
@@ -771,6 +1032,9 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         return {"error": E_NO_FIRM}
     col = db.collection("tenants").document(tenant).collection("contractTemplates")
     manage = role in MANAGE_ROLES
+
+    def admin_convert(d):  # an upload's conversion: the admin's own token, as the service has always taken it
+        return (docx or (lambda x: convert_docx(db, x, authorization or "")))(d)
 
     import seal as seal_mod
     if action in seal_mod.ACTIONS:  # the firm's signature and stamp (seal.py)
@@ -792,6 +1056,8 @@ def run(db, bucket, claims, body, authorization="", docx=None):
                 continue
             if x.get("clientId") and x.get("clientId") != body.get("clientId"):
                 continue
+            if manage and not x.get("source") and not x.get("docxFileId"):
+                x = _learn_source(col, bucket, d.id, x)
             rows.append(_public(d.id, x))
         rows.sort(key=lambda r: (str(r.get("category") or ""), str(r.get("name") or "")))
         rec = seal_mod.record(db, tenant)
@@ -805,9 +1071,20 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         d = snap.to_dict()
         data = bucket.blob(d["fileId"]).download_as_bytes()
         if body.get("sample"):
-            data = fill(data, SAMPLE_VALUES, d.get("placed"), sample_signature(),
-                        seal=sample_seal(db, bucket, tenant, seal_every_page(d), real_ok=manage or seal_mod.may_firm_sign(claims)),
-                        sign_mark=sign_mark_of(kind_of(d)))
+            word = None
+            if d.get("docxFileId"):  # a Word template: its sample filled in Word, as its contracts are
+                b = bucket.blob(d["docxFileId"])
+                word = b.download_as_bytes() if b.exists() else b""
+                if not word or (d.get("docxSha256") and hashlib.sha256(word).hexdigest() != d["docxSha256"]):
+                    return {"error": E_BAD_DOCX}
+            # an admin's own token reaches the service; any other manager login's sample goes as the functions' own identity
+            conv = admin_convert if manage else (docx or (lambda x: server_convert(db, x)))
+            try:
+                data = fill_template(data, SAMPLE_VALUES, d.get("placed"), sample_signature(),
+                                     seal=sample_seal(db, bucket, tenant, seal_every_page(d), real_ok=manage or seal_mod.may_firm_sign(claims)),
+                                     sign_mark=sign_mark_of(kind_of(d)), docx=word, convert=conv)
+            except ConvertUnavailable:
+                return {"error": E_CONVERT_BUSY}
         return {"ok": True, "pdfBase64": base64.b64encode(data).decode(), "name": d.get("name")}
 
     if not manage:
@@ -816,10 +1093,11 @@ def run(db, bucket, claims, body, authorization="", docx=None):
     if action == "prepare":
         data = _b64(body.get("pdfBase64"))
         name = _clean(body.get("name"), 120) or "contract"
+        raw = None
         try:
             if body.get("docxBase64"):  # a Word file (D7): turned into a PDF first, then the same way
                 raw = _b64(body.get("docxBase64"))
-                data = (docx or (lambda d: convert_docx(db, d, authorization)))(raw)
+                data = admin_convert(raw)
             out, info = light(data)
         except ValueError as e:
             log_error(db, tenant, "Contract template not made light: " + str(e) + " — " + name + " (" + _sizes(len(data), len(data)) + ")",
@@ -830,18 +1108,32 @@ def run(db, bucket, claims, body, authorization="", docx=None):
                       + (" — " + ", ".join(info["heavyReasons"]) if info["heavyReasons"] else ""), "contracts.prepare")
         doc = _open(out)
         placed = _placed(body.get("placed"))
-        sample = fill(out, SAMPLE_VALUES, placed, sample_signature(), seal=sample_seal(db, bucket, tenant, seal_every_page(body)),
-                      sign_mark=sign_mark_of(kind_of(body)))
+        # a Word file's sample is filled in Word, as its contracts will be (the .docx is kept with it on save)
+        try:
+            sample = fill_template(out, SAMPLE_VALUES, placed, sample_signature(), seal=sample_seal(db, bucket, tenant, seal_every_page(body)),
+                                   sign_mark=sign_mark_of(kind_of(body)), docx=raw, convert=admin_convert)
+        except ValueError as e:
+            if raw is None:
+                raise
+            log_error(db, tenant, "Contract template's Word sample not made: " + str(e) + " — " + name, "contracts.prepare")
+            return {"error": str(e)}
         return {"ok": True, "lightBase64": base64.b64encode(out).decode(), "sampleBase64": base64.b64encode(sample).decode(),
                 "origSize": info["origSize"], "lightSize": info["lightSize"], "pictures": info["pictures"],
                 "marks": sorted({f["mark"] for f in info["found"]}, key=MARKS.index), "unknown": info["unknown"],
-                "pages": previews(doc), "heavy": info["heavy"]}
+                "pages": previews(doc), "heavy": info["heavy"], "word": raw is not None}
 
     if action == "sample":
         data = _b64(body.get("pdfBase64"))
         _open(data)
-        sample = fill(data, SAMPLE_VALUES, _placed(body.get("placed")), sample_signature(),
-                      seal=sample_seal(db, bucket, tenant, seal_every_page(body)), sign_mark=sign_mark_of(kind_of(body)))
+        word = _b64(body.get("docxBase64")) if body.get("docxBase64") else None  # a Word file: filled in Word, as on save
+        try:
+            sample = fill_template(data, SAMPLE_VALUES, _placed(body.get("placed")), sample_signature(),
+                                   seal=sample_seal(db, bucket, tenant, seal_every_page(body)), sign_mark=sign_mark_of(kind_of(body)),
+                                   docx=word, convert=admin_convert)
+        except ValueError as e:
+            if word is None:
+                raise
+            return {"error": str(e)}
         return {"ok": True, "sampleBase64": base64.b64encode(sample).decode()}
 
     if action == "save":
@@ -853,6 +1145,12 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         except ValueError as e:
             return {"error": str(e)}
         found, unknown = find_marks(doc)
+        word = _b64(body.get("docxBase64")) if body.get("docxBase64") else None
+        if word is not None:  # a Word template keeps its .docx: the build fills its marks in Word
+            try:
+                check_docx(word)
+            except ValueError as e:
+                return {"error": str(e)}
         placed = _placed(body.get("placed"))
         name = _clean(body.get("name"), 120) or "contract"
         category = _clean(body.get("category"), 60)
@@ -877,16 +1175,20 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         now_rec = {"size": len(data), "pages": doc.page_count,
                    "marks": sorted({f["mark"] for f in found} | {p["mark"] for p in placed}, key=MARKS.index),
                    "unknown": unknown, "placed": placed, "pictures": picture_pages(doc)}
-        n, path = new_version(ref, bucket, tenant, tid, data, int((old or {}).get("version") or 0) + 1, now_rec, now,
-                              claims.get("uid", ""))
+        n, path, dpath = new_version(ref, bucket, tenant, tid, data, int((old or {}).get("version") or 0) + 1, now_rec, now,
+                                     claims.get("uid", ""), docx=word)
         rec = dict(now_rec, name=name if not old or body.get("name") else old.get("name"), fileId=path,
-                   origSize=int(body.get("origSize") or len(data)), updatedAt=now, version=n)
+                   origSize=int(body.get("origSize") or len(data)), updatedAt=now, version=n,
+                   # the current version's .docx (a PDF replacing a Word file: none), and where the file came from
+                   docxFileId=dpath, docxSha256=hashlib.sha256(word).hexdigest() if word else None,
+                   source="word" if word else "pdf")
         if old:
             if "sealEveryPage" in body:  # a new version keeps the old one's tick unless it sends its own
                 rec["sealEveryPage"] = bool(body.get("sealEveryPage"))
             cur = (ref.get().to_dict() or {})
             if int(cur.get("version") or 0) > n:  # a save at the same moment took a later number: it stays the current one
-                rec.pop("version"); rec.pop("fileId")
+                for k in ("version", "fileId", "docxFileId", "docxSha256", "source"):
+                    rec.pop(k)
             ref.update(rec)  # the old version's file is kept (versions/<n-1>)
         else:
             # the first firm template of a category is its default — within its kind (a worker's and a client's are apart)
@@ -948,12 +1250,13 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         client_signing.withdraw_on_template(db, tenant, snap.id)
         if not signed_on(db, tenant, snap.id):
             for v in ref.collection("versions").stream():
-                f = (v.to_dict() or {}).get("fileId")
+                for f in ((v.to_dict() or {}).get("fileId"), (v.to_dict() or {}).get("docxFileId")):
+                    if f and bucket.blob(f).exists():
+                        bucket.blob(f).delete()
+                ref.collection("versions").document(v.id).delete()
+            for f in (d.get("fileId"), d.get("docxFileId")):
                 if f and bucket.blob(f).exists():
                     bucket.blob(f).delete()
-                ref.collection("versions").document(v.id).delete()
-            if d.get("fileId") and bucket.blob(d["fileId"]).exists():
-                bucket.blob(d["fileId"]).delete()
             ref.delete()
         if d.get("isDefault") and not d.get("workerId") and not d.get("clientId"):
             for o in col.stream():

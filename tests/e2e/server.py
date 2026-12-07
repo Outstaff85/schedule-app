@@ -20,6 +20,8 @@ sys.path.append(os.path.join(_HERE, '..', '..', 'functions'))
 import contracts as _contracts, gate as _gate
 sys.path.append(os.path.join(_HERE, '..', '..', 'services', 'docx2pdf'))
 import convert as _docx2pdf
+# a contract built from a Word template (the signings, docs/contracts.md → Word templates): the same conversion
+_contracts.set_converter(_docx2pdf.convert)
 def contract_templates(request):
     body = request.get_json(silent=True, force=True) or {}
     if body.get('ping') is True:

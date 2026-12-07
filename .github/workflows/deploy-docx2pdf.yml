@@ -1,9 +1,11 @@
 name: Deploy the docx2pdf service
 
 # Word contract templates (docs/contracts.md → Word templates, D7): LibreOffice (headless) in a small
-# Cloud Run service. One conversion per instance (concurrency 1, cpu 1), up to 5 instances side by side
-# (max-instances 5), none while idle (min-instances 0). Its address goes to Firestore appConfig/docx2pdf,
-# where the contract_templates function reads it. The deploy's service account needs Cloud Run Admin,
+# Cloud Run service. One conversion per instance (concurrency 1, cpu 1), up to 10 instances side by side
+# (max-instances 10: the signings convert too), none while idle (min-instances 0). Its address goes to Firestore
+# appConfig/docx2pdf, where the functions read it. ALLOWED_INVOKERS: the service account the functions run as
+# (sign_documents'), the one identity besides a firm's admin the service lets in (a contract built at signing).
+# The deploy's service account needs Cloud Run Admin, Cloud Functions Viewer (to read that account — without it, the project's App Engine and Compute Engine default accounts are written),
 # Cloud Build Editor, Artifact Registry Administrator (the first deploy creates the image repository) and Service Account User (the owner grants them once).
 on:
   push:
@@ -30,8 +32,21 @@ jobs:
       - name: Deploy to Cloud Run
         id: deploy
         run: |
+          # the functions' own service account: the builds call as it. Read from sign_documents; when that cannot be read,
+          # the project's two default accounts — the App Engine default the firebase CLI runs the functions as
+          # (schedule-odinson@appspot, see deploy-functions.yml) and the Compute Engine default —, both this project's own
+          SA=$(gcloud functions describe sign_documents --gen2 --region europe-west3 --project schedule-odinson \
+            --format='value(serviceConfig.serviceAccountEmail)' 2>/dev/null || true)
+          if [ -z "$SA" ]; then
+            SA="schedule-odinson@appspot.gserviceaccount.com"
+            NUM=$(gcloud projects describe schedule-odinson --format='value(projectNumber)' 2>/dev/null || true)
+            if [ -n "$NUM" ]; then SA="$SA,$NUM-compute@developer.gserviceaccount.com"; fi
+          fi
+          echo "ALLOWED_INVOKERS=$SA"
+          # "^;^": the list's own commas are not taken as gcloud's separators between variables (gcloud topic escaping)
           gcloud run deploy docx2pdf --source services/docx2pdf --project schedule-odinson --region europe-west3 \
-            --allow-unauthenticated --concurrency 1 --cpu 1 --memory 1Gi --max-instances 5 --min-instances 0 --timeout 120 --quiet
+            --allow-unauthenticated --concurrency 1 --cpu 1 --memory 1Gi --max-instances 10 --min-instances 0 --timeout 120 \
+            --set-env-vars "^;^ALLOWED_INVOKERS=$SA" --quiet
           echo "url=$(gcloud run services describe docx2pdf --project schedule-odinson --region europe-west3 --format='value(status.url)')" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:

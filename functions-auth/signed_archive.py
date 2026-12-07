@@ -8,6 +8,8 @@ worker outside the firm's own files, and only then deleted:
   archive/<firm name>/<given surname ID>/Contracts/<sign date> <name> <id>.pdf
   archive/<firm name>/<given surname ID>/Contracts/<sign date> <template name> - template v<n> <id>.pdf   (the template
                                                                                                          it was filled from)
+  archive/<firm name>/<given surname ID>/Contracts/<sign date> <template name> - template v<n> <id>.docx  (a Word
+                                                                         template's .docx, which the contract was filled in)
   archive/<firm name>/<given surname ID>/Scans/<sign date> scans <id>.pdf   (the scanned pages the worker signed on, on A4
                                                                           sheets two to a sheet — owner, 2026-11-03)
   … and beside each document <the same name>.json: the signing (request id, way, dates, the files' SHA-256).
@@ -213,6 +215,13 @@ def put(db, bucket, tenant, path, worker, requests, firm=None):
             tname += " - template" + (" v" + str(int(tver)) if tver else "") + " " + stem.rsplit(" ", 1)[-1] + ".pdf"
             _put(bucket, base + "/" + tname, t, "application/pdf")
             files.append({"file": tname, "from": tpath, "sha256": hashlib.sha256(t).hexdigest(), "size": len(t)})
+            # a Word template's .docx, which the contract was filled in (docs/contracts.md → Word templates), beside it
+            dpath = req.get("templateDocxPath") or fz.get("templateDocxPath")
+            if dpath and bucket.blob(dpath).exists():
+                dx = bucket.blob(dpath).download_as_bytes()
+                dname = tname[:-4] + ".docx"
+                _put(bucket, base + "/" + dname, dx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                files.append({"file": dname, "from": dpath, "sha256": hashlib.sha256(dx).hexdigest(), "size": len(dx)})
         got = _put_scans(bucket, sbase, day, key, hit["req"], worker)  # the scans go with it
         if got:
             files.append(got)

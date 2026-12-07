@@ -266,9 +266,12 @@ def _freeze(db, bucket, req, worker, lang):
     sha256 (documents plan N3) — the same firm and bucket the builds run in, so no copy: a version's file is never
     replaced, and kept while a signing points at it (contracts.signed_on counts a move's)."""
     tid, from_tpl = _template(db, req["toTenant"])
-    tpath, tsha = contracts.version_of(db, req["toTenant"], tid, from_tpl)
+    vf = contracts.version_files(db, req["toTenant"], tid, from_tpl)
+    tpath, tsha = vf["path"], vf["sha256"]
     if not tsha:  # a template saved before the versions: its file as it is now
         tsha = signing._sha(signing.template_bytes(bucket, tpath))
+    # a Word template's version: its .docx too (filled in Word at every build), in the new firm's own templates
+    word = {"templateDocxPath": vf["docxPath"], "templateDocxSha256": vf["docxSha256"]} if vf["docxPath"] else {}
     profile = db.collection("tenants").document(req["toTenant"]).get().to_dict() or {}
     date, start = signing.today_il(), datetime.date.today().isoformat()
     refs = signing.read_pages(bucket, worker, strict=True)[1]
@@ -276,18 +279,20 @@ def _freeze(db, bucket, req, worker, lang):
     personal["name"] = worker.get("name") or ""
     return {"today": date, "date": date, "start": start, "pages": refs, "personal": personal, "lang": lang, "builder": builders.BUILDER_VERSION if lang else "b1", "form101": form101_payload(worker, profile, date, start),
             "values": contract_values(worker, profile, start), "templateId": tid, "templateVersion": int(from_tpl.get("version") or 1),
-            "templatePath": tpath, "templateSha256": tsha, "placed": from_tpl.get("placed") or [],
+            "templatePath": tpath, "templateSha256": tsha, **word, "placed": from_tpl.get("placed") or [],
             "everyPage": contracts.seal_every_page(from_tpl), "contractName": (from_tpl.get("name") or "Contract") + " - " + (worker.get("name") or "").strip() + ".pdf"}
 
 
-def _frozen_pdf(bucket, req, which, build101, signature):
-    """A document from what `sign` froze, and nothing else."""
+def _frozen_pdf(bucket, req, which, build101, signature, db=None):
+    """A document from what `sign` froze, and nothing else (a Word template's .docx only from the new firm's own files)."""
     fz = req["frozen"]
     if which == "contract":
         values = dict(fz["values"], sign_date=fz["date"], today=fz["today"])
         frozen_seal = req.get("seal")
         seal = seal_mod.read_frozen(bucket, dict(frozen_seal, everyPage=fz["everyPage"])) if isinstance(frozen_seal, dict) else None
-        return (signing.fill_contract(bucket, fz["templatePath"], values, fz["placed"], signature, seal, sha256=fz.get("templateSha256")),
+        return (signing.fill_contract(bucket, fz["templatePath"], values, fz["placed"], signature, seal, sha256=fz.get("templateSha256"),
+                                      docx_path=fz.get("templateDocxPath"), docx_sha256=fz.get("templateDocxSha256"),
+                                      tenant=req.get("toTenant"), db=db),
                 fz["contractName"])
     p = dict(fz["form101"], extraPages=signing.frozen_pages(bucket, fz["pages"]), **signing.sheet_fields(fz.get("lang"), fz.get("builder")))
     if signature:
@@ -297,7 +302,7 @@ def _frozen_pdf(bucket, req, which, build101, signature):
 
 def _pdf(db, bucket, req, worker, which, build101, signature=None, strict=False, lang=None):
     if req.get("frozen"):
-        return _frozen_pdf(bucket, req, which, build101, signature)
+        return _frozen_pdf(bucket, req, which, build101, signature, db)
     profile = db.collection("tenants").document(req["toTenant"]).get().to_dict() or {}
     date = req.get("signDate") or signing.today_il()
     start = req.get("start") or datetime.date.today().isoformat()
@@ -308,7 +313,8 @@ def _pdf(db, bucket, req, worker, which, build101, signature=None, strict=False,
         values = dict(contract_values(worker, profile, start), sign_date=date, today=signing.today_il())
         frozen = req.get("seal")
         seal = seal_mod.read_frozen(bucket, dict(frozen, everyPage=contracts.seal_every_page(tpl))) if isinstance(frozen, dict) else None
-        data = signing.fill_contract(bucket, tpl["fileId"], values, tpl.get("placed"), signature, seal)
+        data = signing.fill_contract(bucket, tpl["fileId"], values, tpl.get("placed"), signature, seal,
+                                     docx_path=tpl.get("docxFileId"), docx_sha256=tpl.get("docxSha256"), tenant=req["toTenant"], db=db)
         return data, (tpl.get("name") or "Contract") + " - " + (worker.get("name") or "").strip() + ".pdf"
     strict = strict or bool(signature)
     p = dict(form101_payload(worker, profile, date, start), extraPages=signing._stored_pages(bucket, worker, strict),
@@ -399,6 +405,9 @@ def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None
                 if data is None:  # an older request, not frozen, whose new firm has no template any more
                     raise signing.TemplateBroken("no contract template")
             except Exception as e:
+                if isinstance(e, contracts.ConvertUnavailable):  # the docx2pdf service did not answer: nothing kept, the next build finishes it
+                    contracts.log_error(db, req.get("toTenant"), f"A worker's move waits for the Word conversion (request {rid}): {e}", "transfer.build")
+                    return {"error": signing.E_CONVERT_BUSY}
                 signing.problem(which, e)  # a Storage that did not answer goes up as it is: Try again finishes it
                 ref.update({"buildErrors." + which: signing.E_NOT_BUILT})
                 # the firm that can do something about it: the new one for its template, the worker's for the pages
