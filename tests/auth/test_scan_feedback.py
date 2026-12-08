@@ -155,6 +155,18 @@ def test_a_full_document_keeps_its_pages_reads_and_the_fields_corrected():
     assert rec["pages"][1] == {"path": "p2", "doctype": "sefach", "primary": False} and rec["tenantId"] == "t1" and "image" not in rec["pages"][0]
 
 
+def test_the_official_lists_spelling_of_the_city_and_street_is_not_a_correction():
+    # the scan read "תל אביב-יפו"; the window put in the list's "תל אביב - יפו" (owner, 2026-12-08): not the AI's mistake
+    scanned = {"docType": "israeli_id", "city": "תל אביב-יפו", "address": "הרצל"}
+    saved = {"docType": "israeli_id", "city": "תל אביב - יפו", "address": "הרצל"}
+    d, _ = feedback.check_document(doc(scanned=scanned, saved=saved, listed={"city": "תל אביב - יפו", "bogus": "x"}))
+    assert d["corrected"] == [] and d["scanned"]["city"] == "תל אביב-יפו" and d["listed"] == {"city": "תל אביב - יפו"}
+    assert feedback.document_record(d, "t1", "now", "x", ["p1", "p2"])["listed"] == {"city": "תל אביב - יפו"}
+    # another city saved by hand still is
+    d, _ = feedback.check_document(doc(scanned=scanned, saved=dict(saved, city="חיפה"), listed={"city": "תל אביב - יפו"}))
+    assert d["corrected"] == ["city"]
+
+
 def test_a_full_document_is_refused_without_pages_or_saved_fields():
     assert feedback.check_document(doc(pages=[]))[1] == "no pages"
     assert feedback.check_document(doc(pages=[{"b64": "bm90IGpwZWc="}]))[1] == "a page is not a JPEG"

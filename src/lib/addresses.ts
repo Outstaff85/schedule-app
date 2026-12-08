@@ -42,14 +42,82 @@ export async function suggestCities(q: string): Promise<string[]> {
   return match((await cities()).map(c => c[1]), q);
 }
 
-/** The streets of the locality named city (as typed or picked) that match what is typed; none for an unknown city. */
-export async function suggestStreets(city: string, q: string): Promise<string[]> {
+/** The streets of the locality named city (its name as the list writes it, or the same up to spaces, dashes and
+ * quotes); null for a locality the list does not hold. */
+async function streetsOf(city: string): Promise<string[] | null> {
   const k = norm(city);
-  if (!k) return [];
+  if (!k) return null;
   const hit = (await cities()).find(c => norm(c[1]) === k);
-  if (!hit) return [];
+  if (!hit) return null;
   const shard = hit[0] % SHARDS;
   let load = shardLoads.get(shard);
   if (!load) { load = getJson<Record<string, string[]>>(`/addresses/streets-${shard}.json`, {}); shardLoads.set(shard, load); }
-  return match((await load)[String(hit[0])] || [], q);
+  return (await load)[String(hit[0])] || [];
+}
+
+/** The streets of the locality named city (as typed or picked) that match what is typed; none for an unknown city. */
+export async function suggestStreets(city: string, q: string): Promise<string[]> {
+  return match((await streetsOf(city)) || [], q);
+}
+
+// ---------- a scan's read put into the list's spelling (owner, 2026-12-08: one spelling for every worker) ----------
+
+/** How a read name stands against the list: `list` — written as the list writes it; `same` — the same name up to
+ * spaces, dashes and quotes (put in silently); `close` — the one name it most likely is (the read's words begin it,
+ * or a letter or two off): put in, to be checked; `none` — not found, kept as read; `unknown` — nothing to check it
+ * against (a street of a locality the list does not hold, or no list loaded). */
+export type Snap = { value: string; how: 'list' | 'same' | 'close' | 'none' | 'unknown' };
+
+const squash = (s: string) => norm(s).replace(/[\s'"]/g, '');
+
+/** The edit distance of a and b, or more than max (stops early). */
+function lev(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let low = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      low = Math.min(low, cur[j]);
+    }
+    if (low > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** A read name against a list of names (Snap). Only one candidate ever counts: two equally near leave it as read. */
+export function snapTo(names: string[], read: string): Snap {
+  const r = String(read || '').replace(/\s+/g, ' ').trim();
+  if (!r) return { value: r, how: 'none' };
+  if (names.includes(r)) return { value: r, how: 'list' };
+  const n = norm(r), q = squash(r);
+  const same = names.filter(x => norm(x) === n || squash(x) === q);
+  if (same.length === 1) return { value: same[0], how: 'same' };
+  const begun = names.filter(x => norm(x).startsWith(n + ' '));
+  if (begun.length === 1) return { value: begun[0], how: 'close' };
+  const max = q.length <= 4 ? 0 : q.length <= 7 ? 1 : 2;
+  if (max) {
+    let best: string[] = [], bd = max + 1;
+    for (const x of names) {
+      const d = lev(squash(x), q, Math.min(max, bd));
+      if (d < bd) { best = [x]; bd = d; } else if (d === bd && d <= max) best.push(x);
+    }
+    if (bd <= max && best.length === 1) return { value: best[0], how: 'close' };
+  }
+  return { value: r, how: 'none' };
+}
+
+/** A read locality in the list's spelling. */
+export async function snapCity(read: string): Promise<Snap> {
+  const all = await cities();
+  return all.length ? snapTo(all.map(c => c[1]), read) : { value: String(read || '').trim(), how: 'unknown' };
+}
+
+/** A read street of the locality city (the list's spelling of it) in the list's spelling; `unknown` when the
+ * locality is not in the list. */
+export async function snapStreet(city: string, read: string): Promise<Snap> {
+  const list = await streetsOf(city);
+  return list ? snapTo(list, read) : { value: String(read || '').trim(), how: 'unknown' };
 }

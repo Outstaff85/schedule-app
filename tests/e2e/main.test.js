@@ -842,6 +842,29 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   ok(addr.cityList && addr.city === 'תל אביב - יפו' && addr.closed && addr.streetList && addr.free,
     'worker window: the city and street fields suggest from the official list (the streets of the picked city), and stay free text ' + JSON.stringify(addr));
+  // A scan's city and street in the official list's spelling (owner, 2026-12-08): the same name written otherwise is
+  // put in silently, the one name it most likely is with before / after, a name the list lacks stays, framed "check".
+  const snap = await p.evaluate(async () => {
+    const r = {};
+    const open = async (city, address) => {
+      window.__aiRescanWorkerId = workers[1].id;
+      openWorkerModalFromScan({type:'israeli_id', given:'Avi', city, address}, [{type:'israeli_id', given:'Avi', city, address}]);
+      await T.tick(100);
+    };
+    const settle = () => T.until(() => !document.querySelector('#workerModal [data-k="busy"]'), 3000);
+    await open('תל אביב-יפו', 'הרצל'); await T.until(() => T.val('wCity') === 'תל אביב - יפו', 8000); await settle();
+    r.same = T.val('wCity') === 'תל אביב - יפו' && T.scan('wCity') !== 'check' && T.val('wAddress') === 'הרצל' && T.scan('wAddress') !== 'check';
+    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
+    await open('תל אביב', 'דיזנגוב'); await T.until(() => T.val('wCity') === 'תל אביב - יפו' && T.val('wAddress') === 'דיזנגוף', 8000);
+    r.close = T.val('wCity') === 'תל אביב - יפו' && T.scan('wCity') === 'check' && /תל אביב/.test(T.hint('city') ? T.hint('city').innerText : '')
+      && T.val('wAddress') === 'דיזנגוף' && T.scan('wAddress') === 'check';
+    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
+    await open('Nowhereville', ''); await T.until(() => T.scan('wCity') === 'check', 8000);
+    r.none = T.val('wCity') === 'Nowhereville' && T.scan('wCity') === 'check';
+    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
+    return r;
+  });
+  ok(snap.same && snap.close && snap.none, 'worker window: a scan's city and street are put into the official list's spelling (silently when only written otherwise, with before / after when likely, kept and framed when not in the list) ' + JSON.stringify(snap));
   // The scanner opened from the worker card or the worker window is on top of them, not behind (owner, 2026-10-25:
   // "the scan button does not open" — it opened behind the worker window, the camera running unseen and the page dead).
   const scanTop = await p.evaluate(async () => {

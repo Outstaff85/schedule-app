@@ -75,6 +75,8 @@ export type ScanDocument = {
   asTenantId?: string;
   workerId: string; pages: { b64: string; mediaType: string; doctype: string | null; primary: boolean }[];
   read: Record<string, unknown>; reads: (Record<string, unknown> | null)[]; scanned: Record<string, unknown>; saved: Record<string, unknown>;
+  /** the official list's names the scan's city / street were put into (src/scan-process/worker.ts snapAddress) */
+  listed?: Record<string, unknown>;
   /** the passport zone reader's lines and values on the primary page, in shadow (H8b) */
   mrzShadow?: Record<string, unknown>;
   /** the Hebrew field reader's fields on the primary ID card, in shadow (H8c) */

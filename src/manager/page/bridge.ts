@@ -41,6 +41,7 @@ import { cacheTenantProfile, editMyName, setTheme } from './gate';
 import { showToast } from '../toast';
 import { scanDocument } from '../../scan-process/session';
 import { sendScanDocument } from '../../scan/server';
+import { snapAddress } from '../../scan-process/worker';
 import { bridge, island, provideBridge } from '../bridge';
 import { canSeePay, canSetSignDate } from '../logic/access';
 import { contractValues } from '../logic/contract-values';
@@ -487,7 +488,9 @@ provideBridge({
   liveScan:()=>!!window.__aiScanImage,
   rescannedId:()=>window.__aiRescannedWorkerId||null,
   setRescanned:(id?: any)=>{ window.__aiRescannedWorkerId=id; },
-  sendScanDocument(workerId?: any,saved?: any){ const d=scanDocument(saved||{}); if(d) void sendScanDocument({workerId:String(workerId||''),...d,...gsAuth()}); },
+  sendScanDocument(workerId?: any,saved?: any){ const d=scanDocument(saved||{}); if(!d) return;
+    // the official list's names the scan's city / street were put into: a pick of them is not the AI's mistake
+    void snapAddress(d.scanned).then(r=>r.listed,()=>({})).then(listed=>sendScanDocument({workerId:String(workerId||''),...d,listed,...gsAuth()})); },
   // An edit: the form over the record. Moved to a new client that has a rate: that client's rate is the
   // default again — an hourly worker's own rate is cleared (user decision 2026-10-05), only by a login
   // that may change pay. An HR change moves the worker's punches too (assignWorkersToHr).

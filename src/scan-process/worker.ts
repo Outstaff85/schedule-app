@@ -3,6 +3,7 @@
 // scan filled; the fields whose zoomed re-read disagreed are listed in __scanCheck and
 // framed "check this" in the window.
 import { normDate, normDigits } from './ids';
+import { snapCity, snapStreet } from '../lib/addresses';
 import type { Rec } from './types';
 
 // scan field → worker field, for the "check this" marks
@@ -50,4 +51,25 @@ export function workerFields(p: Rec, reads: (Rec | null)[]): Rec {
   }
   out.__scanCheck = uncertainKeys(p, reads);
   return out;
+}
+
+/** A scan's city and street in the official list's spelling (src/lib/addresses.ts; owner, 2026-12-08): `fields` with
+ * them put in (the same name written otherwise, or the one name it most likely is), `listed` — the list's names
+ * the read was put into (sent with the full document, so a pick of it is not counted as the AI's mistake), `check`
+ * — the fields to check (a likely name put in, or a name the list lacks). An Israeli ID's only: a passport has no
+ * address. */
+export async function snapAddress(f: Rec): Promise<{ fields: Rec; listed: Rec; check: string[] }> {
+  const fields: Rec = { ...f }, listed: Rec = {}, check: string[] = [];
+  if (f.docType !== 'israeli_id') return { fields, listed, check };
+  if (fields.city) {
+    const s = await snapCity(String(fields.city));
+    if (s.how === 'list' || s.how === 'same' || s.how === 'close') { listed.city = s.value; fields.city = s.value; }
+    if (s.how === 'close' || s.how === 'none') check.push('city');
+  }
+  if (fields.address) {
+    const s = await snapStreet(String(fields.city || ''), String(fields.address));
+    if (s.how === 'list' || s.how === 'same' || s.how === 'close') { listed.address = s.value; fields.address = s.value; }
+    if (s.how === 'close' || s.how === 'none') check.push('address');
+  }
+  return { fields, listed, check };
 }

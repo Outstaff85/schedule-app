@@ -7,6 +7,8 @@
 // asks — the plate goes behind the Undo snack and the server delete
 // (supplierDeleteWorker) runs only after its 5 s; Select deletes several the
 // same way. Every write goes through the supplier function's narrow actions.
+import { Suggest } from '@/components/shared/suggest';
+import { suggestCities, suggestStreets } from '@/lib/addresses';
 import * as React from 'react';
 import { f101, f101Dir } from '@/manager/worker-labels';
 import { AnimatePresence } from 'motion/react';
@@ -31,7 +33,7 @@ import { DateInput } from '@/components/ui/date-picker';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { openScanner, prepareScanEarly } from '@/scan/open';
 import { readScan, resetScan } from '@/scan-process/session';
-import { workerFields } from '@/scan-process/worker';
+import { snapAddress, workerFields } from '@/scan-process/worker';
 import { pageForStorage } from '@/manager/logic/uploads';
 import { pageKind } from '@/manager/data/pages';
 import { SEX_LABELS } from '@/manager/worker';
@@ -150,7 +152,8 @@ async function scanWorker(): Promise<Scan | null> {
   } });
   if (!pages || !found) return null;
   const read = found as NonNullable<Awaited<ReturnType<typeof readScan>>>;
-  const f = workerFields(read.record, read.reads);
+  const snapped = await snapAddress(workerFields(read.record, read.reads));   // the city and street in the official list's spelling
+  const f = { ...snapped.fields, __scanCheck: [...new Set([...(Array.isArray(snapped.fields.__scanCheck) ? snapped.fields.__scanCheck : []), ...snapped.check])] };
   const front = window.__aiScanImage;
   const others = (window.__aiPacketOtherPages || []) as { b64: string; mediaType: string; kind?: string | null }[];
   return {
@@ -241,7 +244,7 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
   const hint = (name: string) => unsure(name) && (
     <p data-testid="scan-hint" data-for={name} className="flex items-center gap-1 text-xs text-warn"><IconAlertTriangle className="size-3.5" />{tr('check it')}</p>
   );
-  const text = (name: keyof WorkerFields, label: string, opts: { type?: string; date?: boolean; dir?: 'rtl' | 'ltr' } = {}) => (
+  const text = (name: keyof WorkerFields, label: string, opts: { type?: string; date?: boolean; dir?: 'rtl' | 'ltr'; suggest?: (q: string) => Promise<string[]> } = {}) => (
     <FormField control={form.control} name={name} render={({ field }) => {
       const input = (
         <Input type={opts.type || 'text'} data-field={name} dir={opts.dir} placeholder={opts.date ? tr('DD/MM/YYYY') : undefined}
@@ -253,7 +256,9 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
           <FormLabel>{label}</FormLabel>
           <FormControl>{opts.date
             ? <DateInput value={String(field.value || '')} onPick={val => { form.setValue(name, val, { shouldDirty: true }); setCheck(c => c.filter(k => k !== name)); }}>{input}</DateInput>
-            : input}</FormControl>
+            : opts.suggest
+              ? <Suggest testId={'suggest-' + name} get={opts.suggest} onPick={val => { form.setValue(name, val, { shouldDirty: true }); setCheck(c => c.filter(k => k !== name)); }}>{input}</Suggest>
+              : input}</FormControl>
           {hint(name)}
           <FormMessage />
         </FormItem>
@@ -285,8 +290,8 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
           <AccordionItem value="address" color={v.address || v.city ? 'var(--green)' : 'var(--neutral)'}>
             <AccordionTrigger icon={<IconHome />} summary={open === 'address' ? undefined : summary([[v.address, v.houseNumber].filter(Boolean).join(' '), v.city])}>{tr('Address')}</AccordionTrigger>
             <AccordionContent className="grid gap-2.5">
-              {text('address', tr('רחוב'))}
-              <FieldRow>{text('houseNumber', tr('מספר בית'))}{text('city', tr('ישוב'))}</FieldRow>
+              {text('address', tr('רחוב'), { dir: 'rtl', suggest: q => suggestStreets(String(form.getValues('city') || ''), q) })}
+              <FieldRow>{text('houseNumber', tr('מספר בית'))}{text('city', tr('ישוב'), { dir: 'rtl', suggest: suggestCities })}</FieldRow>
             </AccordionContent>
           </AccordionItem>
         </Accordion>
