@@ -1992,5 +1992,8 @@
   "Not in the official list of localities and streets — check the spelling": "Нет в официальном списке населённых пунктов и улиц — проверьте написание",
   "Downloaded: {0}": "Скачано: {0}",
   "No contract: {0}": "Нет договора: {0}",
-  "No Form 101: {0}": "Нет Формы 101: {0}"
+  "No Form 101: {0}": "Нет Формы 101: {0}",
+  "City (optional)": "Город (необязательно)",
+  "Street": "Улица",
+  "House number": "Номер дома"
 }

@@ -2430,6 +2430,31 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return !!w.signDate && !!c && c.innerText.includes(w.signDate); }), "signing in person: the card's date is the worker's new signing date");
   await p.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)));
   // Delete through ⋮ and the Undo snack: the template and its file go.
+  // The client's address in three fields with the official list's suggestions, saved joined in address (owner, 2026-12-08).
+  const cad = await p.evaluate(async () => {
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    const c = clients.find(x => x.id === 'c1'), keep = {address: c.address, street: c.street, house: c.house, city: c.city};
+    openEditClient('c1'); await T.tick(200);
+    document.querySelector('#clientModal [data-sec="place"] button').click(); await T.tick(150);
+    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}"] [role="option"]`)];
+    const r = {fields: ['cCity', 'cStreet', 'cHouse'].every(id => !!document.getElementById(id)) && !document.getElementById('cAddr')};
+    document.getElementById('cCity').focus(); T.fill('cCity', 'תל אב');
+    r.cityList = await T.until(() => opts('cCity').some(o => o.dataset.value === 'תל אביב - יפו'), 8000);
+    opts('cCity').find(o => o.dataset.value === 'תל אביב - יפו').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    await T.tick(100);
+    document.getElementById('cStreet').focus(); T.fill('cStreet', 'הרצ');
+    r.streetList = await T.until(() => opts('cStreet').some(o => o.dataset.value === 'הרצל'), 8000);
+    opts('cStreet').find(o => o.dataset.value === 'הרצל').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    await T.tick(100);
+    T.fill('cHouse', '12'); await T.tick(100);
+    saveClient({auto: true}); await T.tick(400);   // as a tap outside the window
+    const saved = clients.find(x => x.id === 'c1');
+    r.saved = {address: saved.address, street: saved.street, house: saved.house, city: saved.city};
+    Object.assign(saved, keep); render(); autoSave();
+    return r;
+  });
+  ok(cad.fields && cad.cityList && cad.streetList && cad.saved.address === 'הרצל 12, תל אביב - יפו' && cad.saved.city === 'תל אביב - יפו' && cad.saved.street === 'הרצל' && cad.saved.house === '12',
+    "client window: the address in City / Street / House number with the official list's suggestions, saved joined in address " + JSON.stringify(cad));
   await p.evaluate(() => { switchTab('admin'); switchAdminPane('contracts'); });
   await p.waitForSelector('[data-testid="contract-row"]');
   await p.click('[data-testid="contract-row"] button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');

@@ -1992,5 +1992,8 @@
   "Not in the official list of localities and streets — check the spelling": "לא ברשימה הרשמית של יישובים ורחובות — בדקו את האיות",
   "Downloaded: {0}": "הורדו: {0}",
   "No contract: {0}": "אין חוזה: {0}",
-  "No Form 101: {0}": "אין טופס 101: {0}"
+  "No Form 101: {0}": "אין טופס 101: {0}",
+  "City (optional)": "עיר (לא חובה)",
+  "Street": "רחוב",
+  "House number": "מספר בית"
 }

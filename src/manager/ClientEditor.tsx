@@ -22,6 +22,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { FieldRow } from '@/components/ui/form';
+import { Suggest } from '@/components/shared/suggest';
+import { suggestCities, suggestStreets } from '@/lib/addresses';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import type { ClientInfo, ClientRecord, ManagerBridge } from './bridge';
@@ -32,7 +34,7 @@ import { canChange } from './logic/access';
 import { ClientContractSection } from './ClientContract';
 import type { ClientDetails } from './logic/client-contract';
 import {
-  billMain, billOf, clientFormOf, clientRadius, clientRecordOf, margin, moneyShort, parseMapsUrl, rateNum, setBillMain, setPayUnit, setRateMode,
+  billMain, billOf, clientFormOf, joinAddress, clientRadius, clientRecordOf, margin, moneyShort, parseMapsUrl, rateNum, setBillMain, setPayUnit, setRateMode,
   type Bill, type ClientForm,
 } from './clients';
 
@@ -114,7 +116,11 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
   // a signing's details onto the client's EMPTY contact fields only (ClientContract)
   const takeOn = (patch: Partial<ClientDetails>) => setF(cur => {
     const next = { ...cur };
-    for (const [k, v] of Object.entries(patch)) if (v && k in next && !String(next[k as keyof ClientForm] || '').trim()) next[k as keyof ClientForm] = v;
+    for (const [k, v] of Object.entries(patch)) {
+      // a signing's address is one line: it goes into Street when the three address fields are all empty
+      if (k === 'address') { if (v && !next.street.trim() && !next.house.trim() && !next.city.trim()) next.street = v; continue; }
+      if (v && k in next && !String(next[k as keyof ClientForm] || '').trim()) next[k as keyof ClientForm] = v;
+    }
     return next;
   });
 
@@ -147,7 +153,7 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
   const lawPh = (mult: number) => (reg ? tr('{0} by law', { 0: Math.round(reg * mult * 100) / 100 }) : tr('by law'));
   const lat = parseFloat(f.lat), lng = parseFloat(f.lng), placeSet = !!f.lat && !isNaN(lat) && !isNaN(lng);
   const radius = clientRadius(f.radius);
-  const pick = () => api.pickPlace({ lat: placeSet ? lat : null, lng: placeSet ? lng : null, addr: f.address.trim() || f.name.trim(), radius },
+  const pick = () => api.pickPlace({ lat: placeSet ? lat : null, lng: placeSet ? lng : null, addr: joinAddress(f) || f.name.trim(), radius },
     p => { setBadLink(false); setF(cur => ({ ...cur, lat: String(p.lat), lng: String(p.lng), radius: String(p.radius), mapsUrl: p.mapsUrl })); });
   const onLink = (v: string) => {
     const hit = parseMapsUrl(v);
@@ -201,12 +207,25 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
           </AccordionContent>
         </AccordionItem>
 
-        <AccordionItem value="place" data-sec="place" color={placeSet ? 'var(--ok)' : f.address ? 'var(--warn)' : 'var(--neutral)'}>
-          <AccordionTrigger icon={<IconMapPin />} summary={sum([f.address, f.object, placeSet ? tr('{0} m', { 0: radius }) : ''])}>{tr('Place')}</AccordionTrigger>
+        <AccordionItem value="place" data-sec="place" color={placeSet ? 'var(--ok)' : joinAddress(f) ? 'var(--warn)' : 'var(--neutral)'}>
+          <AccordionTrigger icon={<IconMapPin />} summary={sum([joinAddress(f), f.object, placeSet ? tr('{0} m', { 0: radius }) : ''])}>{tr('Place')}</AccordionTrigger>
           <AccordionContent forceMount hidden={!open.includes('place')} className="grid gap-2.5">
-            <Field label={tr('Address (optional)')} htmlFor="cAddr">
-              <Input id="cAddr" value={f.address} placeholder={tr('Address')} onChange={e => set('address', e.target.value)} />
+            {/* the address in three fields with the official list's suggestions (owner, 2026-12-08); saved joined in address too */}
+            <Field label={tr('City (optional)')} htmlFor="cCity">
+              <Suggest testId="suggest-cCity" get={suggestCities} onPick={v => set('city', v)}>
+                <Input id="cCity" dir="auto" autoComplete="off" value={f.city} placeholder={tr('City')} onChange={e => set('city', e.target.value)} />
+              </Suggest>
             </Field>
+            <FieldRow>
+              <Field label={tr('Street')} htmlFor="cStreet">
+                <Suggest testId="suggest-cStreet" get={q => suggestStreets(f.city, q)} onPick={v => set('street', v)}>
+                  <Input id="cStreet" dir="auto" autoComplete="off" value={f.street} placeholder={tr('Street of that city')} onChange={e => set('street', e.target.value)} />
+                </Suggest>
+              </Field>
+              <Field label={tr('House number')} htmlFor="cHouse">
+                <Input id="cHouse" dir="auto" autoComplete="off" value={f.house} onChange={e => set('house', e.target.value)} />
+              </Field>
+            </FieldRow>
             <FieldRow>
               <Field label={tr('Site / branch')} htmlFor="cObject">
                 <Input id="cObject" value={f.object} placeholder={tr('Site or branch name')} onChange={e => set('object', e.target.value)} />

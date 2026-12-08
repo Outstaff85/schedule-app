@@ -56,6 +56,8 @@ export function setRateMode(b: Bill, mode: 'tiered' | 'fixed'): Bill {
 /** The client window's text fields. */
 export type ClientForm = {
   name: string; companyNumber: string; address: string; object: string; radius: string;
+  /** the address in three fields (owner, 2026-12-08); a client saved before them has its one line in street */
+  street: string; house: string; city: string;
   mapsUrl: string; lat: string; lng: string; defRate: string;
   /** the client's contact and signer (a client's contract: its marks, the WhatsApp number) */
   contactPhone: string; email: string; signerName: string; signerRole: string;
@@ -65,6 +67,9 @@ export type ClientForm = {
 export function clientFormOf(c: ClientRecord): ClientForm {
   return {
     name: c.name || '', companyNumber: c.companyNumber || '', address: c.address || '', object: c.object || '',
+    ...(c.street != null || c.house != null || c.city != null
+      ? { street: String(c.street || ''), house: String(c.house || ''), city: String(c.city || '') }
+      : { street: c.address || '', house: '', city: '' }),
     radius: String(c.radius || 100), mapsUrl: c.mapsUrl || '', lat: c.lat ? String(c.lat) : '', lng: c.lng ? String(c.lng) : '',
     defRate: numOrEmpty(c.defaultHourlyRate),
     contactPhone: c.contactPhone || '', email: c.email || '', signerName: c.signerName || '', signerRole: c.signerRole || '',
@@ -79,7 +84,8 @@ export function clientFormOf(c: ClientRecord): ClientForm {
  */
 export function clientRecordOf(f: ClientForm, b: Bill, color: string): ClientRecord {
   return {
-    name: f.name.trim(), object: f.object.trim(), address: f.address.trim(), companyNumber: f.companyNumber.trim(), color,
+    name: f.name.trim(), object: f.object.trim(), address: joinAddress(f), companyNumber: f.companyNumber.trim(), color,
+    street: f.street.trim(), house: f.house.trim(), city: f.city.trim(),
     lat: parseFloat(f.lat) || null, lng: parseFloat(f.lng) || null, radius: clientRadius(f.radius), mapsUrl: f.mapsUrl.trim(),
     defaultHourlyRate: rateNum(f.defRate), defaultOtRate: null, defaultShabbatRate: null,
     rateMode: b.rateMode, fixedBillRate: b.fixedBillRate, billRate: b.billRate, billOtRate: b.billOtRate, billShabbatRate: b.billShabbatRate,
@@ -87,6 +93,12 @@ export function clientRecordOf(f: ClientForm, b: Bill, color: string): ClientRec
     contactPhone: f.contactPhone.trim(), email: f.email.trim(), signerName: f.signerName.trim(), signerRole: f.signerRole.trim(),
     contractTemplateId: f.contractTemplateId,
   };
+}
+
+/** The address's one line from its three fields: "street house, city" (what the map and the contracts read). */
+export function joinAddress(f: { street?: string; house?: string; city?: string }): string {
+  const line = [String(f.street || '').trim(), String(f.house || '').trim()].filter(Boolean).join(' ');
+  return [line, String(f.city || '').trim()].filter(Boolean).join(', ');
 }
 
 /** A site's punch radius in metres: 100 when empty, never under 10 (a

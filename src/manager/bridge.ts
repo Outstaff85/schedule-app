@@ -774,7 +774,12 @@ export type ClientRecord = {
   color?: string;
   companyNumber?: string;
   object?: string;
+  /** the site's address as one line ("street house, city"), joined from street / house / city — what the map, the
+   *  contracts and the lists read (owner, 2026-12-08: the three fields with the official list's suggestions) */
   address?: string;
+  street?: string;
+  house?: string;
+  city?: string;
   lat?: number | null;
   lng?: number | null;
   radius?: number;
