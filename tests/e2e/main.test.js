@@ -864,7 +864,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
     return r;
   });
-  ok(snap.same && snap.close && snap.none, 'worker window: a scan's city and street are put into the official list's spelling (silently when only written otherwise, with before / after when likely, kept and framed when not in the list) ' + JSON.stringify(snap));
+  ok(snap.same && snap.close && snap.none, "worker window: a scan's city and street are put into the official list's spelling (silently when only written otherwise, with before / after when likely, kept and framed when not in the list) " + JSON.stringify(snap));
   // The scanner opened from the worker card or the worker window is on top of them, not behind (owner, 2026-10-25:
   // "the scan button does not open" — it opened behind the worker window, the camera running unseen and the page dead).
   const scanTop = await p.evaluate(async () => {
