@@ -20,7 +20,7 @@ import json
 import pathlib
 import random
 
-from home import WORK, gentle
+from home import WORK, gentle, memory_jobs
 from synth import lines
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -88,6 +88,8 @@ def draw(kind, count, out, fonts, seed=1, size=40, jobs=1):
     else:
         shown = texts
     work = [(kind, [str(f) for f in fonts], size, seed, s, shown[s:s + 256], texts[s:s + 256], str(folder)) for s in range(0, len(texts), 256)]
+    if jobs > 1:
+        jobs = memory_jobs(jobs, 0.5)   # 20 % of all the memory stays free
     if jobs > 1:
         from multiprocessing import Pool
         with Pool(jobs) as pool:

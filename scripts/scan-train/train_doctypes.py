@@ -288,7 +288,7 @@ def as_mix(ex, real_repeat):
 
 
 def main():
-    gentle(spare_core=False)   # below-normal priority: the PC stays usable (the GPU as it is)
+    gentle()   # below-normal priority, cores 0 and 1 left free, 20 % of all the memory kept free (the GPU as it is)
     ap = argparse.ArgumentParser()
     ap.add_argument("--phone", default=DOCTYPE_MODELS["doctype-lite.onnx"], choices=DOCTYPE_SIZES, help="the phone's model size")
     ap.add_argument("--server", default=DOCTYPE_SERVER["doctype.onnx"], choices=DOCTYPE_SIZES, help="the server's model size (with --only server)")

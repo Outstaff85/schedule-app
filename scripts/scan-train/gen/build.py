@@ -142,7 +142,7 @@ def draw(mod, params, indices, folder, jobs, keep=None):
         fits = memory_jobs(jobs, getattr(mod, "PROCESS_GB", 0.5))   # the generator's own measure of one process
         if fits < jobs:
             print(f"memory: {fits} processes instead of {jobs} (each ~{getattr(mod, 'PROCESS_GB', 0.5)} GB, "
-                  f"{RESERVE:.0%} of the free memory left to the system)", flush=True)
+                  f"{RESERVE:.0%} of all the memory left free)", flush=True)
         jobs = fits
     args = [(mod.__name__, str(keep) if keep else None, w) for w in work]
     if jobs > 1 and len(work) > 1:
