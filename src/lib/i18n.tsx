@@ -29,6 +29,11 @@ export function adoptLanguage(lang: string, d: Record<string, string>): void {
   dict = d || {};
 }
 
+/** The language picked (adoptLanguage / the provider), 'en' by default. */
+export function currentLanguage(): string {
+  return current;
+}
+
 /** The language's locale for dates and numbers. */
 export function uiLocale(lang = current): string {
   return ({ he: 'he-IL', ru: 'ru-RU' } as Record<string, string>)[lang] || 'en-GB';
