@@ -913,3 +913,14 @@ def test_a_withdrawn_signing_with_its_contract_built_keeps_the_template_file():
     path = _version(db, t)["fileId"]
     assert contracts.run(db, bucket, OWNER, {"action": "delete", "id": t["id"]}) == {"ok": True}
     assert db.data[("tenants", "t1", "contractTemplates", t["id"])]["deletedAt"] and path in bucket.store
+
+
+def test_form101_is_dated_the_day_the_worker_was_added():
+    # owner, 2026-12-08: Form 101's signing date is the day the worker was added in the Workers tab (createdAt, in Israel)
+    w = {"createdAt": "2026-03-04T22:30:00.000Z"}   # 5 March in Israel
+    assert signing.created_il(w) == "05/03/2026"
+    assert signing.form101_date({}, w, "08/12/2026") == "05/03/2026"
+    # a date fixed at the send by a login with the right wins; a worker with no createdAt keeps the signing day
+    assert signing.form101_date({"dateFixed": True, "signDate": "01/02/2026"}, w, "01/02/2026") == "01/02/2026"
+    assert signing.form101_date({}, {}, "08/12/2026") == "08/12/2026"
+    assert signing.created_il({"createdAt": "not a time"}) == ""
