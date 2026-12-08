@@ -596,6 +596,8 @@ export type UserWindowInfo = {
   clients: { id: string; name: string; object?: string }[];
   /** the HR logins' names (the "now: <name>" of the picker) */
   hrNames: Record<string, string>;
+  /** a super-admin: may tick a login's own rights over its template (owner, 2026-12-08) */
+  isSuper?: boolean;
 };
 export type LogPane = {
   kind: 'errors' | 'timings';

@@ -378,7 +378,7 @@ provideBridge({
   firmSaved:(mode?: any,id?: any,profile?: any)=>firmSaved(mode,id,profile),
   userInfo:()=>{ const hrNames: any={}; hrUsers().forEach((u?: any)=>{ hrNames[u.id]=u.fullName||u.username||''; });
     return {workers:adminTeam(), suppliers:suppliers.map((x?: any)=>({id:x.id, name:x.name||''})),
-      clients:clients.map((c?: any)=>({id:c.id, name:c.name||'', object:c.object||''})), hrNames}; },
+      clients:clients.map((c?: any)=>({id:c.id, name:c.name||'', object:c.object||''})), hrNames, isSuper:(getSession()||{} as any).role==='superadmin'}; },
   hrMonthCommission:(uid?: any,rate?: any,dayRate?: any)=>Object.values((salaryEntriesFor('month').byWorker)||{}).reduce((t?: any,e?: any)=>{ const wc=workers.find((w?: any)=>w.id===e.workerId); return wc&&wc.hrId===uid?t+commissionFor(wc,e,rate,dayRate):t; },0),
   assignWorkers:async(kind?: any,ids?: any,key?: any)=>{ const n=kind==='supplier'?assignWorkersToSupplier(ids,key):await assignWorkersToHr(ids,key); prefetchAdminUsers(); return n; },
   openAssign:(team?: any)=>{ if(!island()) return; island()!.openAssign(team); byId('hrAssignOverlay').classList.add('open'); },

@@ -862,3 +862,30 @@ def test_edit_ticks_follow_the_template():
     assert core.save_template(DB, SUPER, {"id": r["id"], "name": "Viewer", "role": "staff", "rights": ["schedule", "workers"]}, rv)["updated"] == 1
     assert id_token_claims(core.login(DB, "view1", "view-pass-1", mint)["token"])["rt"] == ["schedule", "workers"]
     assert {x["id"]: x for x in core.list_users(DB, ADMIN1)["users"]}[u["userId"]]["rights"] == ["schedule", "workers"]
+
+
+def test_the_super_admin_ticks_a_logins_own_rights_over_its_template():
+    # owner, 2026-12-08: the super-admin ticks or unticks a right for one login; the template's changes keep them
+    tid = core.save_template(DB, SUPER, {"name": "Own ticks", "role": "staff", "rights": ["schedule", "workers"]}, Revokes())["id"]
+    a = core.create_tenant_user(DB, ADMIN1, {"username": "own1", "password": "own-pass-11", "templateId": tid,
+                                             "rightsAdd": ["accounting"], "rightsDrop": ["workers"]})
+    ua = DB.collection("users").document(a["userId"]).get().to_dict()
+    assert ua["rights"] == ["schedule"] and not ua.get("rightsAdd") and not ua.get("rightsDrop")   # an owner sends none
+    rv = Revokes()
+    r = core.update_user(DB, SUPER, {"id": a["userId"], "templateId": tid,
+                                     "rightsAdd": ["accounting", "commission", "bogus", "schedule"], "rightsDrop": ["workers", "today"]}, rv)
+    ua = DB.collection("users").document(a["userId"]).get().to_dict()
+    # cleaned: a tick the role can't have, one the template already gives and an untick it doesn't give are dropped
+    assert r["ok"] and rv and ua["rightsAdd"] == ["accounting"] and ua["rightsDrop"] == ["workers"] and ua["rights"] == ["schedule", "accounting"]
+    # the owner's save keeps them
+    assert core.update_user(DB, ADMIN1, {"id": a["userId"], "templateId": tid, "rightsAdd": [], "fullName": "Own"}, Revokes())["ok"]
+    assert DB.collection("users").document(a["userId"]).get().to_dict()["rights"] == ["schedule", "accounting"]
+    # a template change reaches the login with its own ticks still over it
+    core.save_template(DB, SUPER, {"id": tid, "name": "Own ticks", "role": "staff", "rights": ["schedule", "workers", "today"]}, Revokes())
+    assert DB.collection("users").document(a["userId"]).get().to_dict()["rights"] == ["today", "schedule", "accounting"]
+    # back to the template
+    core.update_user(DB, SUPER, {"id": a["userId"], "templateId": tid, "rightsAdd": [], "rightsDrop": []}, Revokes())
+    ua = DB.collection("users").document(a["userId"]).get().to_dict()
+    assert ua["rights"] == ["today", "schedule", "workers"] and ua["rightsAdd"] == [] and ua["rightsDrop"] == []
+    lu = {u["id"]: u for u in core.list_users(DB, SUPER)["users"]}[a["userId"]]
+    assert lu["rightsAdd"] == [] and lu["rightsDrop"] == []

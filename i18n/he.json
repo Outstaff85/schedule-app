@@ -1997,5 +1997,9 @@
   "Street": "רחוב",
   "House number": "מספר בית",
   "All HR": "כל משאבי האנוש",
-  "No HR assigned": "ללא משאבי אנוש"
+  "No HR assigned": "ללא משאבי אנוש",
+  "Given to this login only — not in the template": "ניתן למשתמש הזה בלבד — לא בתבנית",
+  "Taken off for this login only — the template gives it": "הוסר למשתמש הזה בלבד — התבנית נותנת אותו",
+  "Back to the template": "חזרה לתבנית",
+  "Role and rights follow {0}; a tick here changes this login only.": "התפקיד וההרשאות לפי {0}; סימון כאן משנה רק את המשתמש הזה."
 }

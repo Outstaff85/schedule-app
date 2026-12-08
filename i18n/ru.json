@@ -1997,5 +1997,9 @@
   "Street": "Улица",
   "House number": "Номер дома",
   "All HR": "Все HR",
-  "No HR assigned": "Без HR"
+  "No HR assigned": "Без HR",
+  "Given to this login only — not in the template": "Дано только этому логину — нет в шаблоне",
+  "Taken off for this login only — the template gives it": "Снято только у этого логина — шаблон даёт",
+  "Back to the template": "Вернуть как в шаблоне",
+  "Role and rights follow {0}; a tick here changes this login only.": "Роль и права по шаблону {0}; галочка здесь меняет только этот логин."
 }
