@@ -1,7 +1,7 @@
 """The worker's scanned pages laid out for a PDF (docs/documents-plan.md → S2, Q7), the sheet's words in the viewer's
 language (`lang`, sent by the app): ONE A4 sheet with the
 worker's document — the ID card's front and back, or the passport — and the ספח, then each other page on an
-A4 of its own. Used by "Download data" (workerdocs.py) and the old `signing.bundle`, so the layout and the
+A4 of its own. Used by "Download data" and the Form 101 preview (workerdocs.py), so the layout and the
 words are one copy. (`builders/sheets_b1.py` and `sheets_b2.py` are frozen copies for the signed documents; this one
 serves only the previews and the bundle, which are never stored.)
 

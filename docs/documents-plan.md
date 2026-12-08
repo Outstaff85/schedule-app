@@ -2,7 +2,7 @@
 
 The plan (owner's request, 2026-10-25; approved in principle, each stage still needs the owner's yes) for keeping each worker's documents as **data** and building the PDFs only when someone opens, downloads or bundles them. The documents as they are today are described in docs/contracts.md (the scanned pages, the signature, the contract templates, signing), docs/form101.md (the Form 101 build) and docs/workers.md (the worker card).
 
-Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07, N4 2026-12-07 (its migration not run yet — it needs the owner's yes), N5 2026-12-07 with the owner's decisions of that day (its migration `archive_holds` not run yet — it needs the owner's yes). Next: N4's and N5's migrations, then N6.
+Status: **in progress**. Done: S0 (the inventory, run 2026-11-03), S0b (no signed file deleted on its own), S1 (the frozen builders, then b2), S2 (Download data with the A4 ID sheet), S3 (template versions, merged 2026-11-03, PR #374, with the signed archive made at a person's delete). **The rest of the plan was rewritten on 2026-11-03** after the owner's decisions of that day — see "The plan rewritten on 2026-11-03" below, whose N1–N6 replace the old S3b–S10. N1 built 2026-11-03, N2a 2026-11-04, N2b 2026-12-07, N3 2026-12-07, N4 2026-12-07 (its migration not run yet — it needs the owner's yes), N5 2026-12-07 with the owner's decisions of that day (its migration `archive_holds` not run yet — it needs the owner's yes), N6 2026-12-08 (its two migrations, `download_tokens` and `leftovers`, not run yet — each needs the owner's yes). Next: the migrations in their order (N6 → The run order), then the plan is done.
 
 ## What and why
 
@@ -434,8 +434,8 @@ deletion on the owner's yes; a forced delete kept for the super-admin):
   old firm after asking changes nothing; a template deleted after the ask refuses the signature (`E_CONTRACT_BROKEN`, told
   to the new firm, which asks again); pages that cannot be read strictly at the ask leave the signature to the pages of its
   day; a request asked before N5 is signed as before; `_copy` writes no download-token links (`docUrl` empty, no
-  `docs[].url`). The staged pages go with a request declined, expired or replaced; a done move keeps them (N6 may clean
-  them up — about 1–2 MB a move).
+  `docs[].url`). The staged pages go with a request declined, expired or replaced; a done move's go right after its
+  copy since N6 (below).
 - **The migration** `scripts/migrate/archive_holds.py` (dry-run / apply; `migrate-docs.yml`, `archive_holds-*`, an
   optional archive firm folder): holds every object archived before N5; never deletes or rewrites anything.
 - Status: **built 2026-12-07**; the migration not run (needs the owner's yes). Open: whether the Storage emulator accepts
@@ -450,7 +450,86 @@ deletion on the owner's yes; a forced delete kept for the super-admin):
 - **The Storage read rule narrowed** (after Q5): worker files read in the browser only with the Workers right, `form101/`
   and `docs/` only through `worker_docs`.
 - **Removed code:** the old `signing.bundle`, `fill_form_101`'s build path, `adoptSigned`, the `form101` upload kind.
-- Status: not started.
+- **As built (2026-12-08):**
+  - **The leftovers** — `scripts/migrate/leftovers.py` (`migrate-docs.yml`, `leftovers-dry-run` / `leftovers-apply`, an
+    optional firm, the `gone_docs` tick and the `plan` the dry-run printed). It looks only at `tenants/<t>/workers/**`, a
+    send's frozen seal `firmSeal/frozen/workers/<w>/sign/<rid>/**` and a move's `firmSeal/frozen/transfers/<id>/**` —
+    never `archive/` (the legacy folder named by the company name alone included), `clients/`, `contracts/` or
+    `firmSeal/current`. A file is kept by any path (or download URL decoded to a path) anywhere in a worker record, a
+    `migrations/*` record, a signing request sent / signing / signed (or replaced / withdrawn but signed or built: `sigPath`,
+    `parts`, `signedAt`, `appliedAt`), a move asked within its days or signing (all of it) or done (all but its staged
+    pages — a staged old sidecar only once the new worker carries its own `assetsFileId`). Kept on purpose and listed: `held`, `recent` (created under 7 days ago — the object's creation time, since `download_tokens`' strip, a metadata patch, moves `updated`), `mayBeSigned` (a live worker's `form101/` /
+    `docs/` file when it has a signing history), `goneDocuments` (a gone worker's `form101/`, `docs/`, `signature/` — only
+    with `--include-gone-documents`), `transferPending` (left to transfer.py), and a few for the owner to look at
+    (`requestLive`, `moveLive`, `moveDone`, `moveUnknown`, `stray`). Deleted: `unreferenced`, `workerGone`,
+    `sendCopyReplaced` / `sendCopyWithdrawn` / `sendCopyUnknown`, `moveStaged:<status>`, `moveSeal:<status>`,
+    `askedExpired` (the move marked expired first, under the same guard as `transfer.current`; answered meanwhile, kept).
+    The dry-run prints every file with its reason, size and time, and a `PLAN` sha256 of the list; apply builds the list
+    again with the same code and refuses another plan, re-reads the worker, its firm's requests, moves and migration
+    records before each worker's deletes (a file referenced since is skipped), deletes with the generation seen when
+    listed and never a held object.
+  - **Q5, the download links** — first the code (no file of ours opened by its link, none written): the worker card opens
+    a `docs[]` entry through `worker_docs` `file` whenever it has a `fileId` — only an entry with none opens by its `url`
+    (a foreign link the migration keeps, or one of ours until the migration sets its `fileId`); `hasForm101` only notes
+    that a `docUrl` is there (never opens it); `SIGNED_DOCS` lost `docUrl` and `docUploadFailed` (both copies);
+    `saveSchedule` writes `docUrl` and each `docs[]` entry's `url` as the server holds them (`linksAsStored`: a save
+    neither drops a link the server still has — the leftovers' cleanup and N4's migration still see it — nor puts back one
+    the server cleared, and keeps a file id the migration set from one); `apply_signed` deletes `docUrl` /
+    `docUploadFailed` instead of writing `""`, `transfer._copy` writes no `docUrl`; `tests/build/check.js` refuses a read
+    of `w.docUrl` in `src/` and of an entry's `d.url` outside the worker card (where it must come after the `fileId`). Then the migration
+    `scripts/migrate/download_tokens.py` (`download_tokens-dry-run` / `-apply` / `-restore`): it waits for N4's
+    `unsigned_docs` apply (the gate), clears `docUrl` and an own file's `docs[].url` (a `docFileId` / `fileId` set from the
+    link where missing and the file is there; a link to a gone file listed `linkOnly`; a foreign link — Drive, another
+    worker — kept and listed `foreignLink`), its record `migrations/downloadTokens_<w>` first and the field update only
+    while the worker is as read; then strips `firebaseStorageDownloadTokens` from every object under `tenants/<t>/workers/`
+    (recorded first in `migrations/downloadTokens_files`); restore puts it all back. The clients' files keep theirs (the
+    app makes their link when it opens one, `storageUrl`). A file the browser uploads after the run (a page, the
+    signature, a document — the Firebase SDK's upload) still gets a token from Firebase Storage itself; nothing stores or
+    shows it (only the uploading device's own answer carries it), and a later `download_tokens apply` strips those too
+    (it is safe to run again: its records are merged, the first value kept). An old device cannot write `docUrl` back: its save takes the server's
+    links (`linksAsStored`).
+  - **The read rule narrowed** — `storage.rules`: a worker's `pages/`, `signature/` and old `assets/` are read in the
+    browser only by a login with the Workers right of its firm (`workersReader`: the owner, a super-admin, staff / hr
+    with `workers` in `rt`; an own-workers HR only the files stamped with its uid); `form101/`, `docs/`, `sign/` and a
+    loose file under a worker by no browser at all (only through `worker_docs`); a browser writes only `pages/`,
+    `signature/` and `docs/`, and deletes no worker file (every delete through `users_admin` `deleteWorkerDoc` /
+    `deleteWorker`, which keep a signed file and archive one signed by hand first). The server path follows the same
+    rule: `users_admin` `loadWorkerPages` / `loadWorkerAssets` need the Workers right (`files._workers_reader`), and
+    `loadWorkerAssets` reads only a sidecar's `assets/<file>.json`. No screen changed: the app read none of them directly (every worker file through
+    `worker_docs` or `users_admin`; the one SDK read, `storageUrl`, opens a client's file under `clients/`).
+  - **Removed code:** `signing.bundle` and `workerdocs.build_bundle(old_device=…)`; `fill_form_101`'s gate
+    (`_gate_response`) and `gate.check` — `fill_form_101` itself stays as the warm-up, the builders' self-check
+    (`scripts/builder_selfcheck.py` after each deploy) and `E_RELOAD`; the browser's `applied` call and the `applied`
+    action — a signed request not yet put on its worker is put on by the next `list` (`signing.apply_pending`, at most 10 a
+    call, each failure logged; only each worker's latest signing — an older one never applied, signed before N2, is
+    never put over a newer one, as `adoptSigned` took only the latest), and the app's `adoptSigned` became `readBackSigned` (it only reads the record back, for a
+    device with no worker listener); the `saveWorkerDoc` (`form101/`) and `saveWorkerAssets` (`assets/`) upload kinds (the
+    browser tests seed an old sidecar on the emulator, `/putSidecar`).
+  - **The move's own cleanup** (`functions/transfer.py`): the copy gives a worker still on the old sidecar its own copy
+    of the staged sidecar (`assetsFileId`; before, a sidecar entry was skipped and the new worker got no pages); a done
+    move's staged pages are deleted right after its copy
+    (`_drop_staged`: `stagedPending` until each delete is confirmed, retried by `current`, a held object left; `atAsk.pages`
+    and `frozen.pages` keep their names and sha256; the seal and an old own template copy stay); an asked move past its 14
+    days is marked expired and its files deleted by the next `ask` of any firm (`sweep_expired`), and a move that never
+    completed now also loses the seal frozen for it (`_kept_paths`). The signed archive of a moved worker then takes the
+    worker's own copies of the pages (the same bytes).
+  - **The run order** (each step only on the owner's yes): deploy N6 and wait until every manager device has reloaded;
+    `unsigned_docs` apply, then cleanup; `download_tokens` dry-run, then apply; `leftovers` dry-run (read its list), then
+    apply with its plan (right after `download_tokens` is fine: "recent" is by the object's creation time, which the
+    tokens' strip does not change).
+  - Tests: `tests/auth/test_migrate_leftovers.py`, `test_migrate_download_tokens.py`, `test_transfer.py` (a done move's
+    staged pages dropped, a failed drop retried by `current`, a held page left, the done move's seal kept, a worker on the
+    old sidecar moved with its own copy of it, a declined
+    move's seal gone, the next ask sweeps an expired move, the sweep leaves one answered meanwhile), `test_signed_archive.py`
+    (a moved worker archived after its staged pages went takes the copies), `test_signing.py` (`list` applies once and at
+    most a few, `applied` / `bundle` gone, no `docUrl` written), `test_worker_docs.py`, `test_scan_gate.py`,
+    `test_builder_determinism.py`; `tests/rules` (the read rule: no read under `form101/` / `docs/` / `sign/`, pages only
+    with the Workers right, an own-workers HR's stamped pages only with it; no write under `assets/` / `sign/` or loose);
+    `tests/build/check.js`; e2e (the upload kinds gone, an old sidecar seeded and read, no `applied` call on a signing).
+  - Open for the owner: whether to strip the tokens of the clients' files too (re-made at every open, so little is
+    gained); what to do with the gone workers' `form101/` / `docs/` files once the dry-run
+    has listed them (`--include-gone-documents`).
+- Status: **built 2026-12-08**; the migrations not run (each needs the owner's yes, in the run order above).
 
 ### Not changed, put off by the owner
 - **Q10, the safety net:** bucket soft delete and Firestore point-in-time recovery — a cloud setting for the owner's
@@ -520,6 +599,6 @@ Each signing send also stops adding a template copy, and each firm profile edit 
 - **Memory and response size of large bundles:** covered by `concurrency=4`, the 25 MiB cap and raw PDF responses.
 - **Python 3.14 locally and the ubuntu CI runner against the python312 production image:** golden hashes come only from CI; the `functions-image` job checks them on that image on every PR, and the production self-check compares them after each deploy.
 - **The signature itself is a drawn PNG plus a server time.** The manifest hash proves the inputs were not changed afterwards. It is not a cryptographic signature (counsel, Q4).
-- **The endpoint's rights checks are only as strong as the Storage read rule.** Until S10 narrows it, any manager can read worker files directly with a token link or the SDK.
+- **The endpoint's rights checks are only as strong as the Storage read rule.** *Closed by N6 (2026-12-08):* the rule is narrowed (no browser reads `form101/` / `docs/`, pages and the signature only with the Workers right); the token links stop working once `download_tokens` apply has run.
 - **A digital Form 101 without the Tax Authority's approval (found 2026-10-31, Q4).** The rules ask for an approved system and the employer's approved electronic signature; a form that does not meet them counts as defective, with the maximum tax deduction for the worker. The owner's decision (2026-10-31): the signature stays as it is, as the working version, for now. The ways out, if this is taken up again: a form signed by hand, an approved system, or the app's own registration; the Authority also offers to consider easing the locking and signing (rule B3.e).
 - **Cold starts:** `min_instances=0`, so the first view after a quiet period takes a few seconds. The app sends `{ping}` warm-ups, as it does for the other functions.

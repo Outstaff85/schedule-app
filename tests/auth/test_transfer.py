@@ -633,7 +633,11 @@ def test_a_rescan_or_delete_in_the_old_firm_after_the_ask_changes_nothing_of_the
     moved = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t2", "workers"))
     assert [bucket.store[p["fileId"]] for p in moved["scanPages"]] == [b"\xff\xd8jpeg"]
     assert moved["scanPages"][0]["fileId"].startswith("tenants/t2/workers/" + moved["id"] + "/pages/")
-    assert _staged_paths(bucket)  # a done move keeps its staged pages: its signing's frozen inputs
+    # a done move's staged pages go once the copy is made (documents plan N6); the record of what was signed stays
+    assert _staged_paths(bucket) == []
+    r = _req(db)
+    assert r["frozen"]["pages"][0]["sha256"] == signing._sha(b"\xff\xd8jpeg") and "/pages/" in r["frozen"]["pages"][0]["fileId"]
+    assert r["atAsk"]["pages"] and r["stagedPending"] is None and r["stagedDroppedAt"]
 
 
 def test_a_staged_page_changed_after_the_ask_is_refused():
@@ -710,7 +714,7 @@ def test_the_copy_writes_no_download_token_links():
         _call(db, bucket, action="build", which=which)
     rid = next(k[1] for k in db.data if k[0] == "transferRequests")
     moved = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t2", "workers"))
-    assert moved["docUrl"] == "" and "url" not in moved["docs"][0] and not hasattr(signing, "download_url")
+    assert "docUrl" not in moved and "url" not in moved["docs"][0] and not hasattr(signing, "download_url")
     assert moved["docs"][0]["signRequestId"] == rid and moved["docs"][0]["templateId"] == _tid(db) and moved["docs"][0]["templateVersion"] == 1
     assert "token=" not in str(moved)
 
@@ -724,3 +728,115 @@ def test_a_damaged_page_at_the_ask_still_sends_and_the_signature_takes_the_pages
     assert _call(db, bucket, action="sign", signaturePng=SIG) == {"error": signing.E_PAGE_DAMAGED}
     bucket.store[PAGE] = good  # scanned again
     assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"] and _req(db)["frozen"]["pages"][0]["fileId"] == PAGE
+
+
+# ---- documents plan N6: a move's staged pages and frozen seal cleaned up ----
+
+def _stamp(db, bucket):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGBA", (40, 40), (30, 60, 170, 255)).save(b, "PNG")
+    bucket.store["tenants/t2/firmSeal/stamp-1.png"] = b.getvalue()
+    db.collection("tenants").document("t2").collection("firmSeal").document("current").set({"stamp": {"path": "tenants/t2/firmSeal/stamp-1.png"}, "signature": None})
+
+
+def _seal_copies(bucket):
+    return sorted(p for p in bucket.store if "/firmSeal/frozen/transfers/" in p and p.endswith(".png"))
+
+
+def test_a_done_move_s_staged_pages_that_failed_to_go_are_dropped_by_current():
+    db, bucket = _asked()
+    (staged,) = _staged_paths(bucket)
+    bucket.fail_delete = lambda path: path == staged
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    for which in signing.WHICH:
+        assert _call(db, bucket, action="build", which=which)["part"]
+    r = _req(db)
+    assert r["status"] == "done" and r["stagedPending"] == [staged] and staged in bucket.store
+    bucket.fail_delete = None
+    _call(db, bucket, action="mine")  # the old firm's worker page: `current` tries again
+    r = _req(db)
+    assert staged not in bucket.store and r["stagedPending"] is None and r["stagedDroppedAt"]
+
+
+def test_a_held_staged_page_is_left_alone():
+    db, bucket = _asked()
+    (staged,) = _staged_paths(bucket)
+    bucket.holds.add(staged)
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    for which in signing.WHICH:
+        assert _call(db, bucket, action="build", which=which)["part"]
+    assert staged in bucket.store and _req(db)["status"] == "done"
+
+
+def test_a_done_move_keeps_the_seal_it_was_signed_with():
+    db, bucket = _setup()
+    _stamp(db, bucket)
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    seal = _seal_copies(bucket)
+    assert len(seal) == 1
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    for which in signing.WHICH:
+        assert _call(db, bucket, action="build", which=which)["part"]
+    assert _req(db)["status"] == "done" and _seal_copies(bucket) == seal and _staged_paths(bucket) == []
+
+
+def test_a_declined_move_s_seal_goes_with_its_pages():
+    db, bucket = _setup()
+    _stamp(db, bucket)
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    assert _seal_copies(bucket) and _staged_paths(bucket)
+    assert _call(db, bucket, action="decline") == {"ok": True}
+    assert _seal_copies(bucket) == [] and _staged_paths(bucket) == []
+    assert "tenants/t2/firmSeal/stamp-1.png" in bucket.store  # the firm's own stamp is never touched
+
+
+def test_the_next_ask_sweeps_an_expired_asked_move_with_its_files():
+    db, bucket = _setup()
+    _stamp(db, bucket)
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    rid = _rid(db)
+    db.data[("transferRequests", rid)]["expiresAt"] = "2000-01-01T00:00:00.000Z"
+    assert _staged_paths(bucket) and _seal_copies(bucket)
+    # any firm's ask (here one that finds nobody) ends it: no need for the worker's page to open
+    assert signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "999999999"}, build101)["ok"]
+    assert db.data[("transferRequests", rid)]["status"] == "expired"
+    assert _staged_paths(bucket) == [] and _seal_copies(bucket) == []
+
+
+def test_the_sweep_leaves_a_request_answered_meanwhile(monkeypatch):
+    db, bucket = _asked()
+    rid = _rid(db)
+    db.data[("transferRequests", rid)]["expiresAt"] = "2000-01-01T00:00:00.000Z"
+    staged = _staged_paths(bucket)
+    real = transfer.move
+
+    def racing(db_, ref, ok, upd, **kw):  # the worker signs in the sweep's moment
+        db.data[("transferRequests", rid)]["status"] = "signing"
+        return real(db_, ref, ok, upd, **kw)
+    monkeypatch.setattr(transfer, "move", racing)
+    assert transfer.sweep_expired(db, bucket) == []
+    assert db.data[("transferRequests", rid)]["status"] == "signing" and _staged_paths(bucket) == staged
+
+
+def test_a_worker_on_the_old_sidecar_moves_with_its_copy_before_the_staged_one_goes():
+    import json
+    db, bucket = _setup()
+    side = "tenants/t1/workers/w1/assets/w1_assets.json"
+    raw = json.dumps({"scanB64": base64.b64encode(b"\xff\xd8jpeg").decode(), "scanMediaType": "image/jpeg", "sigPng": None, "extraPages": []}).encode()
+    bucket.store[side] = raw
+    wref = db.collection("tenants").document("t1").collection("workers").document("w1")
+    wref.update({"scanPages": [], "assetsFileId": side})
+    bucket.store.pop(PAGE)
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)
+    rid = _rid(db)
+    staged = f"tenants/t2/firmSeal/frozen/transfers/{rid}/pages/w1_assets.json"
+    assert _req(db)["atAsk"]["pages"] == [{"sidecar": staged, "sha256": signing._sha(raw)}] and bucket.store[staged] == raw
+    assert _call(db, bucket, action="sign", signaturePng=SIG)["ok"]
+    for which in signing.WHICH:
+        assert _call(db, bucket, action="build", which=which)["part"]
+    moved = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t2", "workers"))
+    assert _req(db)["status"] == "done" and staged not in bucket.store  # the staged copy dropped only after …
+    assert moved["scanPages"] == [] and bucket.store[moved["assetsFileId"]] == raw  # … the new worker got its own
+    assert moved["assetsFileId"] == f"tenants/t2/workers/{moved['id']}/assets/w1_assets.json"

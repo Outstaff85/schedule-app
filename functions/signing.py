@@ -7,8 +7,9 @@ signing date" fixed it. The worker signs in their own page (the punch link's tok
 the manager's phone: both documents are shown filled (`view`), one signature is kept with
 the server's time (`sign`), and the two signed PDFs are built at once, one call each
 (`build`, which = form101 / contract) — the function keeps no state per request. They are
-stored under the worker and never built again; the manager app puts them on the worker
-record (`list` → the signed requests it has not taken yet, `applied`).
+stored under the worker and never built again; the server puts them on the worker record (`apply_signed`, at the build
+that completes the signing; one whose apply failed is put on by the next `list`, `apply_pending`), and the manager app
+reads the record back (`readBackSigned`).
 
 Nothing reaches a signature that cannot become a document: `send` builds both documents strictly and throws the result
 away (not_ready), `view` shows only a strict build, and `sign` builds them once more with the signature before keeping
@@ -39,6 +40,11 @@ import json
 import re
 import time
 import uuid
+
+try:
+    from google.cloud.firestore import DELETE_FIELD
+except Exception:  # pragma: no cover - the functions' image always has it
+    DELETE_FIELD = None
 
 import builders
 import contracts
@@ -447,11 +453,25 @@ def run(db, bucket, claims, body, build101, server_time=None):
 
     if action == "list":
         rows = []
+        latest = {}  # worker id -> (signed at, id, request): only a worker's latest signing is ever put on it
         for d in col.stream():
             x = d.to_dict() or {}
+            if x.get("status") == "signed" and _both(x):
+                key = (str(x.get("signedAtIso") or ""), str(x.get("sentAt") or ""), d.id)
+                wid = str(x.get("workerId") or "")
+                if wid not in latest or key > latest[wid][0]:
+                    latest[wid] = (key, d.id, x)
             if own and x.get("hrId") != claims.get("uid"):
                 continue
             rows.append(_summary(d.id, x))
+        # a worker's latest signed request the server has not put on it yet (an apply at its build that failed, or one
+        # signed before N2): put on now, by whoever reads the list (documents plan N6: the browser's `applied` call is
+        # gone). An older signing of the same worker is never put on (it would replace the newer documents) — as the
+        # browser's `adoptSigned` did, which took only each worker's latest.
+        todo = [rid for _, rid, x in latest.values() if not x.get("appliedAt")]
+        applied = apply_pending(db, bucket, tenant, todo)
+        if applied:
+            rows = [_summary(r["id"], dict(col.document(r["id"]).get().to_dict() or {})) if r["id"] in applied else r for r in rows]
         rows.sort(key=lambda r: str(r.get("sentAt") or ""), reverse=True)
         # whether a worker with no contract counts as missing one (workerDocStatus): a yes or no, nothing of the templates
         templates = db.collection("tenants").document(tenant).collection("contractTemplates").stream()
@@ -465,11 +485,6 @@ def run(db, bucket, claims, body, build101, server_time=None):
     if action == "transferAsk":  # D6: add a worker from another firm (transfer.py)
         import transfer
         return transfer.ask(db, claims, tenant, body, bucket)
-
-    if action == "bundle":
-        if role in ("staff", "hr") and "workers" not in rights_of(claims):
-            return {"error": E_NO_RIGHT}
-        return bundle(db, bucket, tenant, claims, str(body.get("workerId") or ""), own)
 
     if not may_edit_workers(claims):
         return {"error": E_NO_RIGHT}
@@ -541,10 +556,6 @@ def run(db, bucket, claims, body, build101, server_time=None):
     if not req or (own and req.get("hrId") != claims.get("uid")):
         return {"error": E_NO_REQUEST}
 
-    if action == "applied":
-        # a signed request the server has not put on its worker yet (one signed before N2, or an apply that failed): now
-        return {"ok": True, "changed": apply_signed(db, bucket, tenant, rid)}
-
     if action == "withdraw":
         if req.get("status") == "sent":
             if move(db, col.document(rid), lambda x: x.get("status") == "sent", {"status": "withdrawn"}):
@@ -593,7 +604,7 @@ def _finish(db, ref, bucket=None, tenant=None):
     if status == "signed" and bucket is not None and tenant:
         try:
             apply_signed(db, bucket, tenant, ref.id)
-        except Exception as e:  # never undoes the signing: the app's `applied` call or the next build puts it on
+        except Exception as e:  # never undoes the signing: the next `list` (apply_pending) puts it on
             contracts.log_error(db, tenant, f"A signing could not be put on the worker (request {ref.id}): {e}", "signing.apply")
     return status
 
@@ -603,8 +614,25 @@ def _finish(db, ref, bucket=None, tenant=None):
 SIGNED_FIELDS = ("signedAt", "signDate", "signedRequestId", "signedPrint", "signedPrintPay", "signedPrintMarks")
 
 
+APPLY_PER_LIST = 10  # at most this many signings put on their workers by one `list` (the rest by the next)
+
+
+def apply_pending(db, bucket, tenant, rids):
+    """Signed requests not put on their workers yet (no `appliedAt`), put on now (documents plan N6; what the browser's
+    `applied` call did): at most APPLY_PER_LIST, each failure logged and left for the next `list`. → the ids applied."""
+    done = set()
+    for rid in list(rids)[:APPLY_PER_LIST]:
+        try:
+            apply_signed(db, bucket, tenant, rid)
+            done.add(rid)
+        except Exception as e:
+            contracts.log_error(db, tenant, f"A signing could not be put on the worker (request {rid}): {e}", "signing.apply")
+    return done
+
+
 def apply_signed(db, bucket, tenant, rid):
-    """A signed request's documents put on its worker, once (documents plan N2; what the app's adoptSigned did): the signed
+    """A signed request's documents put on its worker, once (documents plan N2; done at the build that completes it, or by
+    the next `list` — apply_pending): the signed
     Form 101 as the worker's Form 101, the signed contract in place of an earlier signed one in docs[], the signature, the
     signing's date and what it printed. A field update of the worker, never the whole record; the replaced documents'
     files are kept. → True when the worker was changed. Marks the request applied (appliedAt)."""
@@ -626,9 +654,9 @@ def apply_signed(db, bucket, tenant, rid):
                      "fileId": ctr["path"],
                      "mediaType": "application/pdf", "uploadedAt": now, "expiry": "", "signed": True,
                      "templateId": r.get("templateId") or "", "templateVersion": r.get("templateVersion"), "signRequestId": rid}
-            # no token links (N2b): the app opens the files through worker_docs `file`
-            upd = {"docUrl": "", "docFileId": f101["path"],
-                   "docSavedAt": now, "docUploadFailed": False, "docHasSignature": True,
+            # no token links (N2b, N6): the app opens the files through worker_docs `file`; an older link field goes
+            upd = {"docUrl": DELETE_FIELD, "docUploadFailed": DELETE_FIELD, "docFileId": f101["path"],
+                   "docSavedAt": now, "docHasSignature": True,
                    "docs": [d for d in (w.get("docs") or []) if not (isinstance(d, dict) and d.get("signed"))] + [entry],
                    "signedAt": signed_at, "signDate": r.get("signDate") or "", "signedRequestId": rid,
                    "signedPrint": r.get("printHash") or "", "signedPrintPay": bool(r.get("printPay")),
@@ -746,24 +774,3 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
 
     return {"error": "Unknown action"}
 
-
-# ---- "Download data" (D5): the old device's call ----------------------------------------------
-
-def bundle(db, bucket, tenant, claims, wid, own):
-    """The old `bundle` {workerId} of a device that has not reloaded since `worker_docs` came (docs/documents-plan.md
-    → S2; removed in S10): everything kept under the worker in one PDF, put together by the same code as `worker_docs`
-    (workerdocs.py: the summary, the ID sheet, the captions, the pay rule for contracts) — Form 101 is the stored
-    `docFileId` (else a signed request's; none: "reload the app"), since an old device sends no values. Answered as
-    base64 JSON, as before."""
-    import workerdocs
-    try:
-        worker = workerdocs.worker_of(db, tenant, dict(claims, own=own), wid)
-    except workerdocs.Refused:
-        return {"error": E_NO_WORKER}
-    try:
-        out = workerdocs.build_bundle(db, bucket, tenant, claims, wid, worker, {k: True for k in workerdocs.INCLUDE}, None,
-                                      None, old_device=True)
-    except workerdocs.Refused as e:
-        return {"error": e.error}
-    return {"ok": True, "pdfBase64": base64.b64encode(out["pdf"]).decode(), "name": out["name"], "pages": out["pages"],
-            "parts": out["labels"]}

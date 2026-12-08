@@ -1,5 +1,5 @@
 """The worker's documents built on request (docs/documents-plan.md → S2; docs/workers.md → Download data):
-the `worker_docs` function's actions, and the old `signing.bundle` (kept for a device that has not reloaded).
+the `worker_docs` function's actions (the old `signing.bundle` of a device that had not reloaded is gone, documents plan N6).
 
   bundle  {workerId, include: {form101, contract, scans, docs}, form101}  — one PDF, put together now, never stored:
           1. the summary page, always first (no pay);
@@ -354,9 +354,8 @@ def _pdf_or_page(out, data, writer, caption):
     return idsheet.add_page(out, data, writer, caption)
 
 
-def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101, old_device=False, lang=None):
-    """The bundle (see the module's text). old_device: the old `signing.bundle` — no values are sent, so Form 101
-    is the stored `docFileId` whatever it is, else a signed request's (none: E_NO_FORM101, "reload the app"). lang: the sheet's language, the viewer's (English when none is sent). → {pdf, name, pages, parts (keys), labels (Hebrew), dropped, withheld}."""
+def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101, lang=None):
+    """The bundle (see the module's text). lang: the sheet's language, the viewer's (English when none is sent). → {pdf, name, pages, parts (keys), labels (Hebrew), dropped, withheld}."""
     import pymupdf
     from signing import may_see_pay
     reader = Reader(bucket, tenant, wid)
@@ -368,10 +367,7 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     stored_101 = False
 
     if include.get("form101"):
-        if old_device:
-            stored = w.get("docFileId") or _signed_form101_path(w, requests)
-        else:
-            stored = _signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)
+        stored = _signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)
         if stored:
             data = reader.read([stored]).get(stored)
             if data:
@@ -381,10 +377,6 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                     stored_101 = True
                 except Exception:
                     dropped += 1
-        elif old_device:
-            # nothing stored (N4 stores no unsigned Form 101) and an old device sends no values to build one: it is
-            # told to reload, never given the bundle without Form 101 in silence
-            raise Refused(400, E_NO_FORM101)
         elif _signed(w):
             dropped += 1  # signed, but its signed copy is not found: never a preview in its place
         else:

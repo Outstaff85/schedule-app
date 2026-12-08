@@ -11,6 +11,8 @@ let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c){ fails++; if (process.env.GITHUB_ACTIONS) console.log('::error::' + String(m).replace(/\r?\n/g, ' ').slice(0, 900)); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'POST', body:'{}'})).json();
+// an old scan sidecar seeded on the emulator (no browser writes one since documents plan N6)
+const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar', {method:'POST', body: JSON.stringify(body)})).json();
 
 (async () => {
   const b = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
@@ -459,12 +461,12 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     return r;
   }));
   ok(rc.enabled && !rc.err && rc.role === 'staff' && JSON.stringify(rc.rights) === '["today","workers","punchlog","editSchedule","editWorkers","editPunches"]' && rc.tpl === 'staffworkers', 'owner: a staff template turns a supplier login into staff ' + JSON.stringify(rc));
-  const sc = await p.evaluate(async () => {
-    const up = await uploadWorkerFile({action:'saveWorkerAssets', workerId:'w1', scanB64:'', sigPng:'data:image/png;base64,QUJD', fileNameBase:'sig'}, () => {});
-    const back = await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadWorkerAssets', fileId: up.id})})).json();
-    return {ok: up.ok, sig: back.sigPng, scan: back.scanB64};
-  });
-  ok(sc.ok && sc.sig === 'data:image/png;base64,QUJD' && !sc.scan, 'owner: a signature-only sidecar is stored and read back ' + JSON.stringify(sc));
+  const scSide = await putSidecar({workerId:'w1', scanB64:'', sigPng:'data:image/png;base64,QUJD', fileNameBase:'sig'});
+  const sc = await p.evaluate(async (sideId) => {
+    const back = await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadWorkerAssets', fileId: sideId})})).json();
+    return {ok: !!back.ok, sig: back.sigPng, scan: back.scanB64};
+  }, scSide.id);
+  ok(sc.ok && sc.sig === 'data:image/png;base64,QUJD' && !sc.scan, 'owner: an old signature-only sidecar is read back ' + JSON.stringify(sc));
 
   // ── Owner sees everything, approves the HR's hours; unassigns Dana ──
   await reload(p);

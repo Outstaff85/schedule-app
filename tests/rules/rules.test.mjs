@@ -29,6 +29,8 @@ const who = {
   hrAll:        { uid: 'u-hrAll', claims: { role: 'hr', tenantId: A, rt: ['workers', ...ED], own: false } },
   hrOwnPay:     { uid: 'u-hrOwn', claims: { role: 'hr', tenantId: A, rt: ['workers', 'commission', ...ED, 'editPay'], own: true } },
   hrOwnB:       { uid: 'u-hrOwnB', claims: { role: 'hr', tenantId: B, rt: ['workers', ...ED], own: true } },
+  hrOwnNoW:     { uid: 'u-hrOwn', claims: { role: 'hr', tenantId: A, rt: ['clients', 'commission'], own: true } },
+  hrAllNoW:     { uid: 'u-hrAllNoW', claims: { role: 'hr', tenantId: A, rt: ['clients'], own: false } },
   // What it may change: one edit right each.
   staffShifts:  { uid: 'u-stShifts', claims: { role: 'staff', tenantId: A, rt: ['today', 'schedule', 'workers', 'punchlog', 'editSchedule'] } },
   staffRecords: { uid: 'u-stRec', claims: { role: 'staff', tenantId: A, rt: ['today', 'schedule', 'workers', 'punchlog', 'editWorkers'] } },
@@ -392,34 +394,63 @@ test('owner assigns workers to an hr and stamps punches', async () => {
 });
 
 // ── Storage ──────────────────────────────────────────────────────────────────
-test('storage: firm files readable by its managers, written by owner/workers staff, isolated by firm', async () => {
-  const pA = 'tenants/' + A + '/workers/w1/form101.pdf';
-  await assertSucceeds(uploadString(ref(st('ownerA'), pA), 'pdf-bytes'));
-  await assertSucceeds(getBytes(ref(st('staffNone'), pA)));
-  await assertSucceeds(uploadString(ref(st('staffWorkers'), 'tenants/' + A + '/workers/w1/visa.jpg'), 'img'));
-  await assertFails(uploadString(ref(st('staffSched'), 'tenants/' + A + '/workers/w1/x.jpg'), 'img'));
-  await assertFails(uploadString(ref(st('staffNone'), 'tenants/' + A + '/workers/w1/y.jpg'), 'img'));
+test('storage: a worker\'s pages read with the Workers right, written by owner/workers staff, isolated by firm (documents plan N6)', async () => {
+  const pA = 'tenants/' + A + '/workers/w1/pages/1-0-id_front.jpg';
+  await assertSucceeds(uploadString(ref(st('ownerA'), pA), 'jpg-bytes'));
+  await assertSucceeds(getBytes(ref(st('ownerA'), pA)));
+  await assertSucceeds(getBytes(ref(st('staffWorkers'), pA)));
+  // no Workers right, no read (the read rule narrowed, N6)
+  await assertFails(getBytes(ref(st('staffNone'), pA)));
+  await assertFails(getBytes(ref(st('staffSched'), pA)));
+  await assertSucceeds(uploadString(ref(st('staffWorkers'), 'tenants/' + A + '/workers/w1/docs/1-visa.jpg'), 'img'));
+  await assertFails(uploadString(ref(st('staffSched'), 'tenants/' + A + '/workers/w1/docs/2-x.jpg'), 'img'));
+  await assertFails(uploadString(ref(st('staffNone'), 'tenants/' + A + '/workers/w1/docs/3-y.jpg'), 'img'));
+  // a loose file right under the worker is no kind a browser writes
+  await assertFails(uploadString(ref(st('ownerA'), 'tenants/' + A + '/workers/w1/visa.jpg'), 'img'));
   await assertFails(getBytes(ref(st('ownerB'), pA)));
   await assertFails(uploadString(ref(st('ownerB'), pA), 'evil'));
   await assertFails(getBytes(ref(st('supplierA'), pA)));
   await assertFails(getBytes(ref(st('anon'), pA)));
   await assertSucceeds(getBytes(ref(st('superadmin'), pA)));
   await assertFails(uploadString(ref(st('ownerA'), 'elsewhere/file.txt'), 'x'));
+  // no browser deletes a worker's file, the owner's included: only the server (deleteWorkerDoc keeps a signed file and
+  // archives one signed by hand first; documents plan N6)
   await assertFails(deleteObject(ref(st('staffNone'), pA)));
-  await assertSucceeds(deleteObject(ref(st('ownerA'), pA)));
+  await assertFails(deleteObject(ref(st('ownerA'), pA)));
+  await assertFails(deleteObject(ref(st('staffWorkers'), 'tenants/' + A + '/workers/w1/docs/1-visa.jpg')));
+  await assertFails(deleteObject(ref(st('superadmin'), pA)));
 });
 
-test('storage: no browser writes a Form 101 under form101/ (documents plan N4) — the pages, signature and documents still upload', async () => {
+test('storage: no browser writes a Form 101 under form101/ (documents plan N4) or reads it (N6) — the pages, signature and documents still upload', async () => {
   const pF = 'tenants/' + A + '/workers/w1/form101/1-f101.pdf';
   for (const name of ['ownerA', 'staffWorkers', 'hrAll', 'superadmin'])
     await assertFails(uploadString(ref(st(name), pF.replace('1-f101', name)), 'pdf-bytes'));
   await assertFails(uploadString(ref(st('hrOwn'), 'tenants/' + A + '/workers/w2/form101/1-own.pdf'), 'pdf', 'raw', { customMetadata: { hrId: 'u-hrOwn' } }));
-  // a stored one (the server's) is not replaced by a browser either, and its managers still read it
+  // a stored one (the server's) is not replaced by a browser either, nor read: it opens through worker_docs (N6)
   await env.withSecurityRulesDisabled(async ctx => { await uploadString(ref(ctx.storage(), pF), 'signed'); });
   await assertFails(uploadString(ref(st('ownerA'), pF), 'evil'));
-  await assertSucceeds(getBytes(ref(st('ownerA'), pF)));
+  await assertFails(getBytes(ref(st('ownerA'), pF)));
   for (const kind of ['pages/1-0-id_front.jpg', 'signature/1-signature.png', 'docs/1-visa.jpg'])
     await assertSucceeds(uploadString(ref(st('staffWorkers'), 'tenants/' + A + '/workers/w1/' + kind), 'x'));
+});
+
+test('storage: no browser reads form101/, docs/, sign/ or a loose file under a worker, nor writes assets/ or sign/ (documents plan N6)', async () => {
+  const W = 'tenants/' + A + '/workers/w1/';
+  const server = [W + 'form101/1-f101.pdf', W + 'docs/1-visa.pdf', W + 'sign/r1/contract-template.pdf', W + 'loose.pdf', W + 'assets/1-x_assets.json'];
+  await env.withSecurityRulesDisabled(async ctx => {
+    for (const p of server) await uploadString(ref(ctx.storage(), p), 'x', 'raw', { customMetadata: { hrId: 'u-hrOwn' } });
+  });
+  for (const name of ['ownerA', 'superadmin', 'staffWorkers', 'staffAll', 'hrAll', 'hrOwn', 'flatView', 'ownerB', 'supplierA', 'clientA', 'anon'])
+    for (const p of server.slice(0, 4)) await assertFails(getBytes(ref(st(name), p)));
+  // the old sidecar: read with the Workers right only (the app reads it through users_admin)
+  await assertSucceeds(getBytes(ref(st('ownerA'), server[4])));
+  await assertSucceeds(getBytes(ref(st('staffWorkers'), server[4])));
+  await assertFails(getBytes(ref(st('staffSched'), server[4])));
+  // nothing new is written to assets/ (the sidecar upload is gone) or sign/ (a send's own copy, the server's)
+  for (const name of ['ownerA', 'staffWorkers', 'superadmin']) {
+    await assertFails(uploadString(ref(st(name), W + 'assets/2-' + name + '_assets.json'), '{}'));
+    await assertFails(uploadString(ref(st(name), W + 'sign/r2/contract-template.pdf'), 'pdf'));
+  }
 });
 
 test("workers: the signed fields are the server's — a browser update leaves them as they are, the rest still saves (documents plan N2)", async () => {
@@ -548,22 +579,30 @@ test('storage: a client\'s signed month PDF is server-only — managers read it,
   await assertFails(deleteObject(ref(st('ownerA'), pSigned)));
 });
 
-test('storage: hr uploads with the workers section; an own-workers hr reads back only its stamped files, deletes via the function', async () => {
-  const pA = 'tenants/' + A + '/workers/w2/form101.pdf';
+test('storage: hr uploads with the workers section; an own-workers hr reads only its stamped pages with the Workers right, no hr deletes in the browser', async () => {
+  const pA = 'tenants/' + A + '/workers/w2/pages/1-0-id_front.jpg';
   const mine = { customMetadata: { hrId: 'u-hrOwn' } };
-  await assertFails(uploadString(ref(st('hrOwn'), pA), 'pdf'));
-  await assertFails(uploadString(ref(st('hrOwn'), pA), 'pdf', 'raw', { customMetadata: { hrId: 'u-other' } }));
-  await assertSucceeds(uploadString(ref(st('hrOwn'), pA), 'pdf', 'raw', mine));
+  await assertFails(uploadString(ref(st('hrOwn'), pA), 'jpg'));
+  await assertFails(uploadString(ref(st('hrOwn'), pA), 'jpg', 'raw', { customMetadata: { hrId: 'u-other' } }));
+  await assertSucceeds(uploadString(ref(st('hrOwn'), pA), 'jpg', 'raw', mine));
   await assertSucceeds(getBytes(ref(st('hrOwn'), pA)));
+  // the same login without the Workers right reads nothing of the workers, its own stamped file included (N6)
+  await assertFails(getBytes(ref(st('hrOwnNoW'), pA)));
   // another own-workers hr can't replace a file stamped by this one
   await assertFails(uploadString(ref(st('hrOwnClients'), pA), 'evil', 'raw', { customMetadata: { hrId: 'u-hrOwnC' } }));
-  const pOther = 'tenants/' + A + '/workers/w3/form101.pdf';
-  await assertSucceeds(uploadString(ref(st('ownerA'), pOther), 'pdf'));
+  await assertFails(getBytes(ref(st('hrOwnClients'), pA)));
+  const pOther = 'tenants/' + A + '/workers/w3/pages/1-0-id_front.jpg';
+  await assertSucceeds(uploadString(ref(st('ownerA'), pOther), 'jpg'));
   await assertFails(getBytes(ref(st('hrOwn'), pOther)));
   await assertFails(deleteObject(ref(st('hrOwn'), pA)));
   await assertSucceeds(getBytes(ref(st('hrAll'), pA)));
+  await assertFails(getBytes(ref(st('hrAllNoW'), pA)));
+  // an own-workers hr's documents: written stamped, never read back in the browser (worker_docs `file`, N6)
+  const pDoc = 'tenants/' + A + '/workers/w2/docs/1-visa.pdf';
+  await assertSucceeds(uploadString(ref(st('hrOwn'), pDoc), 'pdf', 'raw', mine));
+  await assertFails(getBytes(ref(st('hrOwn'), pDoc)));
   await assertFails(uploadString(ref(st('hrOwnB'), pA), 'evil'));
-  await assertSucceeds(deleteObject(ref(st('hrAll'), pA)));
+  await assertFails(deleteObject(ref(st('hrAll'), pA)));
 });
 
 test('notifReads: a manager-side login reads and writes only its own read list', async () => {
@@ -699,7 +738,9 @@ test('the flat rights (claim rt): a tab and an edit right each', async () => {
   const fhp = db('flatHrPay');
   await assertSucceeds(updateDoc(doc(fhp, 'tenants', A, 'workers', 'w2'), { hourlyRate: 48 }));
   await assertSucceeds(updateDoc(doc(fhp, 'tenants', A, 'suppliers', 's1'), { name: 'Q' }));
-  // storage: a worker's files with Workers + Edit workers; the Workers tab alone only reads
-  await assertSucceeds(uploadString(ref(st('flatWorkers'), `tenants/${A}/workers/w1/f.txt`), 'x'));
-  await assertFails(uploadString(ref(st('flatView'), `tenants/${A}/workers/w1/g.txt`), 'x'));
+  // storage: a worker's files with Workers + Edit workers; the Workers tab alone only reads (its pages, N6)
+  await assertSucceeds(uploadString(ref(st('flatWorkers'), `tenants/${A}/workers/w1/pages/1-0-f.jpg`), 'x'));
+  await assertFails(uploadString(ref(st('flatView'), `tenants/${A}/workers/w1/pages/2-0-g.jpg`), 'x'));
+  await assertSucceeds(getBytes(ref(st('flatView'), `tenants/${A}/workers/w1/pages/1-0-f.jpg`)));
+  await assertFails(getBytes(ref(st('flatClients'), `tenants/${A}/workers/w1/pages/1-0-f.jpg`)));
 });

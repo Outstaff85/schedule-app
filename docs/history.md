@@ -430,3 +430,37 @@ a Word file's `prepare` converts twice (the file, then its sample) within `contr
 the real-LibreOffice test's "no gap" check measured the nearest word on either side of "40", so the label one space away
 hid a gap after it — it now measures "40" to "₪ברוטו". A picture mark kept as typed can still wrap in a narrow cell
 (pre-existing, now only for pictures): a mark placed by hand is the way there.
+
+## Documents plan N6: the old paths removed, the read rule narrowed (2026-12-08)
+
+What went and why. `sign_documents` `bundle` (the Download data of a device that had not reloaded since `worker_docs`)
+and `workerdocs.build_bundle(old_device=…)`: no current app calls it, and it was the last reader of a stored Form 101
+outside `worker_docs`. `fill_form_101`'s sign-in gate (`_gate_response`) and `gate.check`: since N4 the function builds
+nothing, so the gate guarded nothing; the function stays only for the warm-up, the builders' self-check and `E_RELOAD`.
+The browser's `applied` call and the `applied` action: the server has put a signing on its worker itself since N2, and
+the call was only a retry for a failed apply — that retry is now the firm's next `list` (`apply_pending`), so a signing
+gets applied even when no manager opens that worker; `adoptSigned`, which kept only its read-back, is `readBackSigned`.
+The `saveWorkerDoc` (`form101/`) and `saveWorkerAssets` (`assets/`) upload kinds: the rules refused the first since N4 and
+the app had stopped writing the second with the scan pages; the browser tests that seeded a sidecar through the browser
+now write it on the emulator (`/putSidecar`). The download links: `WorkerCard` fell back to `d.url` for a `docs[]` entry
+even with a `fileId`; now a file id always wins, and only an entry with none opens by its link (a foreign Drive link,
+or one of ours until `download_tokens` sets its id). A first cut had `saveSchedule` drop `docUrl` from every worker it
+wrote (`dropLinks`) and the card refuse any link: reverted before merge — a worker save after the deploy would have
+erased a `docUrl` with no record, before `unsigned_docs` / `download_tokens` could see it, and `leftovers` would then
+have deleted its file as unreferenced (for a `kept_in_file` worker, the only copy of its photos or signature). A save
+now writes the links as the server holds them (`linksAsStored`), and only the migration takes them off, recorded. The Storage read rule was every manager of the firm
+on any of its files, so `worker_docs`' rights checks were only as strong as that rule (documents plan → Risks): a
+worker's `form101/` and `docs/` are now read by no browser and the pages only with the Workers right.
+A done move kept its staged pages (`firmSeal/frozen/transfers/<id>/pages/`, about 1–2 MB a move) as "its signing's
+frozen inputs"; but the copy puts byte-identical pages on the new worker and `atAsk.pages` / `frozen.pages` keep each
+page's sha256, so they are now deleted right after the copy, and the signed archive takes the worker's copies. That held only for
+JPEG pages: `_copy` skipped a staged old sidecar (`{sidecar: …}`), so a worker moved while still on it got no pages and
+dropping the staged copy would have lost the new firm's only one — the copy now gives it the sidecar as `assetsFileId`,
+and `leftovers` keeps a done move's staged sidecar until the new worker carries one. `leftovers` first judged "recent"
+by `updated`, which `download_tokens`' metadata patch resets — run right after it, it would have kept nearly everything;
+it now uses the creation time. `users_admin` `loadWorkerPages` / `loadWorkerAssets` checked only the firm and the HR
+scope, so a login without the Workers right got through the server what the narrowed rule refused it (now the same
+rule, `_workers_reader`; `loadWorkerAssets` only a sidecar's JSON); and a browser could still `deleteObject` any worker
+file — a signed one too — past `deleteWorkerDoc`'s signed check and archive copy (now no browser delete at all). An
+expired ask was found only when someone read it again, so its files could stay for ever: the next ask of any firm now
+sweeps them. The rest of the old files are listed by `scripts/migrate/leftovers.py`, deleted only with the owner's yes.

@@ -161,6 +161,19 @@ class H(BaseHTTPRequestHandler):
             seed(); status, data = 200, b'{"ok":true}'
         elif self.path == '/aicalls':
             status, data = 200, json.dumps(CALLS, ensure_ascii=False).encode(); CALLS.clear()
+        elif self.path == '/putSidecar':
+            # An old scan sidecar (workers/<w>/assets/, written by the app before the pages split): no browser writes one
+            # since documents plan N6 (the 'assets' upload kind is gone), so the reads of old sidecars are seeded here.
+            b = json.loads(raw or b'{}')
+            wid = b.get('workerId') or 'w1'
+            path = f"tenants/{T1}/workers/{wid}/assets/{int(datetime.now().timestamp() * 1000)}-{b.get('fileNameBase') or 'x'}_assets.json"
+            body = {'scanB64': b.get('scanB64'), 'scanMediaType': b.get('scanMediaType') or 'image/jpeg', 'sigPng': b.get('sigPng'),
+                    'extraPages': b.get('extraPages') or []}
+            blob = _orig_bucket('demo-schedule.appspot.com').blob(path)
+            if b.get('hrId'):
+                blob.metadata = {'workerId': wid, 'kind': 'assets', 'hrId': b['hrId']}
+            blob.upload_from_string(json.dumps(body), content_type='application/json')
+            status, data = 200, json.dumps({'ok': True, 'id': path}).encode()
         elif self.path == '/revoke':
             DB.collection('tenants').document(T1).collection('workers').document('w1').update({'token': 'tok-new'})
             status, data = 200, b'{"ok":true}'

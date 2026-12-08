@@ -1,9 +1,9 @@
 // One signature for Form 101 and the contract — the manager app's side (docs/contracts.md →
 // Signing, D3): the calls to the `sign_documents` function (functions/signing.py) with the
 // login's ID token, the firm's requests kept in memory (Sent to sign / Signed on the worker),
-// and the signed PDFs taken onto the worker record once: Form 101 as the worker's document
-// (`docFileId`, written by the server), the contract into `docs` (signed), the signature, the date — the replaced
-// signed documents' files kept (docs/contracts.md → Signed files are kept). Never draws: it emits events.
+// and a signing the server put on its worker (Form 101 as `docFileId`, the contract in `docs` (signed), the signature,
+// the date — the replaced signed documents' files kept, docs/contracts.md → Signed files are kept) read back onto this
+// device's copy of the worker. Never draws: it emits events.
 import { state, type Rec } from '../data/state';
 import { emit } from '../data/events';
 import { loadFirestoreBackend } from '../data/api';
@@ -65,7 +65,7 @@ export function loadSignRequests(force?: boolean, maxAge = 60e3): Promise<void> 
     try {
       const j = await signCall<{ requests: SignRequest[]; defaultContract?: boolean }>({ action: 'list' });
       reqs = j.requests || [];
-      await adoptSigned();
+      await readBackSigned();
       const had = state.firmDefaultContract;
       state.firmDefaultContract = !!j.defaultContract;
       emit('requests');
@@ -82,10 +82,12 @@ export function rememberRequest(r: SignRequest): void {
   emit('requests');
 }
 
-/** A signing the server has put on its worker (or should have: signed before documents plan N2, or an apply that failed —
- * then `applied` asks the server to) shown on this device's copy: the worker's signed fields and documents read back from
- * the server (`readWorker`, `takeSigned`). The browser never writes them (firestore.rules refuse it). */
-async function adoptSigned(): Promise<void> {
+/** A signing the server has put on its worker (functions/signing.py `apply_signed`: at the build that completes it, or
+ * by the `list` just read — `apply_pending`, documents plan N6) shown on this device's copy: the worker's signed fields
+ * and documents read back from the server (`readWorker`, `takeSigned`). An owner's or staff device has no live worker
+ * listener, so a signing finished on the worker's phone reaches it only this way. The browser never writes them
+ * (firestore.rules refuse it) and asks nothing of the server. */
+async function readBackSigned(): Promise<void> {
   const latest = new Map<string, SignRequest>();
   for (const r of reqs) {
     if (r.status !== 'signed' || !r.parts?.form101 || !r.parts?.contract) continue;
@@ -94,13 +96,12 @@ async function adoptSigned(): Promise<void> {
   }
   const todo = [...latest.values()].filter(r => {
     const w = state.workers.find(x => x.id === r.workerId);
-    return (w && w.signedRequestId !== r.id) || !r.appliedAt;
+    return !!w && w.signedRequestId !== r.id && !!r.appliedAt;
   });
   if (!todo.length) return;
   const b = await loadFirestoreBackend();
   let changed = false;
   for (const r of todo) {
-    if (!r.appliedAt) { r.appliedAt = new Date().toISOString(); await signCall({ action: 'applied', id: r.id }).catch(() => {}); }
     const w = state.workers.find(x => x.id === r.workerId);
     if (!w || w.signedRequestId === r.id) continue;
     const stored = await b.readWorker(fsTenantId(), r.workerId).catch(() => null);

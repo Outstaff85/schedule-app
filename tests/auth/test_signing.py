@@ -133,8 +133,12 @@ def test_the_worker_signs_once_in_their_own_page_and_both_pdfs_are_built():
     assert w["signDate"] == "01/09/2026" and w["docHasSignature"] and w["signedAt"]
     assert [d["fileId"] for d in w["docs"] if d.get("signed")] == [req["parts"]["contract"]["path"]]
     assert db.data[("tenants", "t1", "signRequests", rid)]["appliedAt"]
-    # the app's `applied` call: nothing more to put on
-    assert signing.run(db, bucket, OWNER, {"action": "applied", "id": rid}, build101) == {"ok": True, "changed": False}
+    # no token link written (documents plan N6): the field is not there at all
+    assert "docUrl" not in w and "docUploadFailed" not in w
+    # the browser's `applied` call and the old `bundle` are gone (N6)
+    assert signing.run(db, bucket, OWNER, {"action": "applied", "id": rid}, build101) == {"error": "Unknown action"}
+    assert signing.run(db, bucket, OWNER, {"action": "bundle", "workerId": "w1"}, build101) == {"error": signing.E_NO_REQUEST}
+    assert signing.run(db, bucket, OWNER, {"action": "bundle", "workerId": "w1", "id": rid}, build101) == {"error": "Unknown action"}
 
 
 def test_signing_date_is_the_day_of_signing_by_default_and_a_new_send_replaces_the_old():
@@ -706,7 +710,7 @@ def test_a_supplier_or_client_gets_no_answer_on_it():
 
 
 
-def test_a_signing_not_put_on_its_worker_is_put_on_by_applied_once_and_keeps_the_other_documents():
+def test_a_signing_not_put_on_its_worker_is_put_on_by_the_next_list_once_and_keeps_the_other_documents():
     db, bucket, t = _setup()
     f = _signing(db, bucket, t)
     real = signing.apply_signed
@@ -721,10 +725,67 @@ def test_a_signing_not_put_on_its_worker_is_put_on_by_applied_once_and_keeps_the
     assert any("could not be put on the worker" in d.get("message", "") for p, d in db.data.items() if p[0] == "errors")
     w = db.data[("tenants", "t1", "workers", "w1")]
     w["docs"] = [{"id": "v", "type": "visa", "fileId": "x/visa.pdf"}, {"id": "old", "signed": True, "fileId": "x/old.pdf"}]
-    assert signing.run(db, bucket, OWNER, {"action": "applied", "id": rid}, build101) == {"ok": True, "changed": True}
+    w["docUrl"] = "https://old-link"
+    # any manager-side login's list puts it on (documents plan N6: no browser `applied` call), and answers it applied
+    lst = signing.run(db, bucket, STAFF_RO, {"action": "list"}, build101)["requests"]
+    assert lst[0]["id"] == rid and lst[0]["appliedAt"]
     w = db.data[("tenants", "t1", "workers", "w1")]
     assert [d["id"] for d in w["docs"]][0] == "v" and len(w["docs"]) == 2 and w["docs"][1]["signRequestId"] == rid
-    assert signing.run(db, bucket, OWNER, {"action": "applied", "id": rid}, build101) == {"ok": True, "changed": False}
+    assert w["signedRequestId"] == rid and "docUrl" not in w
+    # once: the next list changes nothing more
+    calls = []
+    signing.apply_signed = lambda *a, **k: calls.append(a)
+    try:
+        signing.run(db, bucket, OWNER, {"action": "list"}, build101)
+    finally:
+        signing.apply_signed = real
+    assert calls == []
+
+
+def test_a_list_puts_on_at_most_a_few_signings_and_logs_a_failure():
+    db, bucket, t = _setup()
+    col = db.collection("tenants").document("t1").collection("signRequests")
+    for i in range(signing.APPLY_PER_LIST + 3):
+        col.document(f"r{i:02}").set({"workerId": f"w{i}", "status": "signed", "sentAt": str(i),
+                                     "parts": {"form101": {"path": "a"}, "contract": {"path": "b"}}})
+    seen = []
+    real = signing.apply_signed
+
+    def fake(db_, bucket_, tenant, rid):
+        seen.append(rid)
+        if rid == "r00":
+            raise ConnectionError("no firestore")
+        col.document(rid).update({"appliedAt": "now"})
+        return True
+    signing.apply_signed = fake
+    try:
+        signing.run(db, bucket, OWNER, {"action": "list"}, build101)
+        assert len(seen) == signing.APPLY_PER_LIST
+        assert any("could not be put on the worker (request r00)" in d.get("message", "") for p, d in db.data.items() if p[0] == "errors")
+        seen.clear()
+        signing.run(db, bucket, OWNER, {"action": "list"}, build101)  # the rest, and the failed one again
+        assert "r00" in seen and len(seen) == 4
+    finally:
+        signing.apply_signed = real
+
+
+def test_a_list_never_puts_an_older_signing_over_a_newer_one():
+    db, bucket, t = _setup()
+    col = db.collection("tenants").document("t1").collection("signRequests")
+    both = {"form101": {"path": "a"}, "contract": {"path": "b"}}
+    # signed before N2, never applied (the browser applied only each worker's latest), and the newer one applied
+    col.document("old").set({"workerId": "w1", "status": "signed", "signedAtIso": "2026-01-01T00:00:00Z", "parts": both})
+    col.document("new").set({"workerId": "w1", "status": "signed", "signedAtIso": "2026-06-01T00:00:00Z", "parts": both,
+                             "appliedAt": "2026-06-01T00:00:01Z"})
+    col.document("late").set({"workerId": "w2", "status": "signed", "signedAtIso": "2026-06-01T00:00:00Z", "parts": both})
+    seen = []
+    real = signing.apply_signed
+    signing.apply_signed = lambda db_, bucket_, tenant, rid: seen.append(rid)
+    try:
+        signing.run(db, bucket, OWNER, {"action": "list"}, build101)
+    finally:
+        signing.apply_signed = real
+    assert seen == ["late"]
 
 
 # ---- documents plan N3: a send uses the template version, no copy per send ----

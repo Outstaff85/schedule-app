@@ -24,8 +24,12 @@ signs. A template deleted after the ask, or its file gone or changed, refuses th
 new firm in Admin → Errors): the new firm asks again. Pages that cannot be read strictly at the ask (a damaged or missing
 page) are not frozen (`atAsk.pages` None): the request is still sent, and the signature takes the pages as they are then,
 as before N5. A request asked before N5 has no `atAsk` and is signed as before (the template and pages at the signature).
-The staged pages of a request declined, expired or replaced are deleted with it; a done move keeps them (its signing's
-frozen inputs).
+The staged pages of a request declined, expired or replaced are deleted with it (with the new firm's signature and stamp
+frozen for it); a done move's are deleted right after the copy (documents plan N6: the new worker's pages are the same
+bytes, and `frozen.pages` keeps their names and sha256 as the record of what was signed) — `stagedPending` holds the
+paths until each delete is confirmed, and `current` tries the rest again. An asked request past its 14 days is marked
+expired, and its files deleted, by the next `ask` of any firm (`sweep_expired`), not only when the old firm's worker page
+opens.
 
 Nothing reaches a signature that cannot become a document: `view` is a strict build and `sign` builds both once more with
 the signature. `sign` freezes everything the worker saw (`frozen`: the new firm's template version — its id, number, own file and that
@@ -48,7 +52,7 @@ templateDocxPath, templateDocxSha256, placed, everyPage, name} | None, pages [{f
 sha256}] | None}, seal {signature, stamp} (the new firm's signature and stamp frozen
 when it asks, under tenants/<new firm>/transfers/<id>/ — seal.py; drawn when the new firm's
 contract template has its every-page tick or marks), newWorkerId, signDate, signedAt, signedAtIso, sigPath, frozen, parts,
-buildErrors, copyClaimedAt, copyCreated, copyDone, discardPending.
+buildErrors, copyClaimedAt, copyCreated, copyDone, discardPending, stagedPending, stagedDroppedAt.
 """
 
 import base64
@@ -227,6 +231,11 @@ def ask(db, claims, tenant, body, bucket=None):
     to_name = (db.collection("tenants").document(tenant).get().to_dict() or {}).get("companyName") or ""
     now = _now()
     col = db.collection("transferRequests")
+    if bucket is not None:
+        try:
+            sweep_expired(db, bucket, _iso(now))
+        except Exception as e:  # never stops the ask: the next ask, or the worker's page, ends them
+            contracts.log_error(db, tenant, f"Expired moves could not be swept: {e}", "transfer.sweep")
     for h in hits:
         from_t = h.reference.parent.parent.id
         if from_t == tenant or (h.to_dict() or {}).get("status") == "fired":
@@ -264,6 +273,11 @@ def _page_copy(req, ref):
     return f"tenants/{req['toTenant']}/workers/{req['newWorkerId']}/pages/{ref['fileId'].rsplit('/', 1)[-1]}"
 
 
+def _sidecar_copy(req, ref):
+    """Where the copy puts a frozen old sidecar (the new worker's `assetsFileId`)."""
+    return f"tenants/{req['toTenant']}/workers/{req['newWorkerId']}/assets/{str(ref['sidecar']).rsplit('/', 1)[-1]}"
+
+
 def _own_template_copy(path):
     """A move signed before documents plan N3 copied the template under the new firm's firmSeal/frozen/transfers/: that copy
     is the request's own. Since N3 the frozen path is the template version's file (tenants/<t>/contracts/…), never its to
@@ -276,15 +290,27 @@ def _staged(path):
     return bool(path) and "/firmSeal/frozen/transfers/" in str(path) and "/pages/" in str(path)
 
 
+def _staged_paths(req):
+    """The pages a request staged at the ask (its `atAsk.pages`, the same copies `frozen.pages` names once signed)."""
+    refs = list(((req.get("atAsk") or {}).get("pages") or [])) + list(((req.get("frozen") or {}).get("pages") or []))
+    return list(dict.fromkeys(p for p in (r.get("fileId") or r.get("sidecar") for r in refs if isinstance(r, dict)) if _staged(p)))
+
+
+def _seal_paths(req):
+    """The new firm's signature and stamp frozen for this request (under firmSeal/frozen/transfers/<id>/)."""
+    seal = req.get("seal") if isinstance(req.get("seal"), dict) else {}
+    return [str(seal[k]) for k in ("signature", "stamp") if seal.get(k) and "/firmSeal/frozen/transfers/" in str(seal[k])]
+
+
 def _kept_paths(req):
     """Every file a request that will never be copied has made: its signature, parts and pages copied for the new worker,
-    and its pages staged at the ask (never the template version's file it points at)."""
+    its pages staged at the ask and the new firm's signature and stamp frozen for it (never the template version's file it
+    points at)."""
     frozen = req.get("frozen") or {}
     tpl = frozen.get("templatePath")
     paths = [req.get("sigPath"), tpl if _own_template_copy(tpl) else None] + [p.get("path") for p in (req.get("parts") or {}).values()]
     paths += [_page_copy(req, r) for r in frozen.get("pages") or [] if r.get("fileId") and req.get("newWorkerId")]
-    staged = [r.get("fileId") or r.get("sidecar") for r in ((req.get("atAsk") or {}).get("pages") or []) if isinstance(r, dict)]
-    paths += [p for p in staged if _staged(p)]
+    paths += _staged_paths(req) + _seal_paths(req)
     return list(dict.fromkeys(p for p in paths if p))
 
 
@@ -303,6 +329,52 @@ def _discard(db, ref, bucket, req):
         ref.update({"discardPending": left})
     else:
         ref.update({"sigPath": None, "parts": {}, "frozen": None, "discardPending": None})
+
+
+def _held(blob):
+    try:
+        blob.reload()
+    except Exception:
+        return False
+    return bool(getattr(blob, "temporary_hold", None) or getattr(blob, "event_based_hold", None))
+
+
+def _drop_staged(bucket, ref, req):
+    """A done move's pages staged at the ask, deleted (documents plan N6): the new worker has its own copies of the same
+    bytes (`scanPages`, or `assetsFileId` for an old sidecar — `_copy`), and `atAsk.pages` / `frozen.pages` keep their names and sha256. The paths wait in `stagedPending` until each
+    delete is confirmed (`current` tries the rest again); a held object is left alone. Never the seal or a template."""
+    todo = req.get("stagedPending") or _staged_paths(req)
+    if not todo:
+        return
+    ref.update({"stagedPending": todo})
+    left = []
+    for path in todo:
+        try:
+            b = bucket.blob(path)
+            if b.exists() and not _held(b):
+                b.delete()
+        except Exception:
+            left.append(path)
+    ref.update({"stagedPending": left} if left else {"stagedPending": None, "stagedDroppedAt": _iso(_now())})
+
+
+def sweep_expired(db, bucket, now=None):
+    """Every request still asked past its 14 days → expired (only while still asked: moves.move), and its staged pages and
+    frozen seal deleted at once (documents plan N6) — run by every `ask`, so an expired move's files do not wait for the
+    old firm's worker page to open. → the ids moved."""
+    now = now or _iso(_now())
+    col = db.collection("transferRequests")
+    out = []
+    for d in col.stream():
+        x = d.to_dict() or {}
+        if x.get("status") != "asked" or not (str(x.get("expiresAt") or "") < now):
+            continue
+        ref = col.document(d.id)
+        if move(db, ref, lambda y: y.get("status") == "asked" and str(y.get("expiresAt") or "") < now, {"status": "expired"}):
+            out.append(d.id)
+            if bucket is not None:
+                _discard(db, ref, bucket, x)
+    return out
 
 
 def _signing_over(x, now):
@@ -325,6 +397,8 @@ def current(db, tenant, wid, bucket=None):
         ref = db.collection("transferRequests").document(d.id)
         if x.get("discardPending") and bucket is not None:
             _discard(db, ref, bucket, x)
+        if x.get("stagedPending") and bucket is not None:
+            _drop_staged(bucket, ref, x)
         if x.get("status") not in ("asked", "signing"):
             continue
         if x.get("status") == "asked" and str(x.get("expiresAt") or "") < now:
@@ -555,6 +629,10 @@ def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None
                 return {"error": signing.E_NOT_BUILT}
             if move(db, ref, lambda x: x.get("status") == "signing", {"status": "done", "copyDone": True, "doneAt": _iso(_now()), "buildErrors.copy": None}):
                 cur["status"] = "done"
+                try:  # its pages staged at the ask: the new worker has its own copies now (documents plan N6)
+                    _drop_staged(bucket, ref, cur)
+                except Exception as e:  # `stagedPending` (if written) is tried again by `current`; the leftovers script lists the rest
+                    contracts.log_error(db, req.get("toTenant"), f"A done move's staged pages could not be deleted (request {rid}): {e}", "transfer.staged")
         return {"ok": True, "part": part, "status": cur.get("status")}
     return {"error": "Unknown action"}
 
@@ -579,9 +657,22 @@ def _copy(db, bucket, rid, req, worker, ref):
     who = fz.get("personal") or worker
     rec = {k: who[k] for k in PERSONAL if k in who}
     rec["name"] = " ".join(x for x in ((who.get("docGiven") or "").strip(), (who.get("docSurname") or "").strip()) if x) or who.get("name") or ""
-    pages = []
-    # the pages frozen at the signature — since N5 the copies staged at the ask — into the new worker's own folder
-    for p in (fz.get("pages") if "pages" in fz else worker.get("scanPages")) or []:
+    pages, assets = [], None
+    # the pages frozen at the signature — since N5 the copies staged at the ask — into the new worker's own folder; a
+    # worker still on the old sidecar (one JSON, `{sidecar: …}`) gets its copy as `assetsFileId`, so a done move's staged
+    # copy (dropped right after, `_drop_staged`) is never the new firm's only one
+    refs = fz.get("pages") if "pages" in fz else (worker.get("scanPages") or
+                                                     ([{"sidecar": worker["assetsFileId"]}] if worker.get("assetsFileId") else []))
+    for p in refs or []:
+        if not isinstance(p, dict):
+            continue
+        if p.get("sidecar"):
+            src = bucket.blob(str(p["sidecar"]))
+            if not src.exists():
+                raise signing.MissingPage(str(p["sidecar"]))
+            assets = _sidecar_copy(req, p)
+            _copy_file(bucket, src, assets, "application/json")
+            continue
         src = bucket.blob(str(p.get("fileId") or ""))
         if not p.get("fileId") or not src.exists():
             continue
@@ -593,9 +684,9 @@ def _copy(db, bucket, rid, req, worker, ref):
     rec.update({
         "id": new_id, "status": "active", "clientIds": [], "schedule": [{"type": "off", "start": None, "end": None} for _ in range(7)],
         "colorIdx": 0, "token": hashlib.sha256(rid.encode()).hexdigest()[:8], "createdAt": now, "startDate": req.get("start"), "workStartDate": req.get("start"),
-        "scanPages": pages, "sigFileId": req.get("sigPath"), "sigSavedAt": now,
-        # no download-token links (documents plan N5): the documents open through worker_docs
-        "docFileId": f101["path"], "docUrl": "", "docSavedAt": now,
+        "scanPages": pages, **({"assetsFileId": assets} if assets else {}), "sigFileId": req.get("sigPath"), "sigSavedAt": now,
+        # no download-token links (documents plan N5, N6: no `docUrl` field at all): the documents open through worker_docs
+        "docFileId": f101["path"], "docSavedAt": now,
         "docHasSignature": True, "signedAt": now, "signDate": req.get("signDate"), "movedFromOtherFirm": True,
         "docs": [{"id": "d" + hashlib.sha256(rid.encode()).hexdigest()[:10], "type": "contract", "name": ctr["name"], "fileId": ctr["path"],
                   "mediaType": "application/pdf", "uploadedAt": now, "expiry": "", "signed": True,

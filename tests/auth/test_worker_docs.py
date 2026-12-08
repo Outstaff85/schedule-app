@@ -302,24 +302,15 @@ def test_the_answer_headers():
     h["X-Name"].encode("latin-1")  # a header stays ASCII, a Hebrew name included
 
 
-def test_the_old_devices_bundle_is_the_same_code_in_the_plan_order():
-    """signing.bundle (a device that has not reloaded): everything, Form 101 the stored file, as base64 JSON."""
-    db, bucket = setup(docFileId=P + "form101/1-f.pdf", signDate="01/09/2026",
-                       docs=[{"type": "visa", "fileId": P + "docs/1-visa.pdf"},
-                             {"type": "contract", "signed": True, "fileId": P + "docs/2-c.pdf"}])
+def test_the_old_devices_bundle_is_gone():
+    """signing.bundle (a device that had not reloaded since worker_docs came) is removed (documents plan N6)."""
+    db, bucket = setup(docFileId=P + "form101/1-f.pdf")
     bucket.store[P + "form101/1-f.pdf"] = one_page("FORM101")
     r = signing.run(db, bucket, OWNER, {"action": "bundle", "workerId": "w1"}, build101)
-    assert r["parts"] == ["טופס 101", "חוזה (חתום)", "ויזה"] and r["pages"] == 4  # the stored Form 101 holds the photos
-    doc = pymupdf.open(stream=base64.b64decode(r["pdfBase64"]))
-    first = doc[0].get_text()
-    assert "123456782" in first and "Site A" in first and "01/09/2026" in first and "55" not in first  # never pay
-    assert "FORM101" in doc[1].get_text() and "CONTRACT" in doc[2].get_text() and "VISA" in doc[3].get_text()
-    # a contract with no request behind it, for a login without pay: left out
-    r = signing.run(db, bucket, STAFF_RO, {"action": "bundle", "workerId": "w1"}, build101)
-    assert "חוזה (חתום)" not in r["parts"]
-    # an own-workers HR only its own; a login without the Workers tab nothing
-    assert signing.run(db, bucket, dict(HR_OWN, rt=["workers"]), {"action": "bundle", "workerId": "w2"}, build101) == {"error": signing.E_NO_WORKER}
-    assert signing.run(db, bucket, STAFF_NONE, {"action": "bundle", "workerId": "w1"}, build101) == {"error": signing.E_NO_RIGHT}
+    assert "error" in r and "pdfBase64" not in r
+    assert not hasattr(signing, "bundle")
+    import inspect
+    assert "old_device" not in inspect.signature(workerdocs.build_bundle).parameters
 
 
 def test_the_functions_settings(functions_main):
@@ -475,9 +466,3 @@ def test_the_old_sidecar_s_signature_reaches_the_preview():
     db, bucket = setup(scanPages=[], assetsFileId=side, signedAt="2026-09-01T10:00:00Z")
     bucket.store[side] = json.dumps({"sigPng": "data:image/png;base64," + base64.b64encode(PNG).decode()}).encode()
     assert "SIGNED" not in text(call(db, bucket, OWNER, action="form101"))[0][0]
-
-
-def test_an_old_device_with_no_stored_form101_is_told_to_reload():
-    db, bucket = setup()  # nothing stored (N4): the old bundle sends no values to build a preview
-    r = signing.run(db, bucket, OWNER, {"action": "bundle", "workerId": "w1"}, build101)
-    assert r == {"error": workerdocs.E_NO_FORM101}

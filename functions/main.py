@@ -32,19 +32,10 @@ options.set_global_options(region="europe-west3")
 
 
 def _verify_token(token):
-    """The claims of a verified, not revoked Firebase ID token (gate.check)."""
+    """The claims of a verified, not revoked Firebase ID token (gate.claims_of)."""
     if not firebase_admin._apps:
         firebase_admin.initialize_app()
     return fb_auth.verify_id_token(token, check_revoked=True)
-
-
-def _gate_response(req):
-    """A 401 / 403 response for a caller who may not use these functions
-    (gate.py: a manager-side login with a valid ID token), None otherwise."""
-    status, error = gate.check(req.headers, _verify_token)
-    if status:
-        return https_fn.Response(json.dumps({"error": error}), status=status, mimetype="application/json")
-    return None
 
 
 def _ping_response(payload):
@@ -87,9 +78,9 @@ E_RELOAD = "E_RELOAD"
     timeout_sec=60,
 )
 def fill_form_101(req: https_fn.Request) -> https_fn.Response:
-    """Retired from the app (documents plan N4): the unsigned Form 101 is never stored, its preview is built on request
-    by `worker_docs`. Every build call is answered {"error": "E_RELOAD"} (410), so a device that has not reloaded fails
-    loudly instead of storing a PDF; it is removed in N6.
+    """Kept as the warm-up and the builders' self-check endpoint (documents plan N6): it builds nothing for the app any
+    more — the unsigned Form 101 is never stored (N4), its preview is built on request by `worker_docs`. Every other call
+    is answered {"error": "E_RELOAD"} (410), so a device that has not reloaded since N4 fails loudly.
     {"ping": true}: the warm-up answer. {"ping": true, "selftest": true}: a fixed input built by the current builder, its
     hashes, compared with tests/auth/builder_golden.json after each deploy (scripts/builder_selfcheck.py); no login, no
     worker's data."""
@@ -450,8 +441,9 @@ def contract_templates(req: https_fn.Request) -> https_fn.Response:
 )
 def sign_documents(req: https_fn.Request) -> https_fn.Response:
     """The worker's page ({"token", "action": "mine" | "view" | "sign" | "build"}, the punch link's
-    token) and a manager login ({"action": "send" | "list" | "view" | "sign" | "build" | "applied" |
-    "withdraw" | "client…"}, its ID token), and a client's sign page ({"clientToken", "action": "mine" | "view" |
+    token) and a manager login ({"action": "send" | "list" | "view" | "sign" | "build" | "withdraw" |
+    "client…"}, its ID token; `list` also puts a signing not yet on its worker there, signing.apply_pending — the
+    browser's `applied` call is gone, documents plan N6), and a client's sign page ({"clientToken", "action": "mine" | "view" |
     "sign" | "build"}, client_signing.py). The two signed PDFs are built by two calls at once (build, which =
     form101 / contract); no shared state per request."""
     if req.method != "POST":

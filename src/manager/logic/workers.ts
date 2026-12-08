@@ -139,11 +139,14 @@ export function workerDocExpiryMap(w: Rec): Record<string, {level: 'error' | 'wa
 }
 /** The worker's scanned pages stored as files (`scanPages`; not the old sidecar). */
 const pageFiles = (w: Rec): Rec[] => (Array.isArray(w.scanPages) ? (w.scanPages as Rec[]).filter(p => p && p.fileId) : []);
+/** A worker that still carries an old Form 101 link (`docUrl`, stored before N2b): its presence, not the link. */
+const hasOldLink = (w: Rec): boolean => typeof w['docUrl'] === 'string' && w['docUrl'] !== '';
 /** Whether the worker has its Form 101 — a signed set, or what the form is built from on request (documents plan N4):
  *  a scanned page or the signature stored under the worker (or the old sidecar); a file stored before N4 (`docFileId`,
- *  an older `docUrl`) counts until the migration removes it. Read from data, never from a link. */
+ *  or only an older link to it) counts until the migrations remove it. Read from data: the link's presence only, never
+ *  opened (N6). */
 export const hasForm101 = (w: Rec | null | undefined): boolean =>
-  !!(w && (w.signedAt || w.sigFileId || w.assetsFileId || pageFiles(w).length || w.docFileId || w.docUrl));
+  !!(w && (w.signedAt || w.sigFileId || w.assetsFileId || pageFiles(w).length || w.docFileId || hasOldLink(w)));
 /** An unsigned Form 101 stored before N4 that holds what is stored nowhere else: no scanned pages and no sidecar, or
  *  (no sidecar) a signature with no `sigFileId`, or more extra pages than the stored non-primary pages. The migration
  *  keeps such a file (scripts/migrate/unsigned_docs.py `kept_in_file`), the app opens it as it is, and its flags

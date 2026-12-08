@@ -3,15 +3,21 @@ rules_version = '2';
 // Firebase Storage rules — the scanned pages, the signature, the signed Form 101 PDFs (written by the
 // server only), old scan sidecars and worker documents (contract, visa, work permit) under
 // tenants/{tenantId}/... (docs/backend.md).
-// Same identities as firestore.rules (custom-token claims from `login`):
-// manager-side logins of the firm read, tenant_admin or staff/hr with the
-// 'workers' permission write (saveWorkerFile's requirePermission gate), a
-// superadmin can do both for any firm. Suppliers have no direct access.
-// An "own workers" hr login (claim own) uploads like a workers writer, with
-// its uid in the file's metadata (hrId), and reads back only such files (the
-// download URL after an upload); other reads and deletes go through
-// users_admin (files.py), which checks the worker's hrId — these rules can't
-// see Firestore without a cross-service lookup.
+// Same identities as firestore.rules (custom-token claims from `login`).
+// Writes: tenant_admin, or staff/hr with the 'workers' and 'editWorkers' rights (saveWorkerFile's
+// requirePermission gate), a superadmin for any firm — only pages/, signature/ and docs/ under a
+// worker (documents plan N6: form101/ is the server's, the old sidecar's assets/ and a send's sign/
+// are never written by a browser). Suppliers and clients have no direct access.
+// Deletes of a worker's files: none from a browser (documents plan N6) — only through the server.
+// Reads of a worker's files (documents plan N6, the read rule narrowed): no browser reads form101/,
+// docs/, sign/ or a loose file under a worker at all — they open only through the server
+// (worker_docs `file` / `signed` / `bundle`, which checks the rights, the pay rule and the HR scope);
+// pages/, signature/ and assets/ are read only by a login with the Workers right of its firm (the
+// owner, a superadmin, staff/hr with 'workers' in its rights), an "own workers" hr (claim own) only
+// the files stamped with its uid (hrId in the file's metadata, written at its upload) — these rules
+// can't see Firestore without a cross-service lookup, so the worker's hrId is checked by the server
+// (users_admin loadWorkerPages / deleteWorkerDoc, files.py). The app itself reads none of them
+// directly: it reads a page or the signature through users_admin.
 // The signed archive (archive/<firm>/<worker>/…, functions-auth/signed_archive.py) is matched by no rule, so every
 // browser — the super-admin's too — is kept out of it: listed, read, written and deleted only by the server (the
 // super-admin's Admin → Archive goes through the `archive` function, archive_admin.py; documents plan N5).
@@ -25,41 +31,48 @@ service firebase.storage {
     function hrAll(t) { return member(t) && role() == 'hr' && request.auth.token.own != true; }
     function hrMine(t) { return member(t) && role() == 'hr' && request.auth.token.own == true; }
     function manager(t) { return isSuper() || (member(t) && role() in ['tenant_admin', 'staff']) || hrAll(t); }
-    // The Workers tab and Edit workers (the flat rights, claim rt).
-    function workersPerm() {
-      return ('rt' in request.auth.token) && request.auth.token.rt is list
-        && 'workers' in request.auth.token.rt && 'editWorkers' in request.auth.token.rt;
+    function hasRight(r) {
+      return ('rt' in request.auth.token) && request.auth.token.rt is list && r in request.auth.token.rt;
     }
+    // The Workers tab and Edit workers (the flat rights, claim rt).
+    function workersPerm() { return hasRight('workers') && hasRight('editWorkers'); }
     function workersWriter(t) {
       return isSuper()
         || (member(t) && role() == 'tenant_admin')
         || (member(t) && role() in ['staff', 'hr'] && workersPerm());
     }
+    // The Workers tab (documents plan N6): who may read a worker's pages and signature in the browser.
+    function workersReader(t) {
+      return isSuper()
+        || (member(t) && role() == 'tenant_admin')
+        || (member(t) && role() in ['staff', 'hr'] && hasRight('workers'));
+    }
+    function stampedMine() {
+      return resource.metadata != null && resource.metadata.hrId == request.auth.uid;
+    }
 
-    // The firm's signature and stamp (tenants/{t}/firmSeal/, docs/contracts.md → The firm's
-    // signature and stamp, and every send's frozen copy of them under firmSeal/frozen/) are read
-    // and written only by the functions: no browser login of any firm reads them, even the firm's
-    // own managers.
+    // Everything under a firm but its workers and the firm's signature and stamp: the client's signed
+    // month PDFs and signed contracts (clients/), the contract templates (contracts/) — read by the
+    // firm's managers. The firm's signature and stamp (tenants/{t}/firmSeal/, docs/contracts.md → The
+    // firm's signature and stamp, and every send's and move's frozen copy of them, and a move's staged
+    // pages, under firmSeal/frozen/) are read and written only by the functions: no browser login of
+    // any firm reads them, even the firm's own managers.
     match /tenants/{t}/{top}/{rest=**} {
-      allow read: if top != 'firmSeal' && (manager(t)
-        || (hrMine(t) && resource.metadata != null && resource.metadata.hrId == request.auth.uid));
+      allow read: if !(top in ['firmSeal', 'workers']) && (manager(t) || (hrMine(t) && stampedMine()));
     }
-    // Browsers write only worker files. Everything else under a tenant (the
-    // client's signed month PDFs, written by the hours function) is
-    // server-only — the Admin SDK isn't bound by these rules.
-    match /tenants/{t}/workers/{w}/{path=**} {
-      allow delete: if workersWriter(t) && (role() != 'hr' || hrAll(t));
-    }
-    // The first folder under the worker is the file's kind (pages, signature, docs, assets, form101).
-    // No browser writes under form101/ (documents plan N4): the unsigned Form 101 is never stored, and the
-    // signed one is written only by the server (functions/signing.py).
+    // No browser deletes a worker's file (documents plan N6): every delete goes through the server
+    // (users_admin deleteWorkerDoc / deleteWorker, files.py), which keeps a signed file from a delete that is
+    // not a person's own and copies a document signed by hand to the signed archive first.
+    // The first folder under the worker is the file's kind (pages, signature, docs, assets, form101, sign).
     match /tenants/{t}/workers/{w}/{kind}/{rest=**} {
+      // pages, signature and the old sidecar only, with the Workers right; an own-workers hr its own stamped files
+      allow read: if kind in ['pages', 'signature', 'assets'] && workersReader(t) && (!hrMine(t) || stampedMine());
       // 25 MB per file is far above a phone photo or a document.
       // An own-workers hr writes only files stamped with its uid, and never
       // replaces a file stamped by someone else.
-      allow create, update: if kind != 'form101' && workersWriter(t) && request.resource.size < 25 * 1024 * 1024
+      allow create, update: if kind in ['pages', 'signature', 'docs'] && workersWriter(t) && request.resource.size < 25 * 1024 * 1024
         && (!hrMine(t) || (request.resource.metadata != null && request.resource.metadata.hrId == request.auth.uid
-          && (resource == null || (resource.metadata != null && resource.metadata.hrId == request.auth.uid))));
+          && (resource == null || stampedMine())));
     }
   }
 }

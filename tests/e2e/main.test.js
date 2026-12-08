@@ -21,6 +21,8 @@ const payrollCheck = (p, page, fns) => p.evaluate(([fns]) => {
 }, [fns]).then(r => ok(r.loaded && r.wrapped && r.ymd && r.pay !== false, page + ': shift pairing and pay come from payroll.js ' + JSON.stringify(r)));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'POST', body:'{}'})).json();
+// an old scan sidecar seeded on the emulator (no browser writes one since documents plan N6: the 'assets' upload kind is gone)
+const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar', {method:'POST', body: JSON.stringify(body)})).json();
 
 (async () => {
   const b = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
@@ -1432,8 +1434,9 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(cfail.notice && cfail.bar === 'var(--bad)' && cfail.cleared, 'scan contract not saved: a red notice on the worker until a contract document is added ' + JSON.stringify(cfail));
   // Field search: the card's missing rows and the modal's marked fields search the saved scan
   // real pictures: this worker signs later on, and a signed Form 101 is never built without a page it cannot place
-  const fs = await p.evaluate(async ({jpg, jpg2}) => {
-    const a = await uploadWorkerFile({action:'saveWorkerAssets', workerId:'w1', scanB64:jpg, scanMediaType:'image/jpeg', sigPng:null, extraPages:[{b64:jpg2, mediaType:'image/jpeg'}], fileNameBase:'x'}, ()=>{});
+  const fsSide = await putSidecar({workerId:'w1', scanB64:JPG, scanMediaType:'image/jpeg', sigPng:null, extraPages:[{b64:JPG2, mediaType:'image/jpeg'}]});
+  const fs = await p.evaluate(async ({jpg, jpg2, sideId}) => {
+    const a = {id: sideId};
     const w = workers[0]; w.assetsFileId = a.id; w.docType = 'israeli_id'; w.city = ''; w.address = '';
     openWorkerCard(0);
     const rowsBefore = ['city','address'].map(k => !!document.getElementById('cardMiss_'+k));
@@ -1450,7 +1453,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.cleared = !T.scan('wAddress') && !T.hint('address');
     closeModal('workerOverlay');
     return r;
-  }, {jpg: JPG, jpg2: JPG2});
+  }, {jpg: JPG, jpg2: JPG2, sideId: fsSide.id});
   await p.setViewportSize({width:420, height:900});
   await p.evaluate(() => { workers[0].city=''; workers[0].address=''; openWorkerCard(0); });
   await p.waitForTimeout(300);
@@ -1829,17 +1832,19 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   console.log('FIRMS', JSON.stringify(fm));
   ok(fm.btns.includes('firms') && !fm.btns.includes('profile') && !fm.profile && /Firm One/.test(fm.txt) && /012345678/.test(fm.txt) && fm.superBar === 'none' && fm.prof === 'Firm One' && fm.edit,
     'owner: Firms shows own firm card (Form 101 fields), no Profile pane, a tap edits it; profile refreshes from the server ' + JSON.stringify(fm));
-  // Uploads to Storage: a worker document, the sidecar read back, then deleted
-  const up = await p.evaluate(async () => {
+  // Uploads to Storage: a worker document, an old sidecar read back (seeded: no browser writes one since N6), then deleted
+  const upSide = await putSidecar({workerId:'w1', scanB64:'SCAN', scanMediaType:'image/jpeg', sigPng:null, extraPages:[{b64:'P2'}]});
+  const up = await p.evaluate(async (sideId) => {
     const r = await uploadWorkerFile({action:'saveWorkerFile', workerId:'w1', fileBase64:btoa('hello'), fileName:'contract.pdf', mimeType:'application/pdf'}, ()=>{});
-    const a = await uploadWorkerFile({action:'saveWorkerAssets', workerId:'w1', scanB64:'SCAN', scanMediaType:'image/jpeg', sigPng:null, extraPages:[{b64:'P2'}], fileNameBase:'x'}, ()=>{});
-    const back = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerAssets', fileId:a.id})})).json();
+    // the upload kinds gone in documents plan N6: refused before anything is written
+    const gone = await Promise.all(['saveWorkerDoc', 'saveWorkerAssets'].map(action => uploadWorkerFile({action, workerId:'w1', fileBase64:btoa('x'), fileName:'x.pdf', scanB64:'S'}, ()=>{})));
+    const back = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerAssets', fileId:sideId})})).json();
     const del = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:r.id})})).json();
     const old = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:'1AbCdriveId'})})).json();
-    return {r, a, back, del, old};
-  });
+    return {r, gone, back, del, old};
+  }, upSide.id);
   ok(up.r.ok && /^tenants\/tenant-one\/workers\/w1\/docs\//.test(up.r.id) && !up.r.url, 'upload: worker document to Storage, no token link (opened through worker_docs)');
-  ok(up.a.ok && /\/assets\//.test(up.a.id) && !up.a.url, 'upload: sidecar to Storage, no URL');
+  ok(up.gone.every(g => !g.ok && !g.id), 'upload: the Form 101 and sidecar upload kinds are gone (documents plan N6) ' + JSON.stringify(up.gone));
   ok(up.back.ok && up.back.scanB64 === 'SCAN' && up.back.extraPages.length === 1, 'loadWorkerAssets reads the sidecar back');
   ok(up.del.ok && up.old.ok, 'deleteWorkerDoc: Storage file deleted; a non-Storage id is a no-op');
   // N2b (docs/documents-plan.md → N2): a worker's document opens through worker_docs `file` — no token link — and comes
@@ -1874,12 +1879,13 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   const f101Calls = [];
   await p.route(/cloudfunctions\.net\/fill_form_101$/, r => { f101Calls.push(r.request().postData() || ''); return r.fulfill({status: 410, contentType: 'application/json',
     headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify({error: 'E_RELOAD'})}); });
-  const sp = await p.evaluate(async ([jpg, jpg2]) => {
+  const spId = 'wpages' + Date.now();
+  const spSide = await putSidecar({workerId: spId, scanB64: JPG, scanMediaType:'image/jpeg', sigPng:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', extraPages:[{b64: JPG2, mediaType:'image/jpeg'}]});
+  const sp = await p.evaluate(async ([jpg, jpg2, id, sideId]) => {
     const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
     const load = async ids => (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerPages', fileIds: ids})})).json();
     // saveScanPages deletes the replaced files (and the old sidecar) without awaiting it: poll up to ~5 s
     const settle = async f => { for (let i = 0; i < 25; i++) { if (await f()) return true; await new Promise(res => setTimeout(res, 200)); } return !!(await f()); };
-    const id = 'wpages' + Date.now();
     workers.push({id, name:'Pages Test', docType:'israeli_id', docGiven:'Pages', docSurname:'Test', docId:'123456782', clientIds:[], schedule:[]});
     const w = () => workers.find(x => x.id === id);
     const noDoc = () => !w().docFileId && !w().docUrl && !w().docSavedAt && w().docHasSignature === undefined && w().docExtraPages === undefined && w().docUploadFailed === undefined;
@@ -1904,7 +1910,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.oldFrontGone = await settle(async () => { const gone = await load([first[0].fileId]); return gone.ok && gone.missing.length === 1; });
     // 3. a worker still on the old sidecar: a signature drawn for it splits the sidecar into pages (the sidecar deleted)
     window.__aiScanImage = null; window.__aiPacketOtherPages = [];
-    const a = await uploadWorkerFile({action:'saveWorkerAssets', workerId:id, scanB64:jpg, scanMediaType:'image/jpeg', sigPng:'data:image/png;base64,' + PNG, extraPages:[{b64:jpg2, mediaType:'image/jpeg'}], fileNameBase:'x'}, ()=>{});
+    const a = {id: sideId};  // seeded: no browser writes a sidecar since documents plan N6
     const before = w().scanPages.map(x => x.fileId).concat(w().sigFileId);
     delete w().scanPages; delete w().sigFileId; delete w().sigSavedAt; w().assetsFileId = a.id;
     // the card's field search reads the old sidecar too
@@ -1925,7 +1931,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     r.deleted = after.ok && after.missing.length === all.length && !workers.some(x => x.id === id);
     r.before = before.length;
     return r;
-  }, [JPG, JPG2]);
+  }, [JPG, JPG2, spId, spSide.id]);
   // A signature still uploading while a merged save replaces every worker object (applyData): it lands on the worker
   // the list holds now, not on the replaced object (which the save would drop).
   const slowSig = async r => { await sleep(1500); await r.continue(); };
@@ -2049,7 +2055,11 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
   ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b3' && sgR2.parts.form101.builder === 'b3',
     "signing: the attached sheet's language is the signing page's, frozen at the signature, with the builder version " + JSON.stringify({lang: (sgR2.frozen || {}).lang, builder: (sgR2.frozen || {}).builder}));
   await wpg.close();
-  // The manager app takes the signed documents onto the worker; Form 101 is never built again.
+  // The manager app takes the signed documents onto the worker; Form 101 is never built again. It only reads the record
+  // back: the server put them on (documents plan N6: no browser `applied` call is left).
+  const appliedCalls = [];
+  const onSignReq = r => { if (/cloudfunctions\.net\/sign_documents$/.test(r.url()) && /"applied"/.test(r.postData() || '')) appliedCalls.push(r.postData()); };
+  p.on('request', onSignReq);
   const sgTook = await p.evaluate(async () => {
     await ManagerBridge.reloadSignRequests();
     const w = workers.find(x => x.id === 'w1');
@@ -2064,6 +2074,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     closeModal('workerCardOverlay');
     return r;
   });
+  p.off('request', onSignReq);
+  ok(!appliedCalls.length, 'signing: the manager app sends no `applied` call — the server puts a signing on its worker (N6) ' + appliedCalls.length);
   ok(sgTook.docFile && sgTook.noUrl && sgTook.contract && sgTook.signedAt && sgTook.sig && sgTook.regen && sgTook.kept && /Signed/.test(sgTook.chip),
     'signing: the manager app puts the signed Form 101 and contract on the worker (and the signature); a signature drawn later leaves them as they are; the card says Signed with the date ' + JSON.stringify(sgTook));
   // A firm with a default contract template expects a contract: Missing and Documents incomplete, the signed, added or scanned one counting.

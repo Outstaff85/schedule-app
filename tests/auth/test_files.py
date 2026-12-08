@@ -80,8 +80,8 @@ def test_delete_needs_workers_right():
     staff_ro = {"role": "staff", "tenantId": T1, "rights": {"schedule", "editSchedule", "editWorkers"}}
     assert files.run(b, staff_ro, {"action": "deleteWorkerDoc", "fileId": PDF}) == {"error": files.E_NO_RIGHT}
     assert PDF in b.store
-    # but may read (the rules let any manager login of the firm read)
-    assert files.run(b, staff_ro, {"action": "loadWorkerAssets", "fileId": ASSETS})["ok"]
+    # nor read: reading needs the Workers right, as storage.rules workersReader (documents plan N6)
+    assert files.run(b, staff_ro, {"action": "loadWorkerAssets", "fileId": ASSETS}) == {"error": files.E_NO_RIGHT}
     staff = {"role": "staff", "tenantId": T1, "rights": {"workers", "editWorkers"}}
     assert files.run(b, staff, {"action": "deleteWorkerDoc", "fileId": PDF}, None, UNSIGNED) == {"ok": True}
     assert PDF not in b.store
@@ -268,3 +268,22 @@ def test_delete_of_a_path_with_no_worker_is_refused():
     assert files.run(Bucket(), ADMIN, {"action": "deleteWorkerDoc", "fileId": f"tenants/{T1}/workers/"}, None,
                      lambda wid: seen.append(wid) or (None, [])) == {"error": files.E_NOT_FIRM}
     assert seen == []
+
+
+def test_reading_pages_or_the_sidecar_needs_the_workers_right_and_its_own_kind():
+    # documents plan N6: the server path is no way around storage.rules' narrowed read
+    b = Bucket()
+    page = f"tenants/{T1}/workers/w1/pages/1-0-id_front.jpg"
+    b.store[page] = b"jpg"
+    for caller in ({"role": "staff", "tenantId": T1, "rights": {"today", "schedule"}},
+                   {"role": "hr", "tenantId": T1, "rights": {"hours"}},
+                   {"role": "hr", "tenantId": T1, "rights": set(), "own": True, "uid": "u-hr"}):
+        assert files.run(b, caller, {"action": "loadWorkerPages", "fileIds": [page]}, lambda w: "u-hr") == {"error": files.E_NO_RIGHT}
+        assert files.run(b, caller, {"action": "loadWorkerAssets", "fileId": ASSETS}, lambda w: "u-hr") == {"error": files.E_NO_RIGHT}
+    for caller in ({"role": "staff", "tenantId": T1, "rights": {"workers"}}, {"role": "hr", "tenantId": T1, "rights": {"workers"}}, ADMIN):
+        assert files.run(b, caller, {"action": "loadWorkerPages", "fileIds": [page]})["pages"][0]["b64"]
+        assert files.run(b, caller, {"action": "loadWorkerAssets", "fileId": ASSETS})["ok"]
+    # loadWorkerAssets reads only the old sidecar's JSON — not a Form 101, a document or any other JSON of the worker
+    b.store[f"tenants/{T1}/workers/w1/docs/1-x.json"] = b"{}"
+    for other in (PDF, f"tenants/{T1}/workers/w1/docs/1-x.json", f"tenants/{T1}/workers/w1/assets/deep/x.json"):
+        assert files.run(b, ADMIN, {"action": "loadWorkerAssets", "fileId": other}) == {"error": files.E_NOT_FIRM}

@@ -1,5 +1,5 @@
-"""The sign-in gate of the `functions/` codebase's functions (fill_form_101,
-scan_feedback — docs/backend.md): a request carries the caller's Firebase ID
+"""The sign-in gate of the `functions/` codebase's functions (scan_feedback, contract_templates, sign_documents,
+worker_docs — docs/backend.md): a request carries the caller's Firebase ID
 token ("Authorization: Bearer <ID token>", as the europe-west3 functions take
 it), and only a manager-side login passes — a super-admin, a firm's owner,
 staff or HR. A supplier or client login, a missing, bad or revoked token: no.
@@ -12,15 +12,9 @@ E_ROLE = "This login may not use the scanner"
 MANAGER_ROLES = ("superadmin", "tenant_admin", "staff", "hr")
 
 
-def check(headers, verify):
-    """(None, None) when the caller may go on, else (status, error text).
-    verify(token) returns the token's claims or raises."""
-    status, error, _ = claims_of(headers, verify)
-    return status, error
-
-
 def claims_of(headers, verify):
-    """(None, None, claims) for a manager-side login, else (status, error text, None)."""
+    """(None, None, claims) for a manager-side login, else (status, error text, None).
+    verify(token) returns the token's claims or raises."""
     header = (headers.get("Authorization") if headers else "") or ""
     token = header[7:] if header.startswith("Bearer ") else ""
     if not token:
