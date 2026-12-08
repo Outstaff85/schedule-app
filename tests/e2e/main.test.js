@@ -2260,7 +2260,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.keyboard.press('Escape'); await sleep(300);
   // D5 / documents plan S2: Download data on the worker card — the picker window (Form 101 and the ID sheet ticked by
   // default, the contract and the other documents not), then one PDF from worker_docs: the summary first, the parts picked.
-  await p.evaluate(() => { window.__opened = []; window.__origOpen2 = window.open; window.open = u => { window.__opened.push(String(u)); return {}; };
+  // the PDF is saved as a file under the worker's name (an <a download> click), never opened in a tab (owner, 2026-12-08:
+  // the tab's viewer saved it under the blob's random id)
+  await p.evaluate(() => { window.__opened = []; window.__saved = []; window.__origOpen2 = window.open; window.open = u => { window.__opened.push(String(u)); return {}; };
+    window.__origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick.call(this); };
     try { localStorage.removeItem('downloadDataPicks'); } catch (e) {}
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); openWorkerCard(workers.findIndex(w => w.id === 'w1')); });
   await p.click('#workerCardModal [data-testid="card-more"]'); await sleep(200);
@@ -2284,9 +2288,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const d5h = {pages: Number(d5r.headers()['x-pages']), parts: d5r.headers()['x-parts'], type: d5r.headers()['content-type'],
     body: JSON.parse(d5r.request().postData())};
   ok(d5h.body.lang === 'en', "download data: the call sends the language picked in the app, for the attached sheet's words " + d5h.body.lang);
-  ok(await waitFor(p, () => window.__opened.length === 1, 30000), 'download data: the PDF opens');
+  ok(await waitFor(p, () => window.__saved.length === 1, 30000), 'download data: the PDF is saved');
+  const d5n = await p.evaluate(() => ({name: window.__saved[0].name, tabs: window.__opened.length}));
+  ok(/ - data\.pdf$/.test(d5n.name) && !/^[0-9a-f-]{20,}/.test(d5n.name) && d5n.tabs === 0, "download data: saved under the worker's name, no tab opened " + JSON.stringify(d5n));
   const d5 = await p.evaluate(async () => {
-    const buf = await (await fetch(window.__opened[0])).arrayBuffer();
+    const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
+    HTMLAnchorElement.prototype.click = window.__origClick;
     await _loadPdfJs();
     const pdf = await pdfjsLib.getDocument({data: new Uint8Array(buf)}).promise;
     const first = (await (await pdf.getPage(1)).getTextContent()).items.map(i => i.str).join(' ');

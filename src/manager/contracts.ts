@@ -122,6 +122,14 @@ export function openPdfBlob(blob: Blob, name = 'data.pdf'): void {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+/** A PDF saved as a file under its own name ("<worker> - data.pdf"): opened in a tab instead, the browser's viewer
+ *  saves it under the blob link's random id (owner, 2026-12-08: "a barcode instead of the name"). */
+export function savePdfBlob(blob: Blob, name = 'data.pdf'): void {
+  const url = URL.createObjectURL(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 /** "2.4 MB" / "180 KB". */
 export function sizeText(n?: number): string {
   const v = Number(n || 0);

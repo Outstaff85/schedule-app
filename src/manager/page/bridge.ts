@@ -48,7 +48,7 @@ import { contractValues } from '../logic/contract-values';
 import { form101Payload } from '../logic/form101';
 import { loadSignRequests, signRequestOf } from '../logic/signing';
 import { openPdfInTab, openWorkerFile, workerDocsCall } from '../logic/workerdocs';
-import { openPdfBlob } from '../contracts';
+import { savePdfBlob } from '../contracts';
 // The WhatsApp text of "Documents to sign" (owner 2026-10-27): in the sender's language — the worker's full
 // name, the ID or passport number, what to do, then the link to the worker's personal account.
 function signMessage(w?: any,link?: any){
@@ -468,7 +468,7 @@ provideBridge({
     const w=workers.find((x?: any)=>x.id===workerId); if(!w) throw new Error(tr('Worker not found'));
     const profile=include&&include.form101?await refreshTenantProfile(5*60*1000):null;
     const r=await workerDocsCall({action:'bundle', workerId, include, ...(include&&include.form101?{form101:form101Payload(w,w.docType!=='passport',profile)}:{})});
-    openPdfBlob(r.blob,r.name);
+    savePdfBlob(r.blob,r.name);   // saved under its name, not opened: a tab's viewer saves it under the blob's random id
     const {blob:_b,...rest}=r;
     return rest;
   },
