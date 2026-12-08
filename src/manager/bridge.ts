@@ -115,6 +115,8 @@ export type WorkerRow = {
   status: 'active' | 'vacation' | 'fired';
   clientIds: string[];
   supplierId: string;
+  /** the HR login the worker is assigned to ('' = none; docs/hr.md) */
+  hrId: string;
   /** YYYY-MM-DD or '' */
   startDate: string;
   createdAt?: string | number;
@@ -143,6 +145,8 @@ export type WorkersSnapshot = {
   workers: WorkerRow[];
   clients: { id: string; name: string; color?: string; object?: string }[];
   suppliers: { id: string; name: string; color?: string }[];
+  /** the firm's HR logins, for the HR filter: the owner's and the super-admin's only (empty for others) */
+  hrs: { id: string; name: string }[];
   /** the `workers` section and Edit workers: add, edit, delete, status, punch link, Select */
   canEdit: boolean;
 };
@@ -592,6 +596,8 @@ export type UserWindowInfo = {
   clients: { id: string; name: string; object?: string }[];
   /** the HR logins' names (the "now: <name>" of the picker) */
   hrNames: Record<string, string>;
+  /** a super-admin: may tick a login's own rights over its template (owner, 2026-12-08) */
+  isSuper?: boolean;
 };
 export type LogPane = {
   kind: 'errors' | 'timings';

@@ -329,6 +329,7 @@ def list_users(db, caller):
             "commissionRate": _rate(d.get("commissionRate")) if _norm_role(d.get("role")) == "hr" else None,
             "commissionDayRate": _rate(d.get("commissionDayRate")) if _norm_role(d.get("role")) == "hr" else None,
             "templateId": d.get("templateId") or None,
+            "rightsAdd": list(d.get("rightsAdd") or []), "rightsDrop": list(d.get("rightsDrop") or []),
             "rights": _user_rights(_norm_role(d.get("role")), d) if _norm_role(d.get("role")) in ROLES_SUB else None,
         })
     return {"users": users}
@@ -447,6 +448,9 @@ def create_tenant_user(db, caller, body):
         "phone": str(body.get("phone") or "").strip()[:40],
         "templateId": tpl["id"],
     }, **tpl["rights"])
+    if _is_super(caller) and (body.get("rightsAdd") or body.get("rightsDrop")):   # own ticks: the super-admin's alone
+        add, drop = _own_ticks(role, tpl["rights"]["rights"], body.get("rightsAdd"), body.get("rightsDrop"))
+        user.update(rightsAdd=add, rightsDrop=drop, rights=_with_own(role, tpl["rights"]["rights"], add, drop))
     if role == "hr":
         user["commissionRate"] = _rate(body.get("commissionRate"))
         user["commissionDayRate"] = _rate(body.get("commissionDayRate"))
@@ -498,6 +502,17 @@ def update_user(db, caller, body, revoke):
         upd.update(tpl["rights"])
     elif body.get("role") and _norm_role(body.get("role")) != role:
         return {"error": E_PICK_TEMPLATE}
+    # the login's own ticks over its template: set only by the super-admin, kept otherwise (also when the template changes)
+    own_sent = _is_super(caller) and ("rightsAdd" in body or "rightsDrop" in body)
+    if own_sent or (upd.get("rights") is not None and (data.get("rightsAdd") or data.get("rightsDrop"))):
+        base = upd.get("rights")
+        if base is None and data.get("templateId"):
+            t0, _e = _load_template(db, data.get("templateId"))
+            base = t0["rights"]["rights"] if t0 else None
+        if base is not None:
+            add, drop = _own_ticks(role, base, body.get("rightsAdd") if own_sent else data.get("rightsAdd"),
+                                   body.get("rightsDrop") if own_sent else data.get("rightsDrop"))
+            upd.update(rightsAdd=add, rightsDrop=drop, rights=_with_own(role, base, add, drop))
     if "clientId" in body:
         upd["clientId"] = (str(body.get("clientId")) if body.get("clientId") else None) if role == "client" else None
     if "supplierId" in body:
@@ -511,6 +526,7 @@ def update_user(db, caller, body, revoke):
         upd["commissionDayRate"] = _rate(body.get("commissionDayRate"))
     current = {"role": _norm_role(data.get("role")),
                "templateId": data.get("templateId"), "rights": data.get("rights"),
+               "rightsAdd": list(data.get("rightsAdd") or []), "rightsDrop": list(data.get("rightsDrop") or []),
                "ownOnly": data.get("ownOnly"),
                "supplierId": data.get("supplierId") or None, "clientId": data.get("clientId") or None,
                "active": data.get("active", True) is not False,
@@ -639,6 +655,21 @@ def _template_rights(role, v):
     if role == "hr":
         out["ownOnly"] = v.get("ownOnly") is not False
     return out
+
+
+def _own_ticks(role, tpl_rights, add, drop):
+    """A login's own ticks over its template (owner, 2026-12-08: the super-admin may tick or untick a right for one login):
+    → (rightsAdd, rightsDrop), cleaned — an added tick only one the role may have and the template lacks, a dropped tick
+    only one the template gives."""
+    caps, base = RIGHT_CAPS.get(role, ()), set(tpl_rights or [])
+    add = [r for r in RIGHTS if r in set(add or []) and r in caps and r not in base]
+    drop = [r for r in RIGHTS if r in set(drop or []) and r in base]
+    return add, drop
+
+
+def _with_own(role, tpl_rights, add, drop):
+    """The rights a login keeps: its template's, with its own ticks added and its own unticks taken off."""
+    return _rights_for(role, (set(tpl_rights or []) | set(add or [])) - set(drop or []))
 
 
 def _template_out(snap):
@@ -841,7 +872,11 @@ def save_template(db, caller, body, revoke):
     batch, n = db.batch(), 0
     for u in on:
         d = u.to_dict() or {}
-        upd = {k: v for k, v in rights.items() if d.get(k) != v}
+        mine = dict(rights)
+        if d.get("rightsAdd") or d.get("rightsDrop"):   # the login's own ticks stay over the changed template
+            add, drop = _own_ticks(role, rights["rights"], d.get("rightsAdd"), d.get("rightsDrop"))
+            mine.update(rightsAdd=add, rightsDrop=drop, rights=_with_own(role, rights["rights"], add, drop))
+        upd = {k: v for k, v in mine.items() if d.get(k) != v}
         if not upd:
             continue
         batch.update(u.reference, upd)

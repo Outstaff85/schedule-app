@@ -40,7 +40,7 @@ Everything comes from the saved worker record; the app sends them with a preview
 |---|---|
 | `isId`, `isIsraeli` | `docType !== 'passport'` |
 | `surname`, `given`, `dob`, `sex`, `no` | the worker's ID or passport fields (`no` = `workerDocId`) |
-| `signDate` | `DD/MM/YYYY` of `createdAt` (else today); the server drops it from a preview and sets a signing's own |
+| `signDate` | `DD/MM/YYYY` of `createdAt` (else today); the server drops it from a payload and sets its own: at a signing the worker's `createdAt` too (`form101_date`, `functions/signing.py`; owner, 2026-12-08), unless a login with the right fixed the date at the send; the signing day only for a worker with no `createdAt` |
 | `workerPhone`, `incomeType`, `otherIncomeType` | worker |
 | `employer` | `{companyName, street, streetNumber, city, phone, deductionsFileNumber}` from the firm profile, refreshed from the server first when the session's copy is over 5 minutes old (`refreshTenantProfile`; also run 4 s after the app opens) |
 | `street`, `houseNumber` | the street (`workerAddress`) and the house number apart, so a number such as `12א` or `12/3` is printed whole |

@@ -24,7 +24,7 @@ jobs:
   tests:
     # pinned: ubuntu-latest became 26.04 (2026-10-21), where Playwright 1.56 installs no Chromium
     runs-on: ubuntu-24.04
-    timeout-minutes: 45   # ~10 min as a rule; a slow runner's apt-get took 17 min alone (2026-10-22)
+    timeout-minutes: 60   # ~25 min as a rule; a slow runner's apt-get took 17 min alone (2026-10-22), 36 min (2026-12-08)
     steps:
       - uses: actions/checkout@v4
 
@@ -107,12 +107,18 @@ jobs:
           key: lo-debs-noble-1
       - name: LibreOffice
         id: lo
+        timeout-minutes: 28
         run: |
           mkdir -p ~/lo-debs
           if ! which soffice; then
-            sudo apt-get update -q
+            # an apt mirror that stops answering hung this step for 43 min (2026-12-08): each try is cut at 8 min, 3 tries
             sudo cp ~/lo-debs/*.deb /var/cache/apt/archives/ 2>/dev/null || true
-            sudo apt-get install -y -q --no-install-recommends -o Acquire::Retries=3 libreoffice-writer-nogui fonts-dejavu-core
+            ok=
+            for i in 1 2 3; do
+              if sudo timeout 480 apt-get update -q && sudo timeout 480 apt-get install -y -q --no-install-recommends                    -o Acquire::Retries=3 -o Acquire::http::Timeout=30 libreoffice-writer-nogui fonts-dejavu-core; then ok=1; break; fi
+              echo "LibreOffice install try $i failed — again"; sleep 10
+            done
+            [ -n "$ok" ]
             cp /var/cache/apt/archives/*.deb ~/lo-debs/ 2>/dev/null || true
           fi
           echo "debs=$(ls ~/lo-debs/*.deb 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
@@ -157,6 +163,8 @@ jobs:
         run: npm run test:auth
 
       - name: Browser tests
+        # a hang fails the step (its log kept: a run cancelled by the job's timeout keeps no log) — 2026-12-08
+        timeout-minutes: 25
         working-directory: tests/e2e
         env:
           PYTHON: ${{ runner.temp }}/testvenv/bin/python

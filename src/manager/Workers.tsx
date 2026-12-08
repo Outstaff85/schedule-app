@@ -97,6 +97,9 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const clientOf = React.useMemo(() => new Map(snap.clients.map(c => [c.id, c])), [snap.clients]);
   const supplierOf = React.useMemo(() => new Map(snap.suppliers.map(s => [s.id, s])), [snap.suppliers]);
 
+  // every hook before the early return: a hook after it crashed the tab when the data came in after the first draw
+  const [dl, setDl] = React.useState<{ done: number; total: number } | null>(null);
+
   if (!snap.ready) return <Loading />;
 
   const can = snap.canEdit;
@@ -104,7 +107,6 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const pickView = (v: 'cards' | 'list') => { store('workersView', v); setView(v); if (v !== 'cards') sel.end(); };
   const toggleOpen = () => { store('workersFiltersOpen', open ? '' : '1'); setOpen(!open); };
 
-  const [dl, setDl] = React.useState<{ done: number; total: number } | null>(null);
   const downloadMany = async (kind: 'form101' | 'contract') => {
     const ids = [...sel.picked];
     setDl({ done: 0, total: ids.length });
@@ -134,6 +136,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   if (f.docs) chips.push({ key: 'docs', text: optText(DOCS_OPTS, f.docs) });
   if (f.client) chips.push({ key: 'client', text: clientOf.get(f.client)?.name || f.client });
   if (f.supplier) chips.push({ key: 'supplier', text: supplierOf.get(f.supplier)?.name || f.supplier });
+  if (f.hr) chips.push({ key: 'hr', text: f.hr === '-' ? tr('No HR assigned') : snap.hrs.find(h => h.id === f.hr)?.name || f.hr });
   if (f.group) chips.push({ key: 'group', text: optText(GROUP_OPTS, f.group) });
 
   const menu = (w: WorkerRow): PlateAction[] => [
@@ -246,12 +249,13 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
           </ToggleGroup>
         </div>
         {open && (
-          <div data-testid="workers-filters" className="grid grid-cols-2 gap-2 min-[701px]:grid-cols-5">
+          <div data-testid="workers-filters" className={cn('grid grid-cols-2 gap-2', snap.hrs.length ? 'min-[701px]:grid-cols-6' : 'min-[701px]:grid-cols-5')}>
             <FilterSelect id="wf-status" cap={tr('Status')} value={f.status} opts={STATUS_OPTS.map(([v, l]) => [v, tr(l)])} onChange={v => set({ status: v })} />
             <FilterSelect id="wf-docs" cap={tr('Documents')} value={f.docs} opts={DOCS_OPTS.map(([v, l]) => [v, tr(l)])} onChange={v => set({ docs: v })} />
             <FilterSelect id="wf-client" cap={tr('Client')} value={f.client} opts={[['', tr('All clients')], ...snap.clients.map(c => [c.id, c.name] as [string, string])]} onChange={v => set({ client: v })} />
             <FilterSelect id="wf-supplier" cap={tr('Supplier')} value={f.supplier} opts={[['', tr('All suppliers')], ...snap.suppliers.map(s => [s.id, s.name] as [string, string])]} onChange={v => set({ supplier: v })} />
-            <FilterSelect id="wf-group" cap={tr('Group by')} className="max-[700px]:col-span-2" value={f.group} opts={GROUP_OPTS.map(([v, l]) => [v, tr(l)])} onChange={v => set({ group: v })} />
+            {snap.hrs.length > 0 && <FilterSelect id="wf-hr" cap={tr('HR')} value={f.hr} opts={[['', tr('All HR')], ...snap.hrs.map(h => [h.id, h.name] as [string, string]), ['-', tr('No HR assigned')]]} onChange={v => set({ hr: v })} />}
+            <FilterSelect id="wf-group" cap={tr('Group by')} className={snap.hrs.length ? '' : 'max-[700px]:col-span-2'} value={f.group} opts={GROUP_OPTS.map(([v, l]) => [v, tr(l)])} onChange={v => set({ group: v })} />
           </div>
         )}
         {chips.length > 0 && (

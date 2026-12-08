@@ -39,7 +39,7 @@ import { useTapOpen } from './Clients';
 import { moneyShort } from './clients';
 import {
   createBody, formOf, formParts, formProblem, isAdminRole, newForm, ROLE_LABELS, roleColor, sortUsers, UNSELECTABLE,
-  updateBody, withTemplate, type FormRole, type UserForm, type UserRow,
+  updateBody, withTemplate, withOwn, flipOwn, type FormRole, type UserForm, type UserRow,
 } from './users';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
@@ -155,8 +155,12 @@ const RIGHT_GROUPS: { id: string; label: string; keys: string[] }[] = [
  * is shown) and whose workers: a tick the role can never have is greyed with
  * the reason; read-only without `onChange`.
  */
-function RightsTiles({ role, rights, ownOnly, onChange }: { role: FormRole; rights: string[]; ownOnly: boolean; onChange?: (p: { rights?: string[]; ownOnly?: boolean }) => void }) {
-  const ro = !onChange;
+function RightsTiles({ role, rights, ownOnly, onChange, onTick, own, noOwnOnly }: {
+  role: FormRole; rights: string[]; ownOnly: boolean; onChange?: (p: { rights?: string[]; ownOnly?: boolean }) => void;
+  /** one login's own tick over its template (the super-admin's; owner, 2026-12-08): the tiles tick, Whose workers stays the template's */
+  onTick?: (k: string) => void; own?: { add: string[]; drop: string[] }; noOwnOnly?: boolean;
+}) {
+  const ro = !onChange && !onTick;
   return (
     <div className="grid gap-1.5" data-testid="rights-tiles">
       {RIGHT_GROUPS.map(g => (
@@ -165,14 +169,17 @@ function RightsTiles({ role, rights, ownOnly, onChange }: { role: FormRole; righ
           <CheckGrid data-testid={'rights-' + g.id}>
             {g.keys.map(k => {
               const why = capReason(role, k);
-              return <CheckTile key={k} data-k={k} data-cap={why ? 'no' : 'yes'} disabled={ro || !!why} label={tileLabel(RIGHT_ICONS[k], tr(RIGHT_LABELS[k]))}
-                hint={why ? tr(why) : tr(RIGHT_HINTS[k])} checked={!why && rights.includes(k)} onCheckedChange={() => onChange?.({ rights: flip(rights, k) })} />;
+              const mine = own?.add.includes(k) ? 'add' : own?.drop.includes(k) ? 'drop' : '';
+              return <CheckTile key={k} data-k={k} data-cap={why ? 'no' : 'yes'} data-own={mine || undefined} disabled={ro || !!why} label={tileLabel(RIGHT_ICONS[k], tr(RIGHT_LABELS[k]))}
+                className={mine ? 'ring-1 ring-warn' : undefined}
+                hint={why ? tr(why) : mine === 'add' ? tr('Given to this login only — not in the template') : mine === 'drop' ? tr('Taken off for this login only — the template gives it') : tr(RIGHT_HINTS[k])}
+                checked={!why && rights.includes(k)} onCheckedChange={() => (onTick ? onTick(k) : onChange?.({ rights: flip(rights, k) }))} />;
             })}
           </CheckGrid>
         </React.Fragment>
       ))}
       <p className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-ink-2">{tr('Whose workers')}</p>
-      <CheckTile wide data-testid="rights-own" label={tr('Only own workers')} disabled={ro || role !== 'hr'} checked={role === 'staff' ? false : role === 'hr' ? ownOnly : true}
+      <CheckTile wide data-testid="rights-own" label={tr('Only own workers')} disabled={ro || noOwnOnly || role !== 'hr'} checked={role === 'staff' ? false : role === 'hr' ? ownOnly : true}
         onCheckedChange={c => onChange?.({ ownOnly: c === true })}
         hint={role === 'supplier' ? tr("Only this supplier's workers — always.") : role === 'client' ? tr('Only the workers at this client — always.')
           : role === 'staff' ? tr("Every worker of the firm — always.") : tr('Sees only the workers assigned to this HR. Unchecked: every worker of the firm.')} />
@@ -373,7 +380,7 @@ export function UserWindow({ props, info, api }: { props: UserProps; info: UserW
         // The fields first, the password after: a new password ends the login's
         // sessions (the caller's own too), so nothing may be sent after it.
         // Rights are sent as they are in the form; the server ends the user's sessions only when they really changed.
-        const j = await api.adminCall(updateBody(u!.id, f, adminRow));
+        const j = await api.adminCall(updateBody(u!.id, f, adminRow, !!info.isSuper));
         if (!j || j.error) { setErr(tr(String(j?.error || '')) || tr('Save failed')); return; }
         if (f.password) {
           const pr = await api.adminCall({ action: 'resetUserPassword', id: u!.id, password: f.password });
@@ -388,7 +395,7 @@ export function UserWindow({ props, info, api }: { props: UserProps; info: UserW
         }
         await api.userSaved(u!.id, u!.role, adminRow ? u!.role : f.role, f.fullName.trim());
       } else {
-        const j = await api.adminCall(createBody(f));
+        const j = await api.adminCall(createBody(f, !!info.isSuper));
         if (!j || j.error) { setErr(tr(String(j?.error || '')) || tr('Create failed')); return; }
         await api.userSaved(null, null, f.role, f.fullName.trim());
       }
@@ -449,8 +456,13 @@ export function UserWindow({ props, info, api }: { props: UserProps; info: UserW
                 </Field>
               )}
               <p className="flex items-center gap-1.5 text-[12px] text-ink-2" data-testid="user-template-note"><IconLock className="size-3.5 shrink-0" />
-                {tpl ? tr('Role and rights follow {0}; only the super-admin changes the template.', { 0: tpl.name }) : tr('Pick a template: the role and rights come from it.')}</p>
-              {tpl && <RightsTiles role={tpl.role} rights={rightsOf(tpl)} ownOnly={ownOf(tpl)} />}
+                {tpl ? (info.isSuper ? tr('Role and rights follow {0}; a tick here changes this login only.', { 0: tpl.name }) : tr('Role and rights follow {0}; only the super-admin changes the template.', { 0: tpl.name })) : tr('Pick a template: the role and rights come from it.')}</p>
+              {tpl && <RightsTiles role={tpl.role} rights={withOwn(rightsOf(tpl), f.rightsAdd, f.rightsDrop)} ownOnly={ownOf(tpl)}
+                own={{ add: f.rightsAdd, drop: f.rightsDrop }} noOwnOnly
+                onTick={info.isSuper ? k => setF(c => ({ ...c, ...flipOwn(rightsOf(tpl), c, k) })) : undefined} />}
+              {tpl && info.isSuper && (f.rightsAdd.length > 0 || f.rightsDrop.length > 0) && (
+                <Button size="sm" className="w-fit" data-testid="user-own-reset" onClick={() => setF(c => ({ ...c, rightsAdd: [], rightsDrop: [] }))}>{tr('Back to the template')}</Button>
+              )}
             </AccordionContent>
           </AccordionItem>
         )}

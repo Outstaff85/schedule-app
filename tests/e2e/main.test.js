@@ -3352,17 +3352,29 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.filtersHidden = !document.querySelector('#workersRoot [data-testid="workers-filters"]');
     r.sameLine = !!fb.closest('[data-testid="workers-head"]');
     fb.click(); await wait(50);
-    r.filtersOpen = document.querySelectorAll('#workersRoot [data-testid="workers-filters"] [data-testid^="wf-"]').length === 5 && localStorage.getItem('workersFiltersOpen') === '1';
+    // the HR filter only for the owner / super-admin of a firm with HR logins (owner, 2026-12-08)
+    const hrs = isFirmAdminSession() ? hrUsers() : [];
+    r.filtersOpen = document.querySelectorAll('#workersRoot [data-testid="workers-filters"] [data-testid^="wf-"]').length === (hrs.length ? 6 : 5) && localStorage.getItem('workersFiltersOpen') === '1';
+    r.hrFilter = hrs.length ? !!document.querySelector('#workersRoot [data-testid="wf-hr"]') : !document.querySelector('#workersRoot [data-testid="wf-hr"]');
     fb.click(); await wait(50);
     return r;
   });
+  // The data coming in after the tab's first draw (an HR or a supplier login: the tab opens before the data): the tab
+  // draws the list, not a blank (owner, 2026-12-08 — a hook after the early return crashed it).
+  const late = await p.evaluate(async () => {
+    switchTab('today'); window.__dataReady = false; switchTab('workers'); await T.tick(150);
+    const loading = !document.querySelector('#workersRoot [data-testid="workers-head"]');
+    window.__dataReady = true; render(); await T.tick(300);
+    return {loading, drawn: !!document.querySelector('#workersRoot [data-testid="workers-head"]') && !!document.querySelector('#workersRoot [data-testid="worker-plate"]')};
+  });
+  ok(late.loading && late.drawn, 'workers: the data coming in after the first draw draws the tab (no blank) ' + JSON.stringify(late));
   // The menu: Enter by hand (the worker window, empty), and From another firm for a firm's admin. Filters stand in the create button's line.
   await p.click('#workersRoot [data-testid="workers-new-more"]'); await p.waitForSelector('[role="menuitem"]');
   wh.menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
   await p.click('[role="menuitem"]:has-text("Enter by hand")');
   wh.byHand = await waitFor(p, () => document.getElementById('workerOverlay').classList.contains('open'), 3000);
   await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); }); await sleep(200);
-  ok(wh.count === 'Workers' && wh.noTabs && wh.create && wh.scan && /^Enter by hand(,From another firm)?$/.test(wh.menu) && wh.byHand && wh.sameLine && wh.filtersHidden && wh.filtersOpen,
+  ok(wh.count === 'Workers' && wh.noTabs && wh.create && wh.scan && /^Enter by hand(,From another firm)?$/.test(wh.menu) && wh.byHand && wh.sameLine && wh.filtersHidden && wh.filtersOpen && wh.hrFilter,
     'workers: Workers lit in the menu (no breadcrumb), no status tabs, one create button (New worker scans; its menu: Enter by hand — the worker window — and From another firm), the Filters at the right of its line open on their button ' + JSON.stringify(wh));
   // Workers filters (stage 6c-1): a filter picked in its select shows as a chip; Group by client draws a section per
   // site; the list view is a table on a computer — a tap on a row opens the worker card.

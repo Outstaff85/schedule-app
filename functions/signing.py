@@ -333,6 +333,34 @@ def _current(db, tenant, wid):
     return best
 
 
+def created_il(worker):
+    """The day the worker was added (its `createdAt`, an ISO time), in Israel, DD/MM/YYYY; "" when it has none."""
+    raw = str((worker or {}).get("createdAt") or "").strip()
+    if not raw:
+        return ""
+    try:
+        t = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=datetime.timezone.utc)
+        try:
+            from zoneinfo import ZoneInfo
+            t = t.astimezone(ZoneInfo("Asia/Jerusalem"))
+        except Exception:
+            t = t.astimezone(datetime.timezone(datetime.timedelta(hours=3)))
+        return t.strftime("%d/%m/%Y")
+    except (TypeError, ValueError):
+        return ""
+
+
+def form101_date(req, worker, date):
+    """The signing date printed in Form 101 (owner, 2026-12-08): the day the worker was added in the Workers tab
+    (`createdAt`, as the preview prints it), unless a login with the right fixed the date at the send; a worker
+    with no createdAt keeps the signing day."""
+    if req.get("dateFixed") and req.get("signDate"):
+        return req["signDate"]
+    return created_il(worker) or date
+
+
 def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict=False, lang=None, tenant=None, db=None):
     """One of the two documents filled for this request → (bytes, file name). A document with the signature (or strict)
     is built strictly: a signature or a page that cannot be placed stops it (a ValueError), never a signed form without it."""
@@ -350,7 +378,7 @@ def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict
     pages = frozen_pages(bucket, frozen["pages"]) if "pages" in frozen else _stored_pages(bucket, worker, strict)
     # the sheet's language: the signer's, frozen; before the signature the language it is being viewed in
     sheet = sheet_fields(frozen.get("lang"), frozen.get("builder")) if frozen else sheet_fields(builders.sheet_lang(lang))
-    p = dict(req.get("form101") or {}, signDate=date, extraPages=pages, **sheet)
+    p = dict(req.get("form101") or {}, signDate=form101_date(req, worker, date), extraPages=pages, **sheet)
     if signature:
         p["signaturePngBase64"] = base64.b64encode(signature).decode()
     return build101(p, strict=True) if strict else build101(p)
