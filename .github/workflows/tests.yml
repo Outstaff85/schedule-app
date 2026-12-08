@@ -157,6 +157,8 @@ jobs:
         run: npm run test:auth
 
       - name: Browser tests
+        # a hang fails the step (its log kept: a run cancelled by the job's timeout keeps no log) — 2026-12-08
+        timeout-minutes: 25
         working-directory: tests/e2e
         env:
           PYTHON: ${{ runner.temp }}/testvenv/bin/python
