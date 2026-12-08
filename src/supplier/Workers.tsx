@@ -7,8 +7,8 @@
 // asks — the plate goes behind the Undo snack and the server delete
 // (supplierDeleteWorker) runs only after its 5 s; Select deletes several the
 // same way. Every write goes through the supplier function's narrow actions.
-import { choiceName } from '@/manager/worker-labels';
 import * as React from 'react';
+import { f101, f101Dir } from '@/manager/worker-labels';
 import { AnimatePresence } from 'motion/react';
 import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -34,7 +34,7 @@ import { readScan, resetScan } from '@/scan-process/session';
 import { workerFields } from '@/scan-process/worker';
 import { pageForStorage } from '@/manager/logic/uploads';
 import { pageKind } from '@/manager/data/pages';
-import { SEX_TYPES } from '@/manager/worker';
+import { SEX_LABELS } from '@/manager/worker';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
@@ -265,28 +265,28 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
       <form noValidate data-testid="worker-form" className="grid gap-3" onSubmit={form.handleSubmit(save, () => setOpen('person'))}>
         <Accordion type="single" collapsible value={open} onValueChange={setOpen}>
           <AccordionItem value="person" color={missing ? 'var(--amber)' : 'var(--green)'}>
-            <AccordionTrigger icon={<IconUser />} summary={open === 'person' ? undefined : summary([[v.docGiven, v.docSurname].filter(Boolean).join(' '), v.docId, choiceName(SEX_TYPES, v.docSex), v.docDob, v.phone])}>{tr('Person')}</AccordionTrigger>
+            <AccordionTrigger icon={<IconUser />} summary={open === 'person' ? undefined : summary([[v.docGiven, v.docSurname].filter(Boolean).join(' '), v.docId, f101(SEX_LABELS[v.docSex || '']), v.docDob, v.phone])}>{tr('Person')}</AccordionTrigger>
             <AccordionContent className="grid gap-2.5">
-              <FieldRow>{text('docGiven', tr('Given name'))}{text('docSurname', tr('Surname'))}</FieldRow>
-              <FieldRow>{text('docId', tr('ID / passport no.'))}{text('docDob', tr('Date of birth'), { date: true })}</FieldRow>
+              <FieldRow>{text('docGiven', tr('שם פרטי'))}{text('docSurname', tr('שם משפחה'))}</FieldRow>
+              <FieldRow>{text('docId', tr('מספר ת.ז./דרכון'))}{text('docDob', tr('תאריך לידה'), { date: true })}</FieldRow>
               <FormField control={form.control} name="docSex" render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{tr('Sex')}</FormLabel>
+                  <FormLabel>{tr('מין')}</FormLabel>
                   <ToggleGroup type="single" value={field.value} data-field="docSex" onValueChange={val => { if (val) { field.onChange(val); setCheck(c => c.filter(k => k !== 'docSex')); } }}
                     className={cn(unsure('docSex') && 'border-warn')}>
-                    {Object.entries(SEX_TYPES).map(([k, l]) => <ToggleGroupItem key={k} value={k} data-v={k}>{tr(l)}</ToggleGroupItem>)}
+                    {Object.entries(SEX_LABELS).map(([k, l]) => <ToggleGroupItem key={k} value={k} data-v={k} dir={f101Dir()}>{tr(l)}</ToggleGroupItem>)}
                   </ToggleGroup>
                   {hint('docSex')}
                 </FormItem>
               )} />
-              <FieldRow>{text('phone', tr('Phone'), { type: 'tel' })}</FieldRow>
+              <FieldRow>{text('phone', tr('טלפון'), { type: 'tel' })}</FieldRow>
             </AccordionContent>
           </AccordionItem>
           <AccordionItem value="address" color={v.address || v.city ? 'var(--green)' : 'var(--neutral)'}>
             <AccordionTrigger icon={<IconHome />} summary={open === 'address' ? undefined : summary([[v.address, v.houseNumber].filter(Boolean).join(' '), v.city])}>{tr('Address')}</AccordionTrigger>
             <AccordionContent className="grid gap-2.5">
-              {text('address', tr('Street'))}
-              <FieldRow>{text('houseNumber', tr('House no.'))}{text('city', tr('Locality'))}</FieldRow>
+              {text('address', tr('רחוב'))}
+              <FieldRow>{text('houseNumber', tr('מספר בית'))}{text('city', tr('ישוב'))}</FieldRow>
             </AccordionContent>
           </AccordionItem>
         </Accordion>

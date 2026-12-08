@@ -8,8 +8,8 @@
 // anywhere but a control opens the edit form, like Edit. The page opens and
 // closes the overlay (backdrop, swipe, back to the card from a window opened
 // from it — `__reopen`).
-import { choiceName, scanLabel } from './worker-labels';
 import * as React from 'react';
+import { f101, f101Dir } from './worker-labels';
 import {
   IconAlertTriangle, IconCash, IconChevronDown, IconDotsVertical, IconDownload, IconFile, IconFileCertificate,
   IconFileDownload, IconFileExport, IconFileUpload, IconIdBadge2, IconLink, IconLoader2, IconPencil, IconPlus, IconScan, IconSearch, IconSend, IconSignature,
@@ -33,7 +33,7 @@ import { openWorkerFile } from './logic/workerdocs';
 import { WORKER_DOCS_FN_URL, warmCloudFunctions } from './logic/functions';
 import { DownloadData } from './DownloadData';
 import { HOURS_STATUS, NoticeChipsAll, WorkerHeadLine } from './worker-head';
-import { INCOME_TYPES, OTHER_INCOME_TYPES, WORKER_DOC_TYPES, fmtDMY, missingScanKeys, recordScanValues, workerAddress, workerDocId, workerHasScan } from './worker';
+import { INCOME_LABELS, OTHER_INCOME_LABELS, WORKER_DOC_TYPES, fmtDMY, missingScanKeys, recordScanValues, scanLabel, workerAddress, workerDocId, workerHasScan } from './worker';
 
 // Documents deleted here and still inside their Undo time.
 const hiddenDocs = new Set<string>();
@@ -81,7 +81,7 @@ function MissingScanRows({ snap, api }: { snap: CardSnapshot; api: ManagerBridge
     }
     if (!r || !r.value) { setState(s => ({ ...s, [key]: 'none' })); return; }
     api.setScanField(w.id, key, r.value);
-    api.toast(scanLabel(key, w.docType) + ': ' + r.value + (r.unsure ? ' — ' + tr('check it') : ''), r.unsure ? 5000 : undefined);
+    api.toast(f101(scanLabel(key, w.docType)) + ': ' + r.value + (r.unsure ? ' — ' + tr('check it') : ''), r.unsure ? 5000 : undefined);
   };
   return (
     <div className="col-span-2 flex flex-col gap-1.5" data-testid="card-missing">
@@ -91,7 +91,7 @@ function MissingScanRows({ snap, api }: { snap: CardSnapshot; api: ManagerBridge
           <div key={k} id={'cardMiss_' + k} data-key={k} hidden={!open && i >= SHOW} role={can && !st ? 'button' : undefined} onClick={() => find(k)}
             className={cn('flex items-center gap-2 rounded-lg border border-dashed border-warn px-2.5 py-1.5 text-xs text-warn [&[hidden]]:hidden', can && !st && 'cursor-pointer')}>
             {st === 'busy' ? <IconLoader2 className="size-4 animate-spin" /> : can && !st ? <IconSearch className="size-4" /> : <IconAlertTriangle className="size-4" />}
-            <b>{scanLabel(k, w.docType)}</b>
+            <b dir={f101Dir()}>{f101(scanLabel(k, w.docType))}</b>
             <span>— {st === 'busy' ? tr('searching the scan…')
               : st === 'none' ? <>{tr('not found in the scan')} · <a href="#" className="underline" onClick={e => { e.preventDefault(); e.stopPropagation(); api.rescanFromCard(w.id); }}>{tr('photograph it again')}</a></>
               : tr('not scanned') + (can ? ' · ' + tr('tap to search the scan') : '')}</span>
@@ -274,7 +274,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
           <Kv label={tr('Shift today')} testid="shift">{snap.shiftToday ? <span className="font-mono text-fig">{snap.shiftToday.start}–{snap.shiftToday.end}</span> : <span className="text-warn">{tr('Day off')}</span>}</Kv>
           {/* the city on the first line, the street under it; without a city the street takes the first line */}
           <Kv label={tr('Address')} testid="address" sub={w.city && street && <span dir="rtl">{street}</span>}>{(w.city || street) && <span dir="rtl">{w.city || street}</span>}</Kv>
-          <Kv label={tr('Income')} testid="income">{choiceName(INCOME_TYPES, w.incomeType)}</Kv>
+          <Kv label={tr('Income')} testid="income">{w.incomeType && INCOME_LABELS[w.incomeType] && <span dir={f101Dir()}>{f101(INCOME_LABELS[w.incomeType])}</span>}</Kv>
           <Kv label={tr('Documents')} testid="docs-status">
             {snap.docLevel === 'ok'
               ? <span className="text-ok">{tr('Complete')}</span>
@@ -286,7 +286,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
           {/* the facts the mock leaves out stay, in the same pairs, only when the worker has them */}
           {w.phone && <Kv label={tr('Phone')} testid="phone">{w.phone}</Kv>}
           {snap.contract && <Kv label={tr('Contract')} testid="contract"><span className={snap.contract.overdue ? 'text-bad' : 'text-warn'}>{snap.contract.overdue ? tr('Expired') : tr('Expiring soon')} — {snap.contract.deadline}</span></Kv>}
-          {w.otherIncomeType && w.otherIncomeType !== 'none' && OTHER_INCOME_TYPES[w.otherIncomeType] && <Kv label={tr('Other income')} testid="other-income">{choiceName(OTHER_INCOME_TYPES, w.otherIncomeType)}</Kv>}
+          {w.otherIncomeType && w.otherIncomeType !== 'none' && OTHER_INCOME_LABELS[w.otherIncomeType] && <Kv label={tr('Other income')} testid="other-income"><span dir={f101Dir()}>{f101(OTHER_INCOME_LABELS[w.otherIncomeType])}</span></Kv>}
           {w.notes && <div className="col-span-2 whitespace-pre-wrap rounded-[14px] bg-white/[.04] px-3 py-2 text-[13px] text-ink-2" data-testid="card-notes">{w.notes}</div>}
           {can && <MissingScanRows snap={snap} api={api} />}
           <DocsBox snap={snap} api={api} />

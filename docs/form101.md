@@ -9,7 +9,7 @@ How a worker's Form 101 PDF is built — on request, never stored until it is si
 
 **Before touching field rects or the template:** read and update [form101-field-map.md](form101-field-map.md) (every AcroForm field: name, rect, Hebrew label, meaning).
 
-**Language:** everything printed on the form's own two pages is Hebrew; the app's labels for its fields (the worker window, the firm window) follow the picked language (owner, 2026-12-08; [translations.md](translations.md)). The only exception there: a foreign-passport worker's or spouse's given name and surname stay in Latin letters. The rule covers only those two pages (owner, 2026-10-31): the pages attached after them, the scan pictures and their captions, do not fall under it, so the English captions by position (`Document scan`, `Document`) stay as they are, and the sheet by kind has the language below.
+**Language:** everything printed on the form's own two pages is Hebrew. The only exception there: a foreign-passport worker's or spouse's given name and surname stay in Latin letters. The rule covers only those two pages (owner, 2026-10-31): the pages attached after them, the scan pictures and their captions, do not fall under it, so the English captions by position (`Document scan`, `Document`) stay as they are, and the sheet by kind has the language below.
 
 ## What a scan saves (`aiFillForm101`)
 

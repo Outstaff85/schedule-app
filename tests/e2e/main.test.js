@@ -3662,8 +3662,7 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     window.ManagerBridge.openFirmWindow('edit', 'tenant-two'); await wait(300);
     const win = document.querySelector('#firmModal [data-testid="firm-window"]');
     out.edit = document.getElementById('editFirmOverlay').classList.contains('open') && !!win && win.dataset.mode === 'edit' && document.getElementById('fCompanyName').value === 'Firm Two' && !document.querySelector('#firmModal [data-testid="firm-wa"]');
-    // Form 101's fields labelled in the picked language (English here; owner, 2026-12-08)
-    out.labels = /Employer name/.test(win.innerText) && /Deductions file no\./.test(win.innerText);
+    out.hebrew = /שם המעסיק/.test(win.innerText) && /מספר תיק ניכויים/.test(win.innerText);
     closeModal('editFirmOverlay'); await wait(200);
     let calls = 0; const f = window.fetch; window.fetch = (u, o) => { if(o && /deleteTenant/.test(o.body)) calls++; return f(u, o); };
     window.__fl = {calls: () => calls, restore: () => { window.fetch = f; }};
@@ -3682,8 +3681,8 @@ const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'
     window.__fl.restore();
     return out;
   });
-  ok(fl.pencil && fl.select && fl.incomplete && fl.edit && fl.labels && flMenu === 'Edit,Disable,Delete' && fl2.snack && fl2.kept,
-    'firms: ✎ edits (the Form 101 labels in the picked language), ⋮ holds Edit, Disable and Delete (Undo, no confirm), Select ' + JSON.stringify({fl, flMenu, fl2}));
+  ok(fl.pencil && fl.select && fl.incomplete && fl.edit && fl.hebrew && flMenu === 'Edit,Disable,Delete' && fl2.snack && fl2.kept,
+    'firms: ✎ edits (the Form 101 labels Hebrew), ⋮ holds Edit, Disable and Delete (Undo, no confirm), Select ' + JSON.stringify({fl, flMenu, fl2}));
   // A new firm through the firm window: owner name, login and the employer block; the list then shows it.
   const nf = await p.evaluate(async () => {
     openCreateFirmForm(); await T.tick(150);
