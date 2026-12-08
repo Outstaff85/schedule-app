@@ -359,7 +359,9 @@ def plan(rngs, pool, F, bank=None, occluders=None, recipe=None, weights=None, fo
         centre = np.array(cam.target) + shift * 100.0
         foot = cam.footprint()
         reach = float(np.linalg.norm(foot - centre, axis=1).max()) if foot is not None else math.inf
-        size = int(min(PROC_MAX, max(256, math.ceil(2 * reach * pp))))
+        # a camera that sees the horizon has no footprint (reach inf): the largest background (math.ceil(inf) raised
+        # OverflowError and stopped a cycle's edges build, 2026-12-08)
+        size = PROC_MAX if not math.isfinite(reach * pp) else int(min(PROC_MAX, max(256, math.ceil(2 * reach * pp))))
         bg = {"entry": None, "sha1": None, "category": "procedural", "seed": seed, "kind": None, "size": size, "ppm": pp,
               "framePpm": ppm, "A": similarity(rs.uniform(0, 360), 1.0 / pp, (size / 2, size / 2), centre)}
     sc = Scene(recipe, docs, cam, bg, worn=worn, capture=capture)
