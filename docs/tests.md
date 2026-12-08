@@ -57,3 +57,12 @@ A tool run by hand on a Windows PC, not a test of CI: `node scripts/scan-sim/sim
 - **Chrome, not Playwright's Chromium:** the latter has no `dxil.dll` / `dxcompiler.dll`, so its WebGPU device fails on Windows (`--channel` chooses).
 - **Read it with care:** GPU timing comes from the PC's own GPU and says nothing of a phone's; memory is measured, never limited; the screen's frames per second are not held to 60 in headless Chrome. What it judges: the path chosen, the fall backs, hangs, errors and CPU timing.
 - **Nothing leaves:** it never signs in, and every host is blocked but localhost and cdnjs (where pdf.js comes from), so no attempt reaches `scan_feedback`.
+
+## The runner on the PC
+
+Since 2026-12-08 (owner: "everything through GitHub is very slow") the Tests workflow's `tests` job runs on the owner's home PC: a GitHub Actions self-hosted runner, **`odinson-pc`** (label `odinson-pc`), in WSL **Ubuntu-24.04** as the user `runner` (passwordless sudo), in `~/actions-runner`, its log `~/runner.log`. LibreOffice, Java 21, Python 3 and git are installed there once, so a run skips the installs that took 10–36 min on GitHub's machines.
+
+- **Which machine:** `runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}` — the repo variable `TESTS_RUNNER` = `odinson-pc` sends the job to the PC; with the variable unset (`gh variable delete TESTS_RUNNER`) it runs on GitHub's machine as before. While the PC is off a job waits for it — unset the variable then. `functions-image` stays on GitHub.
+- **Start:** the Windows scheduled task **OutStaff GitHub tests runner** (at logon, hidden, `scripts/runner-hidden.vbs`) runs `./run.sh` in the distro; `wsl -d Ubuntu-24.04 -u runner -- tail ~/runner.log` shows it listening.
+- **Its share of the PC:** `%USERPROFILE%\.wslconfig` caps WSL at 10 GB and 8 cores, so the training (20 % of all the memory and cores 0 and 1 free — docs/scan-training.md) and the owner's work keep the rest; the training counts the free memory, so it simply draws with fewer processes while a run is on.
+- **Re-register** (a new PC, a removed runner): a token from `gh api -X POST repos/Outstaff85/schedule-app/actions/runners/registration-token -q .token`, then in the distro `cd ~/actions-runner && ./config.sh --unattended --url https://github.com/Outstaff85/schedule-app --token <token> --name odinson-pc --labels odinson-pc --replace`.

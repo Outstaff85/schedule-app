@@ -23,7 +23,9 @@ concurrency:
 jobs:
   tests:
     # pinned: ubuntu-latest became 26.04 (2026-10-21), where Playwright 1.56 installs no Chromium
-    runs-on: ubuntu-24.04
+    # the owner's PC (a GitHub runner in WSL Ubuntu-24.04, label odinson-pc — docs/tests.md → The runner on the PC) when the
+    # repo variable TESTS_RUNNER names it; GitHub's own machine otherwise (unset it while the PC is off) — 2026-12-08
+    runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60   # ~25 min as a rule; a slow runner's apt-get took 17 min alone (2026-10-22), 36 min (2026-12-08)
     steps:
       - uses: actions/checkout@v4
