@@ -9,7 +9,7 @@
 // findScanFields over the bridge). The fields stay mounted while their
 // section is closed, so every save reads them all.
 import { Suggest } from '@/components/shared/suggest';
-import { suggestCities, suggestStreets } from '@/lib/addresses';
+import { snapCity, snapStreet, suggestCities, suggestStreets, type Snap } from '@/lib/addresses';
 import * as React from 'react';
 import { f101, f101Dir, f101Hebrew, f101Opts } from './worker-labels';
 import { useForm, useWatch } from 'react-hook-form';
@@ -180,6 +180,30 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
     });
   };
 
+  // A scan's city and street in the list's spelling (src/lib/addresses.ts; owner, 2026-12-08: one spelling for every
+  // worker): the same name written otherwise is put in silently; the one name it most likely is goes in with before /
+  // after and Restore; a name the list lacks stays as read, framed "check".
+  const snapAddr = async (keys: ('city' | 'address')[]) => {
+    const seq = props.seq, vals = () => form.getValues() as unknown as Record<string, string>;
+    const apply = (key: 'city' | 'address', raw: string, s: Snap) => {
+      if (s.how === 'same') set(key, s.value);
+      else if (s.how === 'close') { set(key, s.value); setMark(key, { k: 'check', rechecked: true, prev: raw, msg: 'before-after' }); }
+      else if (s.how === 'none' && !markRef.current[key]) setMark(key, { k: 'check', msg: tr('Not in the official list of localities and streets — check the spelling') });
+    };
+    if (keys.includes('city')) {
+      const raw = String(vals().city || '').trim();
+      if (raw) { const s = await snapCity(raw); if (editor.current?.seq !== seq || String(vals().city || '').trim() !== raw) return; apply('city', raw, s); }
+    }
+    if (keys.includes('address')) {
+      const raw = String(vals().address || '').trim();
+      if (raw) { const s = await snapStreet(String(vals().city || ''), raw); if (editor.current?.seq !== seq || String(vals().address || '').trim() !== raw) return; apply('address', raw, s); }
+    }
+  };
+
+  React.useEffect(() => {
+    if (Array.isArray(w.__scanCheck) && docType !== 'passport') void snapAddr(['city', 'address']);   // the window opened from a scan
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   React.useLayoutEffect(() => {
     markMissing(); markUncertain(w.__scanCheck);
     // A section with a scan field left empty opens by itself.
@@ -216,6 +240,8 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         if (r.unsure) setMark(k, { k: 'check', msg: checkMsg(k) }); else flashFound(k);
       } else setMark(k, { k: 'none' });
     }
+    const placed = keys.filter((k): k is 'city' | 'address' => (k === 'city' || k === 'address') && !!(res && res[k]?.value && !res[k]?.unsure));
+    if (placed.length) void snapAddr(placed);
   };
   // Reads one "check" field again: the same value → the frame goes; another → put in, with before / after and Restore.
   const recheck = async (key: string, force = false) => {

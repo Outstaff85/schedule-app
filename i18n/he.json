@@ -1988,5 +1988,6 @@
   "Collect this firm's scans for training": "לאסוף את הסריקות של החברה לאימון",
   "On for every firm unless turned off. Off: no picture or document of this firm is kept for training.": "מופעל בכל חברה אלא אם כובה. כבוי: אף תמונה או מסמך של החברה לא נשמרים לאימון.",
   "City (typed, with suggestions)": "עיר (הקלדה עם הצעות)",
-  "Street of that city": "רחוב בעיר הזו"
+  "Street of that city": "רחוב בעיר הזו",
+  "Not in the official list of localities and streets — check the spelling": "לא ברשימה הרשמית של יישובים ורחובות — בדקו את האיות"
 }

@@ -245,9 +245,15 @@ def check_document(p):
     scanned, saved = _fields(p.get("scanned")), _fields(p.get("saved"))
     if not saved:
         return None, "nothing saved"
-    corrected = sorted(k for k in set(scanned) | set(saved) if str(scanned.get(k, "")) != str(saved.get(k, "")))
+    # the official list's names the scan's city / street were put into (owner, 2026-12-08: one spelling for every
+    # worker): saving the list's name is not a correction of the AI's read; the read itself stays in "scanned"
+    listed = {k: v for k, v in _fields(p.get("listed")).items() if k in ("city", "address")}
+    corrected = sorted(k for k in set(scanned) | set(saved)
+                       if str(scanned.get(k, "")) != str(saved.get(k, "")) and not (k in listed and str(saved.get(k, "")) == str(listed[k])))
     doc = {"pages": out, "read": read, "reads": reads, "scanned": scanned, "saved": saved, "corrected": corrected,
            "workerId": worker_id(p.get("workerId")), "sessionId": _session_id(p.get("sessionId"))}
+    if listed:
+        doc["listed"] = listed
     zone = mrz_shadow(p.get("mrzShadow"))
     if zone is not None:
         doc["mrzShadow"] = zone
@@ -374,7 +380,8 @@ def document_record(doc, tenant_id, now, doc_id, page_paths):
             "pages": [{"path": path, "doctype": pg["doctype"], "primary": pg["primary"]} for path, pg in zip(page_paths, doc["pages"])],
             "read": doc["read"], "reads": doc["reads"], "scanned": doc["scanned"], "saved": doc["saved"], "corrected": doc["corrected"],
             **({"mrzShadow": doc["mrzShadow"]} if "mrzShadow" in doc else {}),
-            **({"heShadow": doc["heShadow"]} if "heShadow" in doc else {})}
+            **({"heShadow": doc["heShadow"]} if "heShadow" in doc else {}),
+            **({"listed": doc["listed"]} if "listed" in doc else {})}
 
 
 # ---------- every scan attempt (docs/scan-plan.md → S8) ----------
