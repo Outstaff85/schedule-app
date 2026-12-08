@@ -7,7 +7,6 @@
 import type { Child, DayShift, WorkerRecord } from './bridge';
 import { localYMD } from '@/lib/payroll';
 import { normDigits } from '@/scan-process/ids';
-import { tr } from '@/lib/i18n';
 
 /** The form's fields, as strings (the inputs' values). */
 export type WorkerForm = {
@@ -34,8 +33,10 @@ export const SCAN_FIELDS: Record<string, { page: 'front' | 'sefach'; label: stri
   houseNumber: { page: 'sefach', label: 'House number', idOnly: true },
   city: { page: 'sefach', label: 'Locality', idOnly: true },
 };
-export const scanLabel = (key: string, docType?: string) =>
-  tr((docType === 'passport' && SCAN_FIELDS[key].passportLabel) || SCAN_FIELDS[key].label);
+/** A scan field's English label (for a passport its own), the caller shows it through tr(); worker.ts stays free of the
+ *  React translation module, which the plain-Node comparisons (tests/accounting) bundle without React. */
+export const scanLabelKey = (key: string, docType?: string) =>
+  (docType === 'passport' && SCAN_FIELDS[key].passportLabel) || SCAN_FIELDS[key].label;
 
 /** The scan fields a set of values lacks (Israeli ID: the address too). */
 export function missingScanKeys(vals: Record<string, unknown>, docType?: string): string[] {
@@ -72,8 +73,8 @@ export const MARITAL_TYPES: Record<string, string> = { marital_single: 'Single',
 export const HEALTH_FUND_TYPES: Record<string, string> = { Clalit: 'Clalit', Maccabi: 'Maccabi', Meuhedet: 'Meuhedet', Leumit: 'Leumit' };
 export const SEX_TYPES: Record<string, string> = { M: 'Male', F: 'Female' };
 export const SPOUSE_INCOME_TYPES: Record<string, string> = { none: 'Spouse has no income', work: 'Has income: work / allowance / business', other: 'Has income: other income' };
-/** A choice's name in the picked language: '' when the key has none. */
-export const choiceName = (map: Record<string, string>, key?: string) => (key && map[key] ? tr(map[key]) : '');
+/** A choice's English name ('' when the key has none); shown through choiceName (worker-labels.ts). */
+export const choiceKey = (map: Record<string, string>, key?: string) => (key && map[key] ? map[key] : '');
 /** The same choices' Hebrew, which a contract prints ({{sex}}, {{marital}}, {{health_fund}}: logic/contract-values.ts). */
 export const MARITAL_LABELS: Record<string, string> = { marital_single: 'רווק/ה', marital_married: 'נשוי/אה', marital_divorced: 'גרוש/ה', marital_widowed: 'אלמן/ה' };
 export const HEALTH_FUND_LABELS: Record<string, string> = { Clalit: 'כללית', Maccabi: 'מכבי', Meuhedet: 'מאוחדת', Leumit: 'לאומית' };

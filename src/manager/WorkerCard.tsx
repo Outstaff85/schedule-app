@@ -8,6 +8,7 @@
 // anywhere but a control opens the edit form, like Edit. The page opens and
 // closes the overlay (backdrop, swipe, back to the card from a window opened
 // from it — `__reopen`).
+import { choiceName, scanLabel } from './worker-labels';
 import * as React from 'react';
 import {
   IconAlertTriangle, IconCash, IconChevronDown, IconDotsVertical, IconDownload, IconFile, IconFileCertificate,
@@ -32,7 +33,7 @@ import { openWorkerFile } from './logic/workerdocs';
 import { WORKER_DOCS_FN_URL, warmCloudFunctions } from './logic/functions';
 import { DownloadData } from './DownloadData';
 import { HOURS_STATUS, NoticeChipsAll, WorkerHeadLine } from './worker-head';
-import { INCOME_TYPES, OTHER_INCOME_TYPES, WORKER_DOC_TYPES, choiceName, fmtDMY, missingScanKeys, recordScanValues, scanLabel, workerAddress, workerDocId, workerHasScan } from './worker';
+import { INCOME_TYPES, OTHER_INCOME_TYPES, WORKER_DOC_TYPES, fmtDMY, missingScanKeys, recordScanValues, workerAddress, workerDocId, workerHasScan } from './worker';
 
 // Documents deleted here and still inside their Undo time.
 const hiddenDocs = new Set<string>();

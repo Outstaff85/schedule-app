@@ -8,6 +8,7 @@
 // worker's scan for that field, a "check" field reads it again (the page's
 // findScanFields over the bridge). The fields stay mounted while their
 // section is closed, so every save reads them all.
+import { choiceName } from './worker-labels';
 import * as React from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import {
@@ -36,8 +37,7 @@ import { NoticeChipsAll, initials } from './worker-head';
 import { Line, TodayPin } from './pieces';
 import { hoursShort } from './today';
 import {
-  DAYS_EN, HEALTH_FUND_TYPES, JOB_TYPES, INCOME_TYPES, MARITAL_TYPES, OTHER_INCOME_TYPES, SCAN_FIELDS, SEX_TYPES, SPOUSE_INCOME_TYPES, choiceName,
-  WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,
+  DAYS_EN, HEALTH_FUND_TYPES, JOB_TYPES, INCOME_TYPES, MARITAL_TYPES, OTHER_INCOME_TYPES, SCAN_FIELDS, SEX_TYPES, SPOUSE_INCOME_TYPES, WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,
 } from './worker';
 import { ContractSection } from './WorkerContract';
 import { contractDocDate, currentContractDoc, form101Signature, hasForm101 } from './logic/workers';

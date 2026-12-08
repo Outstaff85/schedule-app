@@ -7,6 +7,7 @@
 // asks — the plate goes behind the Undo snack and the server delete
 // (supplierDeleteWorker) runs only after its 5 s; Select deletes several the
 // same way. Every write goes through the supplier function's narrow actions.
+import { choiceName } from '@/manager/worker-labels';
 import * as React from 'react';
 import { AnimatePresence } from 'motion/react';
 import { useForm, useWatch } from 'react-hook-form';
@@ -33,7 +34,7 @@ import { readScan, resetScan } from '@/scan-process/session';
 import { workerFields } from '@/scan-process/worker';
 import { pageForStorage } from '@/manager/logic/uploads';
 import { pageKind } from '@/manager/data/pages';
-import { SEX_TYPES, choiceName } from '@/manager/worker';
+import { SEX_TYPES } from '@/manager/worker';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
