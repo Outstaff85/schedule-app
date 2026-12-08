@@ -96,7 +96,11 @@ function notifList(){
 let __scanTrain: any=null, __scanTrainAt=0;
 function scanEdgesNotice(){
   if((getSession()||{} as any).role!=='superadmin') return null;
-  if(Date.now()-__scanTrainAt>6*3600e3){ __scanTrainAt=Date.now(); trainingStats().then(r=>{ __scanTrain=r; if(r&&(r.due||r.doctypesDue||r.attemptsDue||r.passportsDue||r.idCardsDue||loopNotice(r.loop?.latest))) refreshBell(); }); }
+  // A failed read (the sign-in not restored yet at the page's start, offline) is tried again in a minute, and the last
+  // counts are kept meanwhile — before 2026-12-08 one failed read emptied the notices for 6 hours.
+  if(Date.now()-__scanTrainAt>6*3600e3){ __scanTrainAt=Date.now(); trainingStats().then(r=>{
+    if(!r){ __scanTrainAt=Date.now()-6*3600e3+60e3; setTimeout(()=>refreshBell(),61e3); return; }
+    __scanTrain=r; if(r.due||r.doctypesDue||r.attemptsDue||r.passportsDue||r.idCardsDue||loopNotice(r.loop?.latest)) refreshBell(); }); }
   if(!(__scanTrain&&__scanTrain.due)) return null;
   const n=__scanTrain.edgesSince;
   return {id:'scan-train:'+Math.floor(n/100), lvl:'blue', icon:'ti-scan', title:tr('Time to retrain the document edges model'),
