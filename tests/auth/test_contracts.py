@@ -242,7 +242,10 @@ class Doc:
             *head, last = k.split(".")
             for h in head:
                 cur = cur.setdefault(h, {})
-            cur[last] = v
+            if type(v).__name__ == "Sentinel":  # firestore.DELETE_FIELD: the field goes
+                cur.pop(last, None)
+            else:
+                cur[last] = v
 
     def delete(self):
         self.db.data.pop(self.path, None)

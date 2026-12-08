@@ -125,10 +125,13 @@ function DocsBox({ snap, api }: { snap: CardSnapshot; api: ManagerBridge }) {
       () => { gone.forEach(d => hiddenDocs.delete(String(d.id))); api.removeDocs(w.id, gone.map(d => String(d.id))); },
       () => { gone.forEach(d => hiddenDocs.delete(String(d.id))); redraw(); });
   };
-  // through the server (worker_docs `file`, N2b): no token link; an entry from before with only a link keeps it
+  // a file of ours through the server (worker_docs `file`, N2b), never by its token link; an entry with no file id only
+  // by the link it carries — a foreign one (Drive) the token migration keeps, or one of ours until that migration gives
+  // it its file id (documents plan N6)
   const open = (d: WorkerDoc) => {
     if (d.fileId) openWorkerFile({ workerId: w.id, fileId: String(d.fileId) }).catch(e => api.toast(tr('Could not open the file') + ': ' + (e instanceof Error ? e.message : String(e))));
-    else if (d.url) window.open(d.url, '_blank', 'noopener');
+    else if (d.url) window.open(String(d.url), '_blank', 'noopener');
+    else api.toast(tr('Could not open the file'));
   };
   const plate = (d: WorkerDoc) => {
     const x = snap.docExpiry[String(d.id)];

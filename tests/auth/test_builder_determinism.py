@@ -329,13 +329,12 @@ def test_the_self_check_compares_every_hash():
 
 def _call(functions_main, body, monkeypatch):
     import flask
-    monkeypatch.setattr(functions_main, "_gate_response", lambda req: None)
     with flask.Flask(__name__).test_request_context("/", method="POST", json=body):
         return functions_main.fill_form_101(flask.request)
 
 
 def test_the_self_check_needs_no_login_and_answers_hashes(functions_main, monkeypatch):
-    monkeypatch.setattr(functions_main, "_gate_response", lambda req: pytest.fail("the gate is not for the self-check"))
+    assert not hasattr(functions_main, "_gate_response")  # no login for fill_form_101 at all (documents plan N6)
     import flask
     with flask.Flask(__name__).test_request_context("/", method="POST", json={"ping": True, "selftest": True}):
         out = json.loads(functions_main.fill_form_101(flask.request).get_data())
@@ -343,8 +342,8 @@ def test_the_self_check_needs_no_login_and_answers_hashes(functions_main, monkey
 
 
 def test_fill_form_101_answers_reload_to_a_build_call(functions_main, monkeypatch):
-    """N4: no unsigned Form 101 is stored — a device that has not reloaded gets E_RELOAD, never a PDF, and no gate call."""
-    monkeypatch.setattr(functions_main, "_gate_response", lambda req: pytest.fail("no build: the gate is not reached"))
+    """N4: no unsigned Form 101 is stored — a device that has not reloaded gets E_RELOAD, never a PDF (no build path
+    and no gate left, N6)."""
     import flask
     p = dict(selftest.FORM, signDate="15/03/2019", extraPages=[{"b64": BROKEN, "caption": "Document"}])
     with flask.Flask(__name__).test_request_context("/", method="POST", json=p):

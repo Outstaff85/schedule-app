@@ -22,9 +22,9 @@
 //   punchesBetween(t, from, to) one-time read of older punches, on demand
 //   savePunch / updatePunch / deletePunch  (a punch gets its worker's hrId)
 //   idToken()                   the signed-in user's ID token (supplier portal)
-//   uploadWorkerFile(t, body, onProgress)   saveWorkerDoc / saveWorkerPage /
-//                               saveWorkerSignature / saveWorkerAssets /
-//                               saveWorkerFile into Storage, replying {ok,id} (no link: a file opens through worker_docs)
+//   uploadWorkerFile(t, body, onProgress)   saveWorkerPage / saveWorkerSignature /
+//                               saveWorkerFile into Storage, replying {ok,id} (no link: a file opens through worker_docs;
+//                               the Form 101 and sidecar kinds are gone, documents plan N6)
 //   handleAction(action, params, ctx)   answers one named data action (Admin
 //                               panes, telemetry, hours queue, AI reads, another
 //                               firm's data) with a JSON reply, or null when no
@@ -70,7 +70,7 @@ const FUNCTION_ACTIONS = ['listTenants','setTenantActive','deleteTenant','create
   'loadTenantProfile','listUsers','createTenantUser','updateUser','resetUserPassword','deleteUser','checkWorkerDoc','updateMyName','updateMyLanguage','updateMyTheme',
   'listTemplates','saveTemplate','deleteTemplate','linkToTemplates','deleteWorker'];
 // File uploads, straight to Storage.
-const UPLOAD_ACTIONS = ['saveWorkerDoc','saveWorkerPage','saveWorkerSignature','saveWorkerAssets','saveWorkerFile'];
+const UPLOAD_ACTIONS = ['saveWorkerPage','saveWorkerSignature','saveWorkerFile'];
 // Reading/deleting a file in Storage (its id is the object path) goes
 // through users_admin (functions-auth/files.py).
 const STORAGE_FILE_ACTIONS = ['loadWorkerAssets','loadWorkerPages','deleteWorkerDoc'];
@@ -138,7 +138,27 @@ const CLIENT_PAY = ['defaultHourlyRate', 'defaultOtRate', 'defaultShabbatRate'];
 // the stored values (firestore.rules refuse a change), and a device that has not seen a newer signing yet also takes the
 // documents that signing put on the worker (SIGNED_DOCS and the signed docs[] entries) — documents plan N2.
 const SIGNED_FIELDS = ['signedAt', 'signDate', 'signedRequestId', 'signedPrint', 'signedPrintPay', 'signedPrintMarks'];
-const SIGNED_DOCS = ['docUrl', 'docFileId', 'docSavedAt', 'docHasSignature', 'docUploadFailed', 'sigFileId', 'sigSavedAt'];
+const SIGNED_DOCS = ['docFileId', 'docSavedAt', 'docHasSignature', 'sigFileId', 'sigSavedAt'];
+// The old token links as the server holds them (documents plan N6, Q5): only the server (scripts/migrate/download_tokens.py)
+// takes `docUrl` / `docs[].url` off a worker, after recording them — a save neither drops one the server still has (its
+// file would look unreferenced to the leftovers' cleanup and N4's migration would no longer see the worker) nor puts back
+// one the server cleared (a device holding a copy from before). A file id the server set from a link in its place is
+// kept too. Nothing in the app reads these links.
+function linksAsStored(body: Rec, stored: Rec): void {
+  const hadUrl = !!body.docUrl;
+  if (stored.docUrl !== undefined) body.docUrl = stored.docUrl; else delete body.docUrl;
+  if (hadUrl && !body.docFileId && stored.docFileId) body.docFileId = stored.docFileId;
+  if (!Array.isArray(body.docs)) return;
+  const was = new Map(((stored.docs || []) as Rec[]).filter(d => d && d.id != null).map(d => [String(d.id), d] as [string, Rec]));
+  body.docs = (body.docs as Rec[]).map(d => {
+    const s = d && d.id != null ? was.get(String(d.id)) : undefined;
+    if (!s || !('url' in d || 'url' in s)) return d;
+    const c: Rec = {...d};
+    if (s.url !== undefined) c.url = s.url; else delete c.url;
+    if (!c.fileId && s.fileId) c.fileId = s.fileId;
+    return c;
+  });
+}
 // The save base of data the app holds (after a load or a save).
 export function scheduleBaseOf(data: Rec): ScheduleBase {
   const out: ScheduleBase = {};
@@ -367,6 +387,7 @@ export async function initFirestoreBackend() {
       const cur = await F.getDoc(op[1]).catch(() => null);
       if (!cur || !cur.exists()) continue;
       const stored: Rec = cur.data(), body = op[2];
+      linksAsStored(body, stored);
       if (stored.signedRequestId && stored.signedRequestId !== body.signedRequestId) {
         for (const k of SIGNED_DOCS) { if (stored[k] !== undefined) body[k] = stored[k]; }
         const signedDocs = ((stored.docs || []) as Rec[]).filter(d => d && d.signed);
@@ -771,6 +792,8 @@ export async function initFirestoreBackend() {
   // docs[].fileId). No file gets a download URL (N2b, docs/documents-plan.md →
   // N2): the app opens a Form 101 or a document through worker_docs `file`,
   // and reads a scanned page or the signature through users_admin loadWorkerPages.
+  // The browser writes only pages/, signature/ and docs/ (form101/ is the server's,
+  // assets/ — the old sidecar — is only read, through the server: documents plan N6).
   function safeName(name: unknown): string {
     return String(name || 'file').replace(/[\/\\#?\[\]*\u0000-\u001f]/g, '_').slice(0, 150) || 'file';
   }
@@ -785,10 +808,7 @@ export async function initFirestoreBackend() {
     if (!t) return {error: 'No firm'};
     const action = body.action;
     let kind: string, name: string, bytes: Uint8Array, type: string;
-    if (action === 'saveWorkerDoc') {
-      if (!body.fileBase64 || !body.fileName) return {error: 'No fileBase64 or fileName'};
-      kind = 'form101'; name = body.fileName; bytes = b64Bytes(body.fileBase64); type = body.mimeType || 'application/pdf';
-    } else if (action === 'saveWorkerPage') {
+    if (action === 'saveWorkerPage') {
       // One scanned page, a JPEG (docs/contracts.md → Scanned pages).
       if (!body.fileBase64) return {error: 'No fileBase64'};
       kind = 'pages'; name = (body.index != null ? body.index + '-' : '') + safeName(body.kind || 'other') + '.jpg';
@@ -796,12 +816,6 @@ export async function initFirestoreBackend() {
     } else if (action === 'saveWorkerSignature') {
       if (!body.fileBase64) return {error: 'No fileBase64'};
       kind = 'signature'; name = 'signature.png'; bytes = b64Bytes(body.fileBase64); type = 'image/png';
-    } else if (action === 'saveWorkerAssets') {
-      // A sidecar may hold only a signature (a worker added without a scan).
-      if (!body.scanB64 && !body.sigPng) return {error: 'No scanB64'};
-      kind = 'assets'; name = (body.fileNameBase || 'worker') + '_assets.json'; type = 'application/json';
-      bytes = new TextEncoder().encode(JSON.stringify({scanB64: body.scanB64, scanMediaType: body.scanMediaType || 'image/jpeg',
-        sigPng: body.sigPng || null, extraPages: Array.isArray(body.extraPages) ? body.extraPages : []}));
     } else if (action === 'saveWorkerFile') {
       if (!body.fileBase64 || !body.fileName) return {error: 'Missing fileBase64 or fileName'};
       kind = 'docs'; name = body.fileName; bytes = b64Bytes(body.fileBase64); type = body.mimeType || 'application/octet-stream';
@@ -811,11 +825,11 @@ export async function initFirestoreBackend() {
     await loadStorage();
     const ref = stMod.ref(storage, path);
     const meta: Rec = {contentType: type, customMetadata: {workerId: String(body.workerId || ''), kind}};
-    // An own-workers hr may read back (download URL) only files stamped
-    // with its uid (storage.rules).
+    // An own-workers hr writes, and reads with the Workers right, only files
+    // stamped with its uid (storage.rules).
     const hr = await hrOnly();
     if (hr) meta.customMetadata.hrId = hr;
-    const priv = kind === 'assets' || kind === 'pages' || kind === 'signature';
+    const priv = kind === 'pages' || kind === 'signature';
     if (!priv) meta.contentDisposition = "inline; filename*=UTF-8''" + encodeURIComponent(safeName(name));
     await new Promise((resolve, reject) => {
       const task = stMod.uploadBytesResumable(ref, bytes, meta);
@@ -903,8 +917,9 @@ export async function initFirestoreBackend() {
   return {
     login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, readWorker, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, handleAction,
     uploadWorkerFile, UPLOAD_ACTIONS, isStoragePath,
-    // A link to open a firm's file (storage.rules: the firm's managers read),
-    // e.g. a client's signed month (hours.py sign).
+    // A link to open a firm's file outside its workers (storage.rules: the firm's
+    // managers read; never a worker's file — those go through the server), e.g. a
+    // client's signed month (hours.py sign) or a client's signed contract.
     storageUrl: async (path: string): Promise<string> => { await loadStorage(); return stMod.getDownloadURL(stMod.ref(storage, path)); },
     currentUser: (): {uid: string} | null => auth.currentUser,
     idToken: (): Promise<string | null> => auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null),

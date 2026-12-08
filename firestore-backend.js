@@ -40,10 +40,8 @@
 		"deleteWorker"
 	];
 	var UPLOAD_ACTIONS = [
-		"saveWorkerDoc",
 		"saveWorkerPage",
 		"saveWorkerSignature",
-		"saveWorkerAssets",
 		"saveWorkerFile"
 	];
 	var STORAGE_FILE_ACTIONS = [
@@ -110,14 +108,29 @@
 		"signedPrintMarks"
 	];
 	var SIGNED_DOCS = [
-		"docUrl",
 		"docFileId",
 		"docSavedAt",
 		"docHasSignature",
-		"docUploadFailed",
 		"sigFileId",
 		"sigSavedAt"
 	];
+	function linksAsStored(body, stored) {
+		const hadUrl = !!body.docUrl;
+		if (stored.docUrl !== void 0) body.docUrl = stored.docUrl;
+		else delete body.docUrl;
+		if (hadUrl && !body.docFileId && stored.docFileId) body.docFileId = stored.docFileId;
+		if (!Array.isArray(body.docs)) return;
+		const was = new Map((stored.docs || []).filter((d) => d && d.id != null).map((d) => [String(d.id), d]));
+		body.docs = body.docs.map((d) => {
+			const s = d && d.id != null ? was.get(String(d.id)) : void 0;
+			if (!s || !("url" in d || "url" in s)) return d;
+			const c = { ...d };
+			if (s.url !== void 0) c.url = s.url;
+			else delete c.url;
+			if (!c.fileId && s.fileId) c.fileId = s.fileId;
+			return c;
+		});
+	}
 	function scheduleBaseOf(data) {
 		const out = {};
 		for (const kind of [
@@ -361,6 +374,7 @@
 				const cur = await F.getDoc(op[1]).catch(() => null);
 				if (!cur || !cur.exists()) continue;
 				const stored = cur.data(), body = op[2];
+				linksAsStored(body, stored);
 				if (stored.signedRequestId && stored.signedRequestId !== body.signedRequestId) {
 					for (const k of SIGNED_DOCS) if (stored[k] !== void 0) body[k] = stored[k];
 					const signedDocs = (stored.docs || []).filter((d) => d && d.signed);
@@ -849,13 +863,7 @@
 			if (!t) return { error: "No firm" };
 			const action = body.action;
 			let kind, name, bytes, type;
-			if (action === "saveWorkerDoc") {
-				if (!body.fileBase64 || !body.fileName) return { error: "No fileBase64 or fileName" };
-				kind = "form101";
-				name = body.fileName;
-				bytes = b64Bytes(body.fileBase64);
-				type = body.mimeType || "application/pdf";
-			} else if (action === "saveWorkerPage") {
+			if (action === "saveWorkerPage") {
 				if (!body.fileBase64) return { error: "No fileBase64" };
 				kind = "pages";
 				name = (body.index != null ? body.index + "-" : "") + safeName(body.kind || "other") + ".jpg";
@@ -867,17 +875,6 @@
 				name = "signature.png";
 				bytes = b64Bytes(body.fileBase64);
 				type = "image/png";
-			} else if (action === "saveWorkerAssets") {
-				if (!body.scanB64 && !body.sigPng) return { error: "No scanB64" };
-				kind = "assets";
-				name = (body.fileNameBase || "worker") + "_assets.json";
-				type = "application/json";
-				bytes = new TextEncoder().encode(JSON.stringify({
-					scanB64: body.scanB64,
-					scanMediaType: body.scanMediaType || "image/jpeg",
-					sigPng: body.sigPng || null,
-					extraPages: Array.isArray(body.extraPages) ? body.extraPages : []
-				}));
 			} else if (action === "saveWorkerFile") {
 				if (!body.fileBase64 || !body.fileName) return { error: "Missing fileBase64 or fileName" };
 				kind = "docs";
@@ -898,7 +895,7 @@
 			};
 			const hr = await hrOnly();
 			if (hr) meta.customMetadata.hrId = hr;
-			if (!(kind === "assets" || kind === "pages" || kind === "signature")) meta.contentDisposition = "inline; filename*=UTF-8''" + encodeURIComponent(safeName(name));
+			if (!(kind === "pages" || kind === "signature")) meta.contentDisposition = "inline; filename*=UTF-8''" + encodeURIComponent(safeName(name));
 			await new Promise((resolve, reject) => {
 				stMod.uploadBytesResumable(ref, bytes, meta).on("state_changed", (snap) => {
 					if (onProgress) onProgress(snap.bytesTransferred, snap.totalBytes);

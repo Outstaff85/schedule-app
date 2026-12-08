@@ -117,6 +117,17 @@ function walk(dir, base = '') {
     const code = fs.readFileSync(path.join(ROOT, 'src', f), 'utf8');
     for (const word of ['regenerateWorkerDoc', 'regenerateAllWorkerDocs', 'maybeRegenAfterFirmEdit', 'form101Regen:', 'fill_form_101', 'FORM101_FN_URL'])
       if (code.includes(word)) errs.push(`src/${f}: "${word}" — no unsigned Form 101 is stored or rebuilt (documents plan N4)`);
+    // The code removed in documents plan N6: the Form 101 and sidecar upload kinds, the browser's `applied` call (the
+    // server puts a signing on its worker), and every read of a token link — a worker's file opens only through the
+    // server: `docUrl` is never read as a link, a `docs[]` entry's `url` only by the worker card for an entry with no file
+    // id (a foreign link, or one of ours before the token migration gives it one); the one Storage SDK read
+    // (getDownloadURL, a client's files) stays in the backend layer.
+    for (const word of ['saveWorkerDoc', 'saveWorkerAssets', 'adoptSigned', "action: 'applied'"])
+      if (code.includes(word)) errs.push(`src/${f}: "${word}" — removed in documents plan N6`);
+    if (/\b(w|worker)\.docUrl\b/.test(code)) errs.push(`src/${f}: reads a token link (docUrl) — revoked in documents plan N6`);
+    if (f !== 'manager/WorkerCard.tsx' && /\bd\.url\b/.test(code)) errs.push(`src/${f}: reads a docs[] entry's link — only the worker card, for an entry with no file id (documents plan N6)`);
+    if (f === 'manager/WorkerCard.tsx' && !/if \(d\.fileId\)[^\n]*\n\s*else if \(d\.url\)/.test(code)) errs.push(`src/${f}: a docs[] entry's link opened before its file id (documents plan N6)`);
+    if (f !== 'lib/firestore-backend.ts' && /getDownloadURL|getBytes\(|getBlob\(/.test(code)) errs.push(`src/${f}: a Storage read outside the backend layer — a worker's file opens through the server (documents plan N6)`);
   }
   const fb = JSON.parse(fs.readFileSync(path.join(ROOT, 'firebase.json'), 'utf8'));
   if (fb.hosting.public !== 'dist') errs.push(`firebase.json: hosting.public is "${fb.hosting.public}", must be "dist"`);

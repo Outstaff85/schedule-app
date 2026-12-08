@@ -324,3 +324,18 @@ def test_a_firm_s_folder_carries_its_tenant_id_and_is_frozen_at_its_first_write(
     # a worker of the other, same-named firm never lands in this firm's folder
     _delete(db, b, CTR)
     assert _archived(b) and not [k for k in b.store if k.startswith("archive/") and not k.startswith("archive/Odinson Ltd (t1)/")]
+
+
+def test_a_moved_worker_archived_after_its_staged_pages_went_takes_the_copies():
+    """A move to another firm signs on pages staged under firmSeal/frozen/transfers/<id>/pages/; once done they are
+    deleted (documents plan N6), and the archive takes the new worker's own copies of the same bytes."""
+    db, b = _world()
+    staged = f"tenants/{T}/firmSeal/frozen/transfers/m1/pages/1-0-id_front.jpg"
+    move = dict(REQ, _id="m1abcdef", toTenant=T, newWorkerId="w1", frozen={"pages": [{"fileId": staged, "sha256": "x", "kind": "id_front"}]})
+    copy = W + "/pages/1-0-id_front-copy.jpg"
+    b.store[copy] = b.store[PAGE1]
+    worker = dict(WORKER, scanPages=[{"fileId": copy, "kind": "id_front", "primary": True}], movedFromOtherFirm=True)
+    assert staged not in b.store
+    assert _delete(db, b, CTR, worker, (move,)) == {"ok": True}
+    note = json.loads(b.store[BASE + "Contracts/2026-11-03 Hourly - Avi m1abcd.json"])
+    assert note["files"][-1]["from"] == [copy]

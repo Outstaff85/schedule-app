@@ -1,4 +1,4 @@
-"""The sign-in gate of fill_form_101 and scan_feedback (functions/gate.py):
+"""The sign-in gate of the functions/ codebase's functions (functions/gate.py `claims_of`):
 only a manager-side login with a valid ID token passes."""
 import importlib.util
 import pathlib
@@ -20,19 +20,20 @@ def bad_token(token):
 
 
 def test_no_token_is_turned_away():
-    assert gate.check({}, verify_as({"role": "superadmin"})) == (401, gate.E_SESSION)
-    assert gate.check({"Authorization": "Basic abc"}, verify_as({"role": "superadmin"})) == (401, gate.E_SESSION)
+    assert gate.claims_of({}, verify_as({"role": "superadmin"})) == (401, gate.E_SESSION, None)
+    assert gate.claims_of({"Authorization": "Basic abc"}, verify_as({"role": "superadmin"})) == (401, gate.E_SESSION, None)
+    assert not hasattr(gate, "check")  # the old two-value gate of fill_form_101's build is gone (documents plan N6)
 
 
 def test_a_bad_or_revoked_token_is_turned_away():
-    assert gate.check({"Authorization": "Bearer nope"}, bad_token) == (401, gate.E_SESSION)
+    assert gate.claims_of({"Authorization": "Bearer nope"}, bad_token) == (401, gate.E_SESSION, None)
 
 
 def test_manager_side_logins_pass():
     for role in ("superadmin", "tenant_admin", "staff", "hr"):
-        assert gate.check({"Authorization": "Bearer good-token"}, verify_as({"role": role})) == (None, None), role
+        assert gate.claims_of({"Authorization": "Bearer good-token"}, verify_as({"role": role})) == (None, None, {"role": role}), role
 
 
 def test_supplier_client_and_roleless_logins_are_refused():
     for claims in ({"role": "supplier"}, {"role": "client"}, {}, None):
-        assert gate.check({"Authorization": "Bearer good-token"}, verify_as(claims)) == (403, gate.E_ROLE), claims
+        assert gate.claims_of({"Authorization": "Bearer good-token"}, verify_as(claims)) == (403, gate.E_ROLE, None), claims

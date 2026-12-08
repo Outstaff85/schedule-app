@@ -26,6 +26,10 @@ on the bucket, which this way never has to be made by hand.
 
 A fileId is the object's path, tenants/<tenantId>/workers/...; only a path in
 the caller's own firm is accepted (a superadmin's: the firm it is viewing).
+Reading (loadWorkerPages, loadWorkerAssets) needs the Workers right (the owner, a
+superadmin, staff / hr with 'workers' — storage.rules workersReader, documents plan
+N6), and each reads only its own kind (pages/ and signature/; the sidecar's assets/
+JSON); deleting needs Workers and Edit workers.
 An HR login limited to its own workers (claim own) reaches only the files of
 workers whose hrId is its uid (worker_hr(workerId) -> hrId, from main.py).
 
@@ -83,8 +87,23 @@ def _page_path_ok(path):
     return len(parts) == 6 and parts[4] in ("pages", "signature")
 
 
+def _assets_path_ok(path):
+    """The old sidecar: tenants/<t>/workers/<w>/assets/<file>.json."""
+    parts = path.split("/")
+    return len(parts) == 6 and parts[4] == "assets" and parts[5].lower().endswith(".json")
+
+
 def _media_type(path):
     return "image/png" if path.lower().endswith(".png") else "image/jpeg"
+
+
+def _workers_reader(caller):
+    """The Workers right (the Workers tab): who may read a worker's pages, signature and old sidecar — the same rule as
+    storage.rules `workersReader` (documents plan N6), so the server path is no way around it."""
+    role = caller.get("role")
+    if role in ("superadmin", "tenant_admin"):
+        return True
+    return role in ("staff", "hr") and "workers" in (caller.get("rights") or set())
 
 
 def _workers_writer(caller):
@@ -119,6 +138,8 @@ def run(bucket, caller, body, worker_hr=None, signed_lookup=None, keep=None):
                 return False
         return True
 
+    if action in ("loadWorkerPages", "loadWorkerAssets") and not _workers_reader(caller):
+        return {"error": E_NO_RIGHT}
     if action == "loadWorkerPages":
         ids = body.get("fileIds")
         if not isinstance(ids, list) or not ids:
@@ -141,7 +162,7 @@ def run(bucket, caller, body, worker_hr=None, signed_lookup=None, keep=None):
     path = str(body.get("fileId") or "")
     if not path:
         return {"error": E_NO_FILE}
-    if not allowed(path):
+    if not allowed(path) or (action == "loadWorkerAssets" and not _assets_path_ok(path)):
         return {"error": E_NOT_FIRM}
     blob = bucket.blob(path)
     if action == "deleteWorkerDoc":
