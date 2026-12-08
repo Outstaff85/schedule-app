@@ -1,5 +1,5 @@
 """The automatic cycle's core (scripts/scan-train/loop.py; docs/scan-training.md → The automatic cycle): the night window
-and the calendar (Friday nights only, once a week; a missed Friday waiting for the next one, a Friday that found nothing
+and the calendar (Saturday nights only, once a week; a missed Saturday waiting for the next one, a Saturday that found nothing
 due used up), "due" read by the bell's own rules, which models a cycle trains, the steps in order with their output in the
 cycle's log, a cycle stopped at 09:00 going on the next night at the step it stopped in (a training with --resume), a
 step failing twice ending the cycle with clean.py, part 4's commands skipped when this gen has none, the decision (every
@@ -38,34 +38,35 @@ def test_imports_without_parts_two_and_three():
 # ---------- the night window and the calendar ----------
 
 def test_the_night_window():
-    assert not loop.in_window(T(2026, 10, 23, 0, 59))
-    assert loop.in_window(T(2026, 10, 23, 1, 0))
-    assert loop.in_window(T(2026, 10, 23, 8, 59))
-    assert not loop.in_window(T(2026, 10, 23, 9, 0))
-    assert loop.window_end(T(2026, 10, 23, 3, 30)) == T(2026, 10, 23, 9, 0)
+    assert not loop.in_window(T(2026, 10, 24, 0, 59))
+    assert loop.in_window(T(2026, 10, 24, 1, 0))
+    assert loop.in_window(T(2026, 10, 24, 8, 59))
+    assert not loop.in_window(T(2026, 10, 24, 9, 0))
+    assert loop.window_end(T(2026, 10, 24, 3, 30)) == T(2026, 10, 24, 9, 0)
 
 
 def test_the_calendar():
-    fri, sat, sun, mon, wed, thu = D(2026, 10, 23), D(2026, 10, 24), D(2026, 10, 25), D(2026, 10, 26), D(2026, 10, 28), D(2026, 10, 29)
-    fri2, fri3 = D(2026, 10, 30), D(2026, 11, 6)
-    assert fri.weekday() == fri2.weekday() == fri3.weekday() == 4
-    # no history: Friday nights only (owner, 2026-12-06: once a week)
-    assert loop.may_start(fri) and loop.may_start(fri2)
-    assert not any(loop.may_start(d) for d in (sat, sun, mon, D(2026, 10, 27), wed, thu))
-    # a cycle started on a Friday: no other night of that week, the next Friday may
-    assert not any(loop.may_start(d, fri) for d in (sat, sun, mon, D(2026, 10, 27), wed, thu))
-    assert loop.may_start(fri2, fri)
-    # two Fridays in a row both may start (no gap rule)
-    assert loop.may_start(fri2, fri) and loop.may_start(fri3, fri2)
-    # a missed Friday (the PC off, a cycle still running): not moved on to Saturday or later — it waits for the next Friday
-    last = D(2026, 10, 16)
-    assert not any(loop.may_start(d, last) for d in (sat, sun, mon, wed, thu))
-    assert loop.next_start(sat, last) == fri2
-    # a Friday that found nothing due used its slot: the same night twice no, the next check is the next Friday
-    assert not loop.may_start(fri, fri)
-    assert loop.next_start(fri, fri) == fri2
-    assert loop.may_start(fri2, "2026-10-23") and not loop.may_start(fri, "2026-10-23")
+    sat, sun, mon, tue, wed, thu, fri = (D(2026, 10, 24 + i) for i in range(7))
+    sat2, sat3 = D(2026, 10, 31), D(2026, 11, 7)
+    assert sat.weekday() == sat2.weekday() == sat3.weekday() == 5
+    # no history: Saturday nights only (owner, 2026-12-08: once a week, Saturday after 01:00)
+    assert loop.may_start(sat) and loop.may_start(sat2)
+    assert not any(loop.may_start(d) for d in (sun, mon, tue, wed, thu, fri))
+    # a cycle started on a Saturday: no other night of that week, the next Saturday may
+    assert not any(loop.may_start(d, sat) for d in (sun, mon, tue, wed, thu, fri))
+    assert loop.may_start(sat2, sat)
+    # two Saturdays in a row both may start (no gap rule)
+    assert loop.may_start(sat2, sat) and loop.may_start(sat3, sat2)
+    # a missed Saturday (the PC off): not moved on to Sunday or later — it waits for the next Saturday
+    last = D(2026, 10, 17)
+    assert not any(loop.may_start(d, last) for d in (sun, mon, wed, fri))
+    assert loop.next_start(sun, last) == sat2
+    # a Saturday that found nothing due used its slot: the same night twice no, the next check is the next Saturday
+    assert not loop.may_start(sat, sat)
+    assert loop.next_start(sat, sat) == sat2
+    assert loop.may_start(sat2, "2026-10-24") and not loop.may_start(sat, "2026-10-24")
     assert not hasattr(loop, "GAP_DAYS")
+
 
 
 # ---------- due, the plan ----------
@@ -161,44 +162,44 @@ def make(work, clock, runner, stats=due_edges, delivered=None, sent=None, now_mo
 
 
 def test_outside_the_window_and_not_tonight(work):
-    clock = Clock(T(2026, 10, 23, 9, 30))
+    clock = Clock(T(2026, 10, 24, 9, 30))
     r = Runner(clock)
     assert make(work, clock, r).run() == "outside"
-    clock.t = T(2026, 10, 24, 1, 0)   # a Saturday, no history
+    clock.t = T(2026, 10, 25, 1, 0)   # a Sunday, no history
     assert make(work, clock, r).run() == "not-tonight"
     assert r.calls == []
 
 
 def test_not_due_is_reported_once_a_night(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
     r = Runner(clock)
     assert make(work, clock, r, stats=dict, sent=sent).run() == "not-due"
     assert make(work, clock, r, stats=dict, sent=sent, now_mode=True).run() == "not-due"   # a manual check the same night
     assert [s["state"] for s in sent] == ["not-due"] and r.calls == []
     st = loop.read_state()
-    assert st["lastNight"] == "2026-10-23" and "lastStart" not in st
-    clock.t = T(2026, 10, 24, 1, 0)   # Saturday: Friday's slot was used by the check
+    assert st["lastNight"] == "2026-10-24" and "lastStart" not in st
+    clock.t = T(2026, 10, 25, 1, 0)   # Sunday: Saturday's slot was used by the check
     assert make(work, clock, r, stats=due_edges, sent=sent).run() == "not-tonight"
 
 
 def test_a_scheduled_not_due_night_uses_its_slot_a_manual_one_does_not(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 30)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 30)), []
     r = Runner(clock)
-    assert make(work, clock, r, stats=dict, sent=sent).run() == "not-due"   # the scheduled check: Friday used
-    assert loop.read_state()["lastNight"] == "2026-10-23"
-    clock.t = T(2026, 10, 30, 0, 30)   # the next Friday 00:30, a manual check before the night's run
+    assert make(work, clock, r, stats=dict, sent=sent).run() == "not-due"   # the scheduled check: Saturday used
+    assert loop.read_state()["lastNight"] == "2026-10-24"
+    clock.t = T(2026, 10, 31, 0, 30)   # the next Saturday 00:30, a manual check before the night's run
     assert make(work, clock, r, stats=dict, sent=sent, now_mode=True).run() == "not-due"
-    assert loop.read_state()["lastNight"] == "2026-10-23"
-    clock.t = T(2026, 10, 30, 1, 0)   # the night's own run still may start
+    assert loop.read_state()["lastNight"] == "2026-10-24"
+    clock.t = T(2026, 10, 31, 1, 0)   # the night's own run still may start
     assert make(work, clock, r, sent=sent).run() == "rejected"
     st = loop.read_state()
-    assert st["lastNight"] == st["lastStart"] == "2026-10-30"
+    assert st["lastNight"] == st["lastStart"] == "2026-10-31"
 
 
 def test_counters_that_cannot_be_read_are_said_and_tried_again(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
     r = Runner(clock)
-    loop.write_state({"lastNight": "2026-10-16", "lastStart": "2026-10-16"})   # the last cycle: the Friday before
+    loop.write_state({"lastNight": "2026-10-17", "lastStart": "2026-10-17"})   # the last cycle: the Saturday before
 
     def offline():
         raise OSError("no network")
@@ -206,14 +207,14 @@ def test_counters_that_cannot_be_read_are_said_and_tried_again(work):
     assert make(work, clock, r, stats=offline, sent=sent).run() == "unreadable"   # once a night
     assert [s["state"] for s in sent] == ["failed"] and sent[0]["needsOwner"] and r.calls == []
     assert set(sent[0]) == {"id", "startedAt", "finishedAt", "state", "due", "models", "version", "branch", "prUrl", "notes", "needsOwner", "log"}
-    clock.t = T(2026, 10, 24, 1, 0)   # Saturday: a missed Friday is not moved on
+    clock.t = T(2026, 10, 25, 1, 0)   # Sunday: a missed Saturday is not moved on
     assert make(work, clock, r, sent=sent).run() == "not-tonight"
-    clock.t = T(2026, 10, 30, 1, 0)   # the next Friday: the slot was not used, it tries again
+    clock.t = T(2026, 10, 31, 1, 0)   # the next Saturday: the slot was not used, it tries again
     assert make(work, clock, r, sent=sent).run() == "rejected"
 
 
 def test_an_error_of_the_loop_itself_ends_the_cycle_with_its_report(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
 
     def on_step(argv):
         if argv[1:3] == ["gen", "real"]:
@@ -226,7 +227,7 @@ def test_an_error_of_the_loop_itself_ends_the_cycle_with_its_report(work):
 
 
 def test_a_whole_cycle_published(work):
-    clock, sent, delivered = Clock(T(2026, 10, 23, 1, 0)), [], []
+    clock, sent, delivered = Clock(T(2026, 10, 24, 1, 0)), [], []
 
     def on_step(argv):
         if argv[0] == "exam.py":
@@ -266,11 +267,11 @@ def test_a_whole_cycle_published(work):
     # the build and the mix with gen mine's leftovers come next cycle; gen mine's focus kept past clean.py
     assert (work / "loop" / "mine" / "focus.json").exists()
     st = loop.read_state()
-    assert st["cycle"] is None and st["last"]["state"] == "published" and st["lastStart"] == "2026-10-23"
+    assert st["cycle"] is None and st["last"]["state"] == "published" and st["lastStart"] == "2026-10-24"
 
 
 def test_the_next_cycle_draws_with_the_focus_and_the_hard_pool(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     keep = work / "loop" / "mine"
     (keep / "hard").mkdir(parents=True)
     (keep / "focus.json").write_text("{}")
@@ -284,7 +285,7 @@ def test_the_next_cycle_draws_with_the_focus_and_the_hard_pool(work):
 
 
 def test_doctype_only_trains_no_edges(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     fb = loop.feedback()
     r = Runner(clock)
     make(work, clock, r, stats=lambda: {"doctypesSince": {k: fb.DOCTYPE_AT for k in fb.DOCTYPES}}).run()
@@ -294,7 +295,7 @@ def test_doctype_only_trains_no_edges(work):
 
 
 def test_waiting_for_the_golden_set(work):
-    clock, sent, delivered = Clock(T(2026, 10, 23, 1, 0)), [], []
+    clock, sent, delivered = Clock(T(2026, 10, 24, 1, 0)), [], []
 
     def on_step(argv):
         if argv[0] == "exam.py":
@@ -308,14 +309,14 @@ def test_waiting_for_the_golden_set(work):
 
 
 def test_rejected_cleans(work):
-    clock, delivered = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, delivered = Clock(T(2026, 10, 24, 1, 0)), []
     r = Runner(clock)
     assert make(work, clock, r, delivered=delivered).run() == "rejected"
     assert delivered == [] and names(r.calls)[-1] == "clean.py"
 
 
 def test_paused_at_nine_and_resumed_the_next_night(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
     state = {"stopped": False}
 
     def outcome(argv):
@@ -323,7 +324,7 @@ def test_paused_at_nine_and_resumed_the_next_night(work):
             state["stopped"] = True
             (work / "checkpoints").mkdir(exist_ok=True)
             (work / "checkpoints" / "edges-lite.onnx.pt").write_bytes(b"epoch 3")   # saved after an epoch
-            clock.t = T(2026, 10, 23, 9, 0)
+            clock.t = T(2026, 10, 24, 9, 0)
             return "stopped", 1
         return "ok", 0
     r = Runner(clock, outcome=outcome)
@@ -331,8 +332,11 @@ def test_paused_at_nine_and_resumed_the_next_night(work):
     assert sent[-1]["state"] == "paused" and loop.read_state()["cycle"]["current"] == "train_edges_lite"
     assert not sent[-1]["models"]["edges"]["trained"]
     n = len(r.calls)
-    # a Saturday night: the unfinished cycle goes on whatever the day, at the step it stopped in, with --resume
-    clock.t = T(2026, 10, 24, 1, 0)
+    # a Sunday night: nothing runs — the unfinished cycle waits for the next Saturday (owner, 2026-12-08: Saturdays only)
+    clock.t = T(2026, 10, 25, 1, 0)
+    assert make(work, clock, r, sent=sent).run() == "not-tonight" and len(r.calls) == n
+    # the next Saturday night: it goes on at the step it stopped in, with --resume
+    clock.t = T(2026, 10, 31, 1, 0)
     assert make(work, clock, r, sent=sent).run() == "rejected"
     rest = r.calls[n:]
     mix = str(work / "models" / "edges")
@@ -344,7 +348,7 @@ def test_paused_at_nine_and_resumed_the_next_night(work):
 
 
 def test_the_second_edges_model_is_not_resumed_from_an_old_checkpoint(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     (work / "checkpoints").mkdir()
     old = work / "checkpoints" / "edges.onnx.pt"
     old.write_bytes(b"the published run")
@@ -356,12 +360,12 @@ def test_the_second_edges_model_is_not_resumed_from_an_old_checkpoint(work):
         if argv[0] == "train.py" and not state["stopped"]:
             state["stopped"] = True
             (work / "checkpoints" / "edges-lite.onnx.pt").write_bytes(b"epoch 2")
-            clock.t = T(2026, 10, 23, 9, 0)
+            clock.t = T(2026, 10, 24, 9, 0)
             return "stopped", 1
         return "ok", 0
     r = Runner(clock, outcome=outcome)
     make(work, clock, r).run()
-    clock.t = T(2026, 10, 24, 1, 0)
+    clock.t = T(2026, 10, 31, 1, 0)
     make(work, clock, r).run()
     trains = [a for a in r.calls if a[0] == "train.py"]
     assert "--resume" in trains[1] and "--models" in trains[1] and "edges-lite.onnx" in trains[1]
@@ -369,25 +373,25 @@ def test_the_second_edges_model_is_not_resumed_from_an_old_checkpoint(work):
 
 
 def test_a_training_stopped_before_its_first_epoch_starts_again_without_resume(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     state = {"stopped": False}
 
     def outcome(argv):
         if argv[0] == "train.py" and not state["stopped"]:
             state["stopped"] = True
-            clock.t = T(2026, 10, 23, 9, 0)
+            clock.t = T(2026, 10, 24, 9, 0)
             return "stopped", 1
         return "ok", 0
     r = Runner(clock, outcome=outcome)
     make(work, clock, r).run()
-    clock.t = T(2026, 10, 24, 1, 0)
+    clock.t = T(2026, 10, 31, 1, 0)
     n = len(r.calls)
     make(work, clock, r).run()
     assert "--resume" not in r.calls[n]
 
 
 def test_a_step_failing_twice_ends_the_cycle(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
     r = Runner(clock, outcome=lambda argv: ("failed", 1) if argv[1:3] == ["gen", "real"] else ("ok", 0))
     assert make(work, clock, r, sent=sent).run() == "failed"
     assert names(r.calls) == ["pull.py", "pull_doctypes.py", "pull_templates.py", "gen real", "gen real", "clean.py"]
@@ -396,7 +400,7 @@ def test_a_step_failing_twice_ends_the_cycle(work):
 
 
 def test_a_failure_then_a_success_counts_from_zero(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     seen = {"n": 0}
 
     def outcome(argv):
@@ -409,7 +413,7 @@ def test_a_failure_then_a_success_counts_from_zero(work):
 
 
 def test_part_fours_commands_skipped_when_missing(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     r = Runner(clock, outcome=lambda argv: ("missing", 2) if argv[1:3] in (["gen", "tune"], ["gen", "ablate"]) or argv[1:4] == ["gen", "bg", "fetch"]
                else ("ok", 0))
     assert make(work, clock, r).run() == "rejected"
@@ -417,12 +421,12 @@ def test_part_fours_commands_skipped_when_missing(work):
     assert steps["state"] == "rejected"
     # a missing command of any other step is a failure
     r = Runner(clock, outcome=lambda argv: ("missing", 2) if argv[1:3] == ["gen", "real"] else ("ok", 0))
-    clock.t = T(2026, 10, 30, 1, 0)
+    clock.t = T(2026, 10, 31, 1, 0)
     assert make(work, clock, r).run() == "failed"
 
 
 def test_exam_sets_drawn_only_when_missing(work):
-    clock = Clock(T(2026, 10, 23, 1, 0))
+    clock = Clock(T(2026, 10, 24, 1, 0))
     for folder in ("edges-s7-n300-exam", "cuts-s7-n300-exam"):   # drawn to the end: run.json written
         (work / "gen" / "runs" / folder).mkdir(parents=True)
         (work / "gen" / "runs" / folder / "run.json").write_text("{}")
@@ -437,7 +441,7 @@ def test_exam_sets_drawn_only_when_missing(work):
 
 
 def test_the_delivery_is_never_run_twice(work):
-    clock, sent = Clock(T(2026, 10, 23, 1, 0)), []
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
 
     def on_step(argv):
         if argv[0] == "exam.py":
@@ -453,7 +457,7 @@ def test_the_delivery_is_never_run_twice(work):
     with pytest.raises(KeyboardInterrupt):
         lp.run()
     delivered = []
-    clock.t = T(2026, 10, 24, 1, 0)
+    clock.t = T(2026, 10, 31, 1, 0)
     assert make(work, clock, r, sent=sent, delivered=delivered).run() == "failed"
     assert delivered == [] and any("interrupted" in n for n in sent[-1]["needsOwner"])
 
@@ -462,14 +466,14 @@ def test_the_default_parts_are_imported_lazily(work, monkeypatch):
     got = []
     monkeypatch.setitem(sys.modules, "loop_deliver", types.SimpleNamespace(deliver=lambda m, r, d: got.append(("deliver", m, d)) or {}))
     monkeypatch.setitem(sys.modules, "loop_report", types.SimpleNamespace(send=lambda r: got.append(("send", r["state"]))))
-    lp = loop.Loop(clock=Clock(T(2026, 10, 23, 1, 0)), runner=Runner(None), stats=dict, out=lambda m: None)
+    lp = loop.Loop(clock=Clock(T(2026, 10, 24, 1, 0)), runner=Runner(None), stats=dict, out=lambda m: None)
     lp.deliver(["edges"], {})
     lp.send({"state": "not-due"})
     assert got == [("deliver", ["edges"], False), ("send", "not-due")]
 
 
 def test_dry_run_runs_nothing_and_keeps_the_state(work):
-    clock, delivered = Clock(T(2026, 10, 23, 12, 0)), []
+    clock, delivered = Clock(T(2026, 10, 24, 12, 0)), []
     r = Runner(clock)
     lp = loop.Loop(clock=clock, runner=r, stats=due_edges, deliver=lambda m, rep, d: delivered.append(d) or {},
                    send=lambda rep: pytest.fail("a dry run sends no report"), now_mode=True, dry=True, out=lambda m: None)
@@ -515,7 +519,7 @@ def test_install_builds_the_task(monkeypatch):
     cmd = calls[0]
     assert cmd[0] == "powershell" and "-NonInteractive" in cmd
     script = cmd[-1]
-    assert "-Daily -At 01:00" in script and "-WakeToRun" in script and "-Priority 7" in script
+    assert "-Weekly -DaysOfWeek Saturday -At 01:00" in script and "-WakeToRun" in script and "-Priority 7" in script
     assert "New-TimeSpan -Hours 8 -Minutes 5" in script and "-LogonType Interactive" in script
     assert "'OutStaff scan-train loop'" in script and str(HERE / "loop.py") in script and " run'" in script
     assert "Password" not in script
@@ -592,7 +596,7 @@ def test_a_smoke_run_draws_small_trains_one_epoch_and_keeps_its_own_state(monkey
 
 
 def test_an_exam_set_stopped_while_drawn_is_drawn_again(work):
-    """An exam set is there only once gen build wrote its run.json (last): the 2026-11-02 smoke run was stopped inside
+    """An exam set is there only once gen build wrote its run.json (last): the 2026-11-03 smoke run was stopped inside
     exam_cuts, went on with the half-drawn folder taken as there, and train_he failed on it ("not an exam run")."""
     steps = {name: argv for name, _, argv, _ in loop.STEPS}
     c = {"id": "c1", "seed": 11}
