@@ -326,6 +326,9 @@ export type WorkerBridge = {
   /** Download data (docs/workers.md → Download data): the parts picked, put together by `worker_docs` — Form 101's values
    * (`form101Payload`, the firm's profile refreshed first) sent when it is picked — and the PDF opened; what it holds */
   downloadData(workerId: string, include: DownloadInclude): Promise<Omit<WorkerPdf, 'blob'>>;
+  /** The picked workers' Form 101s or contracts, each saved as its own file under the worker's name (the Workers
+   *  list's Select → Download); `onProgress` after each. */
+  downloadMany(workerIds: string[], kind: 'form101' | 'contract', onProgress?: (done: number, total: number) => void): Promise<{ saved: number; none: string[]; failed: string[] }>;
   /** whether this login sees pay (`canSeePay`): a contract may hold pay, so without it the contract is left out */
   seesPay(): boolean;
   /** the worker's latest sign request (`signRequestOf`), and reading them again */

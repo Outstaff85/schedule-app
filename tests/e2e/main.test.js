@@ -3056,6 +3056,24 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(wp.onePage && wp.hoursStatus && wp.edit, 'worker card: one page — no Info / Docs / Hours switch; the facts, the Documents and Hours sent boxes and the documents box all on it; one Edit button ' + JSON.stringify({onePage: wp.onePage, hoursStatus: wp.hoursStatus, edit: wp.edit}));
   ok(wp.menu === 'Edit,Open card,Pay,Punch link,Delete' && wp.pendingHidden && wp.stillThere && wp.undone && wp.leftOut && wp.notYet && wp.deleted, 'workers: Delete never asks — Undo keeps the worker, otherwise it is removed after 5 s ' + JSON.stringify(wp));
   ok(wp.selHead && wp.selOn && wp.sel === '1 selected' && wp.vac, 'workers: a Select button, boxes only after it; a tick, the bulk bar sets Vacation and Select ends ' + JSON.stringify({selHead: wp.selHead, selOn: wp.selOn, sel: wp.sel, vac: wp.vac}));
+  // Select → Download → Form 101: each picked worker's Form 101 saved as its own file under the worker's name (owner, 2026-12-08).
+  await p.evaluate(() => { window.__saved = []; window.__origClick3 = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick3.call(this); }; });
+  await p.click(wsel + ' button:has-text("Select")'); await sleep(100);
+  await p.click('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [role="button"]', {position: {x: 30, y: 14}}); await sleep(100);
+  await p.click('[data-testid="sel-download"]'); await sleep(150);
+  await p.click('[data-testid="sel-download-form101"]');
+  const bulkOk = await waitFor(p, () => window.__saved.length === 1, 60000);
+  const bulk = await p.evaluate(async () => {
+    const r = {names: window.__saved.map(x => x.name)};
+    const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
+    r.pdf = new TextDecoder().decode(new Uint8Array(buf).slice(0, 5)) === '%PDF-';
+    HTMLAnchorElement.prototype.click = window.__origClick3;
+    r.ended = !document.querySelector('[data-testid="select-bar"]');
+    return r;
+  });
+  ok(bulkOk && bulk.pdf && bulk.names.length === 1 && / - Form 101\.pdf$/.test(bulk.names[0]) && /Avi/.test(bulk.names[0]) && bulk.ended,
+    "workers: Select → Download → Form 101 saves each picked worker's Form 101 as its own file under the worker's name " + JSON.stringify(bulk));
   // One look for every name on the list (owner, 2026-10-27): a name all in Latin capitals is drawn a little smaller, a
   // Hebrew one a little larger, so the letters stand the same height (Plate nameScale).
   const nm = await p.evaluate(async () => {
