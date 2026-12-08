@@ -9,6 +9,7 @@
 // findScanFields over the bridge). The fields stay mounted while their
 // section is closed, so every save reads them all.
 import * as React from 'react';
+import { f101, f101Dir, f101Hebrew, f101Opts } from './worker-labels';
 import { useForm, useWatch } from 'react-hook-form';
 import {
   IconAlertCircle, IconAlertTriangle, IconBriefcase, IconCalendar, IconCheck, IconChevronDown, IconChevronUp, IconClipboardText, IconDeviceFloppy,
@@ -104,7 +105,7 @@ function Seg({ id, value, onChange, opts, mark, onPointerDown }: { id: string; v
   return (
     <ToggleGroup id={id} type="single" value={value} onValueChange={v => { if (v) onChange(v); }} data-value={value} data-scan={mark} onPointerDownCapture={onPointerDown}
       className={cn('flex-wrap', mark && markClass(mark))}>
-      {opts.map(([v, l]) => <ToggleGroupItem key={v} value={v} data-v={v} dir="rtl" className="h-auto min-h-[31px] py-1">{l}</ToggleGroupItem>)}
+      {opts.map(([v, l]) => <ToggleGroupItem key={v} value={v} data-v={v} dir={f101Dir()} className="h-auto min-h-[31px] py-1">{l}</ToggleGroupItem>)}
     </ToggleGroup>
   );
 }
@@ -235,7 +236,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
     if (!m || m.prev == null) return;
     set(key as FormKey, m.prev); setMark(key, null);
   };
-  const shown = (key: string, val: string) => key === 'docSex' ? SEX_LABELS[val] || '' : val;
+  const shown = (key: string, val: string) => key === 'docSex' ? f101(SEX_LABELS[val]) : val;
 
   // A scan field: its frame, a tap that searches / reads again, typing clears the mark.
   const scanProps = (key: string) => {
@@ -330,11 +331,11 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const summary = (vals: (string | undefined)[]) => vals.filter(Boolean).slice(0, 3).map(s => (s!.length > 32 ? s!.slice(0, 30) + '…' : s)).join(' · ') || tr('Not filled in');
   const missingIn = (keys: string[]) => keys.some(k => marks[k] && marks[k].k !== 'found');
   const colorOf = (keys: string[], vals: (string | undefined)[]) => missingIn(keys) ? 'var(--warn)' : vals.some(Boolean) ? 'var(--ok)' : 'var(--neutral)';
-  const personVals = [v.docGiven, v.docSurname, v.docId, v.docExpiry, SEX_LABELS[v.docSex], MARITAL_LABELS[v.maritalStatus], HEALTH_FUND_LABELS[v.healthFund], v.docDob, v.phone];
+  const personVals = [v.docGiven, v.docSurname, v.docId, v.docExpiry, f101(SEX_LABELS[v.docSex]), f101(MARITAL_LABELS[v.maritalStatus]), f101(HEALTH_FUND_LABELS[v.healthFund]), v.docDob, v.phone];
   const addrVals = [v.address, v.houseNumber, v.city];
   const clientName = (id: string) => info.clients.find(c => c.id === id)?.name;
   const workVals = [...clientIds.map(clientName), info.suppliers.find(s => s.id === v.supplierId)?.name, JOB_TYPES[v.jobType] ? tr(JOB_TYPES[v.jobType]) : '', fmtDMY(v.startDate), v.notes];
-  const f101Vals = [INCOME_LABELS[v.incomeType], OTHER_INCOME_LABELS[v.otherIncomeType], v.spouseGiven, v.spouseSurname];
+  const f101Vals = [f101(INCOME_LABELS[v.incomeType]), f101(OTHER_INCOME_LABELS[v.otherIncomeType]), v.spouseGiven, v.spouseSurname];
   const geo = clientIds.map(id => info.clients.find(c => c.id === id)).find(c => c && c.lat && c.lng);
   const spouseFilled = [v.spouseSurname, v.spouseGiven, v.spouseId, v.spouseDob].some(x => String(x || '').trim());
   const kidsN = children.filter(c => (c.name || c.idNo || c.dob || '').trim()).length;
@@ -373,30 +374,30 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
           <AccordionTrigger icon={<IconUser />} summary={summary(personVals)}>{tr('Person')}</AccordionTrigger>
           <AccordionContent {...body('person')} className="grid gap-2.5">
             <FieldRow>
-              {text('docGiven', { label: 'שם פרטי', placeholder: 'שם פרטי' })}
-              {text('docSurname', { label: 'שם משפחה', placeholder: 'שם משפחה' })}
+              {text('docGiven', { label: tr('שם פרטי'), placeholder: tr('שם פרטי') })}
+              {text('docSurname', { label: tr('שם משפחה'), placeholder: tr('שם משפחה') })}
             </FieldRow>
             <FieldRow>
-              {text('docId', { label: 'מספר ת.ז./דרכון', placeholder: 'ת.ז. / דרכון', hint: <>
+              {text('docId', { label: tr('מספר ת.ז./דרכון'), placeholder: tr('ת.ז. / דרכון'), hint: <>
                 {w.idChecksumOk === false && <Hint><IconAlertTriangle className="inline size-3" /> {tr('The number failed the check digit test — check it by hand')}</Hint>}
               </> })}
-              {text('docExpiry', { label: 'תוקף ת.ז./דרכון', placeholder: tr('DD/MM/YYYY'), date: true })}
+              {text('docExpiry', { label: tr('תוקף ת.ז./דרכון'), placeholder: tr('DD/MM/YYYY'), date: true })}
             </FieldRow>
-            <Field label="מין" hint={<ScanHint k="docSex" m={marks.docSex} />}>
-              <Seg id="wSex" value={v.docSex} onChange={pick('docSex')} opts={Object.entries(SEX_LABELS)} mark={choiceMark('docSex')} onPointerDown={choicePointer('docSex')} />
+            <Field label={tr('מין')} hint={<ScanHint k="docSex" m={marks.docSex} />}>
+              <Seg id="wSex" value={v.docSex} onChange={pick('docSex')} opts={f101Opts(SEX_LABELS)} mark={choiceMark('docSex')} onPointerDown={choicePointer('docSex')} />
             </Field>
             <FieldRow>
-              <Field label="מצב משפחתי">
-                <Choice id="wMaritalStatus" value={v.maritalStatus} empty="— לא נבחר —" opts={Object.entries(MARITAL_LABELS)}
+              <Field label={tr('מצב משפחתי')}>
+                <Choice id="wMaritalStatus" value={v.maritalStatus} empty={tr('— לא נבחר —')} opts={f101Opts(MARITAL_LABELS)}
                   onChange={val => { set('maritalStatus', val); if (val === 'marital_married') { setSpouseOpen(true); setOpen(o => (o.includes('form101') ? o : [...o, 'form101'])); } }} />
               </Field>
-              <Field label="קופת חולים">
-                <Choice id="wHealthFund" value={v.healthFund} empty="— לא נבחר —" opts={Object.entries(HEALTH_FUND_LABELS)} onChange={val => set('healthFund', val)} />
+              <Field label={tr('קופת חולים')}>
+                <Choice id="wHealthFund" value={v.healthFund} empty={tr('— לא נבחר —')} opts={f101Opts(HEALTH_FUND_LABELS)} onChange={val => set('healthFund', val)} />
               </Field>
             </FieldRow>
             <FieldRow>
-              {text('docDob', { label: 'תאריך לידה', placeholder: tr('DD/MM/YYYY'), date: true })}
-              {text('phone', { label: 'טלפון', placeholder: '+972...' })}
+              {text('docDob', { label: tr('תאריך לידה'), placeholder: tr('DD/MM/YYYY'), date: true })}
+              {text('phone', { label: tr('טלפון'), placeholder: '+972...' })}
             </FieldRow>
             {text('email', { label: tr('Email'), placeholder: 'name@example.com' })}
           </AccordionContent>
@@ -406,9 +407,9 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
           <AccordionTrigger icon={<IconHome />} summary={summary(addrVals)}>{tr('Address')}</AccordionTrigger>
           <AccordionContent {...body('address')}>
             <div className="grid grid-cols-[1.6fr_.8fr_1.3fr] gap-2.5 [&>*]:min-w-0">
-              {text('address', { label: 'רחוב', placeholder: 'רחוב' })}
-              {text('houseNumber', { label: 'מספר בית', placeholder: 'מס׳' })}
-              {text('city', { label: 'עיר', placeholder: 'עיר' })}
+              {text('address', { label: tr('רחוב'), placeholder: tr('רחוב') })}
+              {text('houseNumber', { label: tr('מספר בית'), placeholder: tr('מס׳') })}
+              {text('city', { label: tr('עיר'), placeholder: tr('עיר') })}
             </div>
           </AccordionContent>
         </AccordionItem>
@@ -448,7 +449,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               <Field label={tr('Line of work')}>
                 <Choice id="wJobType" value={v.jobType} empty={tr('— None —')} opts={Object.entries(JOB_TYPES).map(([k, l]) => [k, tr(l)] as [string, string])} onChange={val => set('jobType', val)} />
               </Field>
-              <Field label="תאריך תחילת עבודה">
+              <Field label={tr('תאריך תחילת עבודה')}>
                 <DatePicker id="wStartDate" value={v.startDate} onChange={val => set('startDate', val)} />
               </Field>
             </FieldRow>
@@ -461,7 +462,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
                 <div className="mt-2 grid gap-1.5" data-testid="editor-roster">
                   {roster.map((d, i) => (
                     <div key={i} className="grid grid-cols-[48px_1fr_1fr_1fr] items-center gap-1.5">
-                      <span className="text-center text-[11px] leading-tight text-ink-2">{tr(DAYS_EN[i])}<br /><span className="text-info">{DAYS_HE[i]}</span></span>
+                      <span className="text-center text-[11px] leading-tight text-ink-2">{tr(DAYS_EN[i])}{f101Hebrew() && <><br /><span className="text-info">{DAYS_HE[i]}</span></>}</span>
                       <Choice id={'wt' + i} value={d.type} opts={[['work', tr('Work')], ['off', tr('Day off')]]}
                         onChange={val => setRoster(r => r.map((x, j) => (j === i ? { ...x, type: val as 'work' | 'off' } : x)))} />
                       <Input type="time" id={'ws' + i} value={d.start || ''} disabled={d.type === 'off'} className={cn(d.type === 'off' && 'opacity-30')}
@@ -528,46 +529,46 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
           <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && (!hasForm101(w) || form101Signature(w) === false) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
           <AccordionContent {...body('form101')} className="grid gap-2.5">
             <div className="grid gap-2.5 min-[480px]:grid-cols-2 [&>*]:min-w-0">
-              <Field label="סוג הכנסה (טופס 101)"><Choice id="wIncomeType" value={v.incomeType} opts={Object.entries(INCOME_LABELS)} onChange={val => set('incomeType', val)} /></Field>
-              <Field label="הכנסה נוספת (טופס 101)"><Choice id="wOtherIncomeType" value={v.otherIncomeType} opts={Object.entries(OTHER_INCOME_LABELS)} onChange={val => set('otherIncomeType', val)} /></Field>
+              <Field label={tr('סוג הכנסה (טופס 101)')}><Choice id="wIncomeType" value={v.incomeType} opts={f101Opts(INCOME_LABELS)} onChange={val => set('incomeType', val)} /></Field>
+              <Field label={tr('הכנסה נוספת (טופס 101)')}><Choice id="wOtherIncomeType" value={v.otherIncomeType} opts={f101Opts(OTHER_INCOME_LABELS)} onChange={val => set('otherIncomeType', val)} /></Field>
             </div>
             <Hint tone="muted">{tr('Form 101 is built from these fields whenever it is opened or downloaded; it is kept only once signed.')}</Hint>
             <FieldRow>
               <Button size="sm" className="justify-between" aria-expanded={spouseOpen} data-testid="editor-spouse-btn" onClick={() => setSpouseOpen(!spouseOpen)}>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap" dir="rtl"><IconHeart className="size-4" />בן/בת הזוג{spouseFilled && <IconCheck className="size-4 text-ok" data-testid="editor-spouse-filled" />}</span>{spouseOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap" dir={f101Dir()}><IconHeart className="size-4" />{tr('בן/בת הזוג')}{spouseFilled && <IconCheck className="size-4 text-ok" data-testid="editor-spouse-filled" />}</span>{spouseOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}
               </Button>
               <Button size="sm" className="justify-between" aria-expanded={kidsOpen} data-testid="editor-kids-btn" onClick={() => setKidsOpen(!kidsOpen)}>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap" dir="rtl"><IconMoodKid className="size-4" />ילדים{kidsN ? ` (${kidsN})` : ''}</span>{kidsOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap" dir={f101Dir()}><IconMoodKid className="size-4" />{tr('ילדים')}{kidsN ? ` (${kidsN})` : ''}</span>{kidsOpen ? <IconChevronUp className="size-4" /> : <IconChevronDown className="size-4" />}
               </Button>
             </FieldRow>
             <div className={cn('grid gap-2.5 rounded-[12px] border border-white/12 p-3', !spouseOpen && 'hidden')} data-testid="editor-spouse">
-              <b className="flex items-center gap-1.5 text-[13px]" dir="rtl"><IconHeart className="size-4" />פרטי בן/בת הזוג</b>
-              <FieldRow>{text('spouseSurname', { label: 'שם משפחה' })}{text('spouseGiven', { label: 'שם פרטי' })}</FieldRow>
-              <FieldRow>{text('spouseId', { label: 'מספר זהות / דרכון', inputMode: 'numeric' })}{text('spouseDob', { label: 'תאריך לידה', placeholder: tr('DD/MM/YYYY'), date: true })}</FieldRow>
-              <Field label="הכנסת בן/בת הזוג"><Seg id="wSpouseIncome" value={v.spouseIncome} onChange={val => set('spouseIncome', val)} opts={Object.entries(SPOUSE_INCOME_LABELS)} /></Field>
+              <b className="flex items-center gap-1.5 text-[13px]" dir={f101Dir()}><IconHeart className="size-4" />{tr('פרטי בן/בת הזוג')}</b>
+              <FieldRow>{text('spouseSurname', { label: tr('שם משפחה') })}{text('spouseGiven', { label: tr('שם פרטי') })}</FieldRow>
+              <FieldRow>{text('spouseId', { label: tr('מספר זהות / דרכון'), inputMode: 'numeric' })}{text('spouseDob', { label: tr('תאריך לידה'), placeholder: tr('DD/MM/YYYY'), date: true })}</FieldRow>
+              <Field label={tr('הכנסת בן/בת הזוג')}><Seg id="wSpouseIncome" value={v.spouseIncome} onChange={val => set('spouseIncome', val)} opts={f101Opts(SPOUSE_INCOME_LABELS)} /></Field>
             </div>
             <div className={cn('grid gap-2 rounded-[12px] border border-white/12 p-3', !kidsOpen && 'hidden')} data-testid="editor-kids">
-              <b className="flex items-center gap-1.5 text-[13px]" dir="rtl"><IconMoodKid className="size-4" />ילדים (ספח)</b>
+              <b className="flex items-center gap-1.5 text-[13px]" dir={f101Dir()}><IconMoodKid className="size-4" />{tr('ילדים (ספח)')}</b>
               {children.map((c, i) => {
                 const upd = (k: keyof Child) => (e: React.ChangeEvent<HTMLInputElement>) => setChildren(list => list.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)));
                 return (
                   <div key={i} className="grid gap-1.5" data-testid="editor-child">
-                    <Field label="שם הילד/ה"><Input dir="auto" value={c.name || ''} onChange={upd('name')} /></Field>
+                    <Field label={tr('שם הילד/ה')}><Input dir="auto" value={c.name || ''} onChange={upd('name')} /></Field>
                     <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2 [&>*]:min-w-0">
-                      <Field label="ת.ז. / דרכון"><Input value={c.idNo || ''} onChange={upd('idNo')} /></Field>
-                      <Field label="תאריך לידה">
+                      <Field label={tr('ת.ז. / דרכון')}><Input value={c.idNo || ''} onChange={upd('idNo')} /></Field>
+                      <Field label={tr('תאריך לידה')}>
                         <DateInput value={c.dob || ''} onPick={val => setChildren(list => list.map((x, j) => (j === i ? { ...x, dob: val } : x)))}>
                           <Input placeholder={tr('DD/MM/YYYY')} value={c.dob || ''} onChange={upd('dob')} />
                         </DateInput>
                       </Field>
-                      <Button size="icon-sm" title="הסר" aria-label="הסר" onClick={() => setChildren(list => list.filter((_, j) => j !== i))}><IconTrash className="size-4" /></Button>
+                      <Button size="icon-sm" title={tr('הסר')} aria-label={tr('הסר')} onClick={() => setChildren(list => list.filter((_, j) => j !== i))}><IconTrash className="size-4" /></Button>
                     </div>
                   </div>
                 );
               })}
-              <Button size="sm" className="justify-self-start" dir="rtl" data-testid="editor-add-child" onClick={() => setChildren([...children, { name: '', idNo: '', dob: '' }])}><IconPlus className="size-4" />הוסף ילד/ה</Button>
+              <Button size="sm" className="justify-self-start" dir={f101Dir()} data-testid="editor-add-child" onClick={() => setChildren([...children, { name: '', idNo: '', dob: '' }])}><IconPlus className="size-4" />{tr('הוסף ילד/ה')}</Button>
             </div>
-            <Field label="חתימה">
+            <Field label={tr('חתימה')}>
               <SignaturePad ref={sig} initial={draftSig} className="max-w-[420px]" />
             </Field>
           </AccordionContent>

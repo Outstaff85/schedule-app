@@ -9,6 +9,7 @@
 // #firmModal; its Form 101 labels stay Hebrew. Editing a firm (its own, or a super-admin's) also
 // shows its signature and stamp (FirmSeal.tsx), saved on their own.
 import * as React from 'react';
+import { f101Dir } from './worker-labels';
 import {
   IconAlertTriangle, IconBrandWhatsapp, IconBuildingSkyscraper, IconRubberStamp, IconCash, IconCheck, IconLogout, IconPlayerPause, IconPlayerPlay, IconPlus,
 } from '@tabler/icons-react';
@@ -137,7 +138,7 @@ function OwnFirm({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }) {
         title={p.companyName || <span className="text-warn">{tr('Company name')} —</span>}
         sub={<span className="grid whitespace-normal">
           {p.companyNumber ? <span>{tr('Firm company number')}: {p.companyNumber}</span> : null}
-          <span>מספר תיק ניכויים: {v(p.deductionsFileNumber)}</span>
+          <span>{tr('מספר תיק ניכויים')}: {v(p.deductionsFileNumber)}</span>
           <span>{tr('Phone')}: {v(p.phone)}</span>
           {p.email ? <span>{tr('Email')}: {p.email}</span> : null}
           <span>{tr('Address')}: {v(addr)}</span>
@@ -247,7 +248,7 @@ export function FirmWindow({ api }: { api: ManagerBridge }) {
   return (
     <div className="grid gap-2.5" data-testid="firm-window" data-mode={mode}>
       <div className="modal-title" data-testid="firm-title">{title}</div>
-      <p className="-mt-1.5 text-[11px] leading-normal text-ink-3" dir="rtl">פרטים אלה מודפסים בחלק א׳ („פרטי המעסיק”) של כל טופס 101.</p>
+      <p className="-mt-1.5 text-[11px] leading-normal text-ink-3" dir={f101Dir()}>{tr('פרטים אלה מודפסים בחלק א׳ („פרטי המעסיק”) של כל טופס 101.')}</p>
       {mode === 'create' && (
         <>
           <Field label={tr('Owner name')} htmlFor="fOwnerName"><Input id="fOwnerName" autoComplete="off" maxLength={80} value={owner.name} onChange={e => setOwner(o => ({ ...o, name: e.target.value }))} /></Field>
@@ -257,20 +258,20 @@ export function FirmWindow({ api }: { api: ManagerBridge }) {
           </FieldRow>
         </>
       )}
-      <Field label="שם המעסיק" htmlFor="fCompanyName"><Input id="fCompanyName" value={f.companyName} onChange={e => set('companyName', e.target.value)} /></Field>
+      <Field label={tr('שם המעסיק')} htmlFor="fCompanyName"><Input id="fCompanyName" value={f.companyName} onChange={e => set('companyName', e.target.value)} /></Field>
       <FieldRow>
         <Field label={tr('Firm company number')} htmlFor="fCompanyNumber"><Input id="fCompanyNumber" maxLength={20} placeholder="512345678" value={f.companyNumber} onChange={e => set('companyNumber', e.target.value)} /></Field>
-        <Field label="מספר תיק ניכויים (8 ספרות)" htmlFor="fDeductions"><Input id="fDeductions" maxLength={8} inputMode="numeric" value={f.deductionsFileNumber} onChange={e => set('deductionsFileNumber', e.target.value)} /></Field>
+        <Field label={tr('מספר תיק ניכויים (8 ספרות)')} htmlFor="fDeductions"><Input id="fDeductions" maxLength={8} inputMode="numeric" value={f.deductionsFileNumber} onChange={e => set('deductionsFileNumber', e.target.value)} /></Field>
       </FieldRow>
       <FieldRow>
-        <Field label="טלפון" htmlFor="fPhone"><Input id="fPhone" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
+        <Field label={tr('טלפון')} htmlFor="fPhone"><Input id="fPhone" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
         <Field label={tr('Email')} htmlFor="fEmail"><Input id="fEmail" type="email" dir="ltr" maxLength={120} placeholder="office@example.com" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
       </FieldRow>
       <FieldRow>
-        <Field label="רחוב" htmlFor="fStreet"><Input id="fStreet" value={f.street} onChange={e => set('street', e.target.value)} /></Field>
-        <Field label="מספר בית" htmlFor="fStreetNumber"><Input id="fStreetNumber" value={f.streetNumber} onChange={e => set('streetNumber', e.target.value)} /></Field>
+        <Field label={tr('רחוב')} htmlFor="fStreet"><Input id="fStreet" value={f.street} onChange={e => set('street', e.target.value)} /></Field>
+        <Field label={tr('מספר בית')} htmlFor="fStreetNumber"><Input id="fStreetNumber" value={f.streetNumber} onChange={e => set('streetNumber', e.target.value)} /></Field>
       </FieldRow>
-      <Field label="עיר" htmlFor="fCity"><Input id="fCity" value={f.city} onChange={e => set('city', e.target.value)} /></Field>
+      <Field label={tr('עיר')} htmlFor="fCity"><Input id="fCity" value={f.city} onChange={e => set('city', e.target.value)} /></Field>
       {mode !== 'create' && info.tenantId && (
         <div data-testid="firm-seal-section">
           <FormSection className="mb-2 flex items-center gap-1.5 [&_svg]:size-4"><IconRubberStamp />{tr('Signature and stamp')}</FormSection>
