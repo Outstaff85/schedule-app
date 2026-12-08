@@ -107,12 +107,18 @@ jobs:
           key: lo-debs-noble-1
       - name: LibreOffice
         id: lo
+        timeout-minutes: 28
         run: |
           mkdir -p ~/lo-debs
           if ! which soffice; then
-            sudo apt-get update -q
+            # an apt mirror that stops answering hung this step for 43 min (2026-12-08): each try is cut at 8 min, 3 tries
             sudo cp ~/lo-debs/*.deb /var/cache/apt/archives/ 2>/dev/null || true
-            sudo apt-get install -y -q --no-install-recommends -o Acquire::Retries=3 libreoffice-writer-nogui fonts-dejavu-core
+            ok=
+            for i in 1 2 3; do
+              if sudo timeout 480 apt-get update -q && sudo timeout 480 apt-get install -y -q --no-install-recommends                    -o Acquire::Retries=3 -o Acquire::http::Timeout=30 libreoffice-writer-nogui fonts-dejavu-core; then ok=1; break; fi
+              echo "LibreOffice install try $i failed — again"; sleep 10
+            done
+            [ -n "$ok" ]
             cp /var/cache/apt/archives/*.deb ~/lo-debs/ 2>/dev/null || true
           fi
           echo "debs=$(ls ~/lo-debs/*.deb 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
