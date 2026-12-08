@@ -97,6 +97,9 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const clientOf = React.useMemo(() => new Map(snap.clients.map(c => [c.id, c])), [snap.clients]);
   const supplierOf = React.useMemo(() => new Map(snap.suppliers.map(s => [s.id, s])), [snap.suppliers]);
 
+  // every hook before the early return: a hook after it crashed the tab when the data came in after the first draw
+  const [dl, setDl] = React.useState<{ done: number; total: number } | null>(null);
+
   if (!snap.ready) return <Loading />;
 
   const can = snap.canEdit;
@@ -104,7 +107,6 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const pickView = (v: 'cards' | 'list') => { store('workersView', v); setView(v); if (v !== 'cards') sel.end(); };
   const toggleOpen = () => { store('workersFiltersOpen', open ? '' : '1'); setOpen(!open); };
 
-  const [dl, setDl] = React.useState<{ done: number; total: number } | null>(null);
   const downloadMany = async (kind: 'form101' | 'contract') => {
     const ids = [...sel.picked];
     setDl({ done: 0, total: ids.length });
