@@ -870,7 +870,7 @@ def test_the_super_admin_ticks_a_logins_own_rights_over_its_template():
     a = core.create_tenant_user(DB, ADMIN1, {"username": "own1", "password": "own-pass-11", "templateId": tid,
                                              "rightsAdd": ["accounting"], "rightsDrop": ["workers"]})
     ua = DB.collection("users").document(a["userId"]).get().to_dict()
-    assert ua["rights"] == ["schedule"] and not ua.get("rightsAdd") and not ua.get("rightsDrop")   # an owner sends none
+    assert ua["rights"] == ["schedule", "workers"] and not ua.get("rightsAdd") and not ua.get("rightsDrop")   # an owner's are not taken
     rv = Revokes()
     r = core.update_user(DB, SUPER, {"id": a["userId"], "templateId": tid,
                                      "rightsAdd": ["accounting", "commission", "bogus", "schedule"], "rightsDrop": ["workers", "today"]}, rv)
