@@ -45,7 +45,9 @@ def spare_cores(n):
     return keep, max(1, n - 2)
 
 
-RESERVE = 0.2   # the share of the free memory a drawing run leaves to the system and the owner's own work (owner, 2026-10-25)
+RESERVE = 0.2   # the share of ALL the PC's memory every run leaves free for the system and the owner's own work (owner, 2026-12-08)
+IMPORT_GB = 1.4   # what a started process commits just by its imports before it draws anything: albumentations pulls in torch
+                  # and its CUDA libraries, 1.35 GB measured 2026-12-08 (a cycle's edges build failed with WinError 1455 without it)
 
 
 def memory():
@@ -73,22 +75,34 @@ def memory():
         return None, None
 
 
+def usable(reserve=RESERVE):
+    """Bytes a run may still take: the free memory less reserve × ALL the PC's memory (owner, 2026-12-08: 20 % of the
+    total always stays free). None when the memory cannot be read."""
+    free, total = memory()
+    if not free or not total:
+        return None
+    return max(0, free - int(total * reserve))
+
+
 def memory_jobs(jobs, per_process_gb, reserve=RESERVE):
-    """The processes a drawing run starts, cut to what the free memory holds (owner, 2026-10-25: a cuts build of
-    15 processes, ~1.5 GB each, ran the PC out of memory): free × (1 − reserve) / per process, at least 1 and at
-    most jobs. Unknown memory: jobs as asked."""
-    free, _ = memory()
-    if not free or per_process_gb <= 0:
+    """The processes a run starts, cut to what the memory holds (owner, 2026-10-25: a cuts build of 15 processes,
+    ~1.5 GB each, ran the PC out of memory): (free − reserve × total) / per process, at least 1 and at most jobs.
+    Unknown memory: jobs as asked."""
+    room = usable(reserve)
+    if room is None or per_process_gb <= 0:
         return jobs
-    fits = int(free * (1 - reserve) / (per_process_gb * 2 ** 30))
+    fits = int(room / (per_process_gb * 2 ** 30))
     return max(1, min(jobs, fits))
 
 
 def gentle(spare_core=True):
     """The run gives way to the owner's own work (owner, 2026-10-22: with every core drawing the PC
-    slowed down and could hang): below-normal priority and, with spare_core, the first core left free
-    (spare_cores). The processes it starts (a Pool, a DataLoader's workers) inherit both. Returns the
-    number of processes to draw with."""
+    slowed down and could hang; 2026-12-08: for every run — drawing, cutting and training alike — cores 0 and 1
+    are never used and 20 % of all the memory stays free): below-normal priority and the first core left free
+    (spare_cores; spare_core=False only for a test); the processes it starts (a Pool, a DataLoader's workers, a
+    subprocess) inherit both. The memory is kept by the number of processes (memory_jobs), not by a hard cap: a
+    Windows job's cap counts the memory reserved, not used — torch reserves ~1.4 GB a process it never touches — and
+    stopped a cycle's edges build on 2026-12-08 with 14 GB free. Returns the number of processes to draw with."""
     n = os.cpu_count() or 1
     keep, jobs = spare_cores(n)
     try:

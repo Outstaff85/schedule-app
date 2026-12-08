@@ -52,7 +52,7 @@ import torch
 from torch import nn
 
 import checkpoint
-from home import WORK, drop_report, gentle
+from home import memory_jobs, WORK, drop_report, gentle
 from midv_mrz import SELECT_FROM
 from mrzmodel import CHARS, H, W, decode, line_input
 
@@ -333,7 +333,7 @@ def is_check(text):
 
 
 def main():
-    gentle(spare_core=False)   # below-normal priority: the PC stays usable (the GPU as it is)
+    gentle()   # below-normal priority, cores 0 and 1 left free, 20 % of all the memory kept free (the GPU as it is)
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=str(WORK / "synth" / "mrz"),
                     help="the made-up lines: synth_lines.py's folder (its --out, holding mrz/) or the mrz/ folder itself")
@@ -349,6 +349,7 @@ def main():
     ap.add_argument("--fresh", action="store_true", help="start from random weights, not from best.pt")
     ap.add_argument("--resume", action="store_true", help="go on with the stopped training in last.pt")
     a = ap.parse_args()
+    a.workers = memory_jobs(a.workers, 2.5) if a.workers > 0 else 0   # a loader worker ~2.5 GB (torch's own 1.35 GB and its share of the data); 20 % of all the memory stays free
     last = None
     if a.resume:
         if not (CKPT / "last.pt").exists():

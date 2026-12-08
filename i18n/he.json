@@ -1983,5 +1983,10 @@
   "נקבה": "נקבה",
   "אין לבן/בת הזוג כל הכנסה": "אין לבן/בת הזוג כל הכנסה",
   "יש הכנסה: עבודה/קצבה/עסק": "יש הכנסה: עבודה/קצבה/עסק",
-  "יש הכנסה: הכנסה אחרת": "יש הכנסה: הכנסה אחרת"
+  "יש הכנסה: הכנסה אחרת": "יש הכנסה: הכנסה אחרת",
+  "Scanner training": "אימון הסורק",
+  "Collect this firm's scans for training": "לאסוף את הסריקות של החברה לאימון",
+  "On for every firm unless turned off. Off: no picture or document of this firm is kept for training.": "מופעל בכל חברה אלא אם כובה. כבוי: אף תמונה או מסמך של החברה לא נשמרים לאימון.",
+  "City (typed, with suggestions)": "עיר (הקלדה עם הצעות)",
+  "Street of that city": "רחוב בעיר הזו"
 }

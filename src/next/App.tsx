@@ -60,6 +60,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { DateInput, DatePicker, MonthPicker, PickerCalendar, monthLabel, monthsBack } from '@/components/ui/date-picker';
 import { Combobox } from '@/components/ui/combobox';
+import { Suggest } from '@/components/shared/suggest';
+import { suggestCities, suggestStreets } from '@/lib/addresses';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { DataTable, type DataColumn } from '@/components/ui/data-table';
 import { ChartContainer, ChartTooltip, ChartTooltipContent, Recharts, type ChartConfig } from '@/components/ui/chart';
@@ -96,6 +98,8 @@ function chipsOf(w: W) {
 function Controls() {
   const [client, setClient] = React.useState<string>('');
   const [worker, setWorker] = React.useState<string>('w1');
+  const [city, setCity] = React.useState('');
+  const [street, setStreet] = React.useState('');
   const [date, setDate] = React.useState('2026-10-17');
   const [expiry, setExpiry] = React.useState('');
   const [dob, setDob] = React.useState('');
@@ -149,6 +153,16 @@ function Controls() {
           <div className="grid gap-1.5">
             <Label htmlFor="d-date">{tr('Date')}</Label>
             <DatePicker id="d-date" value={date} onChange={setDate} />
+          </div>
+        </FieldRow>
+        <FieldRow>
+          <div className="grid gap-1.5">
+            <Label htmlFor="d-city">{tr('City (typed, with suggestions)')}</Label>
+            <Suggest testId="d-suggest-city" get={suggestCities} onPick={setCity}><Input id="d-city" dir="auto" autoComplete="off" value={city} onChange={e => setCity(e.target.value)} /></Suggest>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="d-street">{tr('Street of that city')}</Label>
+            <Suggest get={q => suggestStreets(city, q)} onPick={setStreet}><Input id="d-street" dir="auto" autoComplete="off" value={street} onChange={e => setStreet(e.target.value)} /></Suggest>
           </div>
         </FieldRow>
       </Demo>

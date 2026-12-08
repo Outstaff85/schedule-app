@@ -272,7 +272,7 @@ def gather(a, seed):
 
 
 def main():
-    gentle(spare_core=False)   # below-normal priority: the PC stays usable (the GPU as it is)
+    gentle()   # below-normal priority, cores 0 and 1 left free, 20 % of all the memory kept free (the GPU as it is)
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", nargs="*", default=list(MODELS))
     ap.add_argument("--epochs", type=int, default=0, help="0: the default per model")

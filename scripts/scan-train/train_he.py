@@ -48,7 +48,7 @@ from collections import Counter
 import cv2
 
 import hemodel
-from home import HE_FILES, WORK, drop_report, gentle, model_hashes
+from home import memory_jobs, HE_FILES, WORK, drop_report, gentle, model_hashes
 from mrzmodel import decode, line_input
 from synth import valid_israeli_id
 import checkpoint
@@ -276,7 +276,7 @@ def check(net, rows, dev, phone_rows=()):
 
 
 def main():
-    gentle(spare_core=False)   # below-normal priority: the PC stays usable (the GPU as it is)
+    gentle()   # below-normal priority, cores 0 and 1 left free, 20 % of all the memory kept free (the GPU as it is)
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=16)
     ap.add_argument("--batch", type=int, default=64)
@@ -287,6 +287,7 @@ def main():
                     "cards' fields cut where the phone reads them, added to the gate's phone block")
     checkpoint.add_args(ap)
     a = ap.parse_args()
+    a.workers = memory_jobs(a.workers, 2.5) if a.workers > 0 else 0   # a loader worker ~2.5 GB (torch's own 1.35 GB and its share of the data); 20 % of all the memory stays free
     import torch
     from train_mrz import Lines, MrzNet, collate, export, fit
     fields = load(WORK / "synth" / "he-fields" / "train")

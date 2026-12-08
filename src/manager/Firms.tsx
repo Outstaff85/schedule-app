@@ -11,7 +11,7 @@
 import * as React from 'react';
 import { f101Dir } from './worker-labels';
 import {
-  IconAlertTriangle, IconBrandWhatsapp, IconBuildingSkyscraper, IconRubberStamp, IconCash, IconCheck, IconLogout, IconPlayerPause, IconPlayerPlay, IconPlus,
+  IconAlertTriangle, IconBrandWhatsapp, IconScan, IconBuildingSkyscraper, IconRubberStamp, IconCash, IconCheck, IconLogout, IconPlayerPause, IconPlayerPlay, IconPlus,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -19,6 +19,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { Suggest } from '@/components/shared/suggest';
+import { suggestCities, suggestStreets } from '@/lib/addresses';
+import { scanSettings } from '@/scan/server';
 import { FieldRow, FormSection } from '@/components/ui/form';
 import { Empty, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Plate } from '@/components/shared/plate';
@@ -268,16 +272,17 @@ export function FirmWindow({ api }: { api: ManagerBridge }) {
         <Field label={tr('Email')} htmlFor="fEmail"><Input id="fEmail" type="email" dir="ltr" maxLength={120} placeholder="office@example.com" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
       </FieldRow>
       <FieldRow>
-        <Field label={tr('רחוב')} htmlFor="fStreet"><Input id="fStreet" value={f.street} onChange={e => set('street', e.target.value)} /></Field>
+        <Field label={tr('רחוב')} htmlFor="fStreet"><Suggest testId="suggest-fStreet" get={q => suggestStreets(f.city, q)} onPick={v => set('street', v)}><Input id="fStreet" dir="auto" autoComplete="off" value={f.street} onChange={e => set('street', e.target.value)} /></Suggest></Field>
         <Field label={tr('מספר בית')} htmlFor="fStreetNumber"><Input id="fStreetNumber" value={f.streetNumber} onChange={e => set('streetNumber', e.target.value)} /></Field>
       </FieldRow>
-      <Field label={tr('עיר')} htmlFor="fCity"><Input id="fCity" value={f.city} onChange={e => set('city', e.target.value)} /></Field>
+      <Field label={tr('עיר')} htmlFor="fCity"><Suggest testId="suggest-fCity" get={suggestCities} onPick={v => set('city', v)}><Input id="fCity" dir="auto" autoComplete="off" value={f.city} onChange={e => set('city', e.target.value)} /></Suggest></Field>
       {mode !== 'create' && info.tenantId && (
         <div data-testid="firm-seal-section">
           <FormSection className="mb-2 flex items-center gap-1.5 [&_svg]:size-4"><IconRubberStamp />{tr('Signature and stamp')}</FormSection>
           <FirmSealSection tenantId={info.tenantId} toast={(m, ms) => api.toast(m, ms)} />
         </div>
       )}
+      {mode === 'edit' && info.tenantId && <FirmCollectSection tenantId={info.tenantId} toast={(m, ms) => api.toast(m, ms)} />}
       {info.wa && (
         <div data-testid="firm-wa">
           <FormSection className="mb-2 flex items-center gap-1.5 [&_svg]:size-4"><IconBrandWhatsapp />{tr('WhatsApp reminder')}</FormSection>
@@ -293,6 +298,36 @@ export function FirmWindow({ api }: { api: ManagerBridge }) {
           <IconCheck className="size-4" />{busy ? (mode === 'create' ? tr('Creating…') : tr('Saving…')) : mode === 'create' ? tr('Create') : tr('Save')}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The super-admin's switch, in a firm's edit window, for collecting the firm's scans for the scanner's training
+ * (the same setting as Admin → Scanner → Full documents: tenants/<id>/settings/scan.collectDocuments; on for every
+ * firm, a new one included, unless turned off — functions/main.py collects_documents). Saved on its own.
+ */
+function FirmCollectSection({ tenantId, toast }: { tenantId: string; toast: (m: string, ms?: number) => void }) {
+  const [on, setOn] = React.useState<boolean | null>(null);
+  React.useEffect(() => {
+    let live = true;
+    scanSettings().then(s => { if (live) setOn(s.collect[tenantId] !== false); }).catch(() => { if (live) setOn(true); });
+    return () => { live = false; };
+  }, [tenantId]);
+  const change = (v: boolean) => {
+    const was = on;
+    setOn(v);
+    scanSettings({ collect: { [tenantId]: v } }).catch(() => { setOn(was); toast(tr('Could not save')); });
+  };
+  return (
+    <div data-testid="firm-collect">
+      <FormSection className="mb-2 flex items-center gap-1.5 [&_svg]:size-4"><IconScan />{tr('Scanner training')}</FormSection>
+      <label className="flex items-center justify-between gap-3 text-sm">
+        <span>{tr("Collect this firm's scans for training")}</span>
+        {on === null ? <Skeleton className="h-[26px] w-[44px] rounded-full" />
+          : <Switch data-testid="firm-collect-switch" aria-label={tr("Collect this firm's scans for training")} checked={on} onCheckedChange={v => change(v === true)} />}
+      </label>
+      <p className="mt-1 text-[11px] text-ink-3">{tr('On for every firm unless turned off. Off: no picture or document of this firm is kept for training.')}</p>
     </div>
   );
 }
