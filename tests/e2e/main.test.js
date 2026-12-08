@@ -820,6 +820,28 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r;
   });
   ok(rs.scanOpen && rs.given === 'Typed' && rs.city === 'Haifa' && rs.phone === 'P-123' && rs.rescanned && rs.draft === null && rs.card, 'scan again from the worker modal keeps typed values, fills empty ones; card has the button');
+  // The address suggestions (src/lib/addresses.ts over /addresses/, the official list of data.gov.il): the city from
+  // what is typed, then the streets of that city; a pick fills the field, which stays free text.
+  const addr = await p.evaluate(async () => {
+    openEditWorker(0); await T.tick(100);
+    const was = {city: T.val('wCity'), street: T.val('wAddress')};
+    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}"] [role="option"]`)];
+    document.getElementById('wCity').focus(); T.fill('wCity', 'תל אב');
+    const r = {cityList: await T.until(() => opts('city').some(o => o.dataset.value === 'תל אביב - יפו'), 8000)};
+    opts('city').find(o => o.dataset.value === 'תל אביב - יפו').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    await T.tick(100);
+    r.city = T.val('wCity'); r.closed = !opts('city').length;
+    document.getElementById('wAddress').focus(); T.fill('wAddress', 'הרצ');
+    r.streetList = await T.until(() => opts('address').some(o => o.dataset.value === 'הרצל'), 8000);
+    T.fill('wAddress', 'My own street');   // free text stays
+    await T.tick(300);
+    r.free = T.val('wAddress') === 'My own street' && !opts('address').length;
+    T.fill('wCity', was.city || ''); T.fill('wAddress', was.street || '');
+    closeModal('workerOverlay'); await T.tick(200);
+    return r;
+  });
+  ok(addr.cityList && addr.city === 'תל אביב - יפו' && addr.closed && addr.streetList && addr.free,
+    'worker window: the city and street fields suggest from the official list (the streets of the picked city), and stay free text ' + JSON.stringify(addr));
   // The scanner opened from the worker card or the worker window is on top of them, not behind (owner, 2026-10-25:
   // "the scan button does not open" — it opened behind the worker window, the camera running unseen and the page dead).
   const scanTop = await p.evaluate(async () => {

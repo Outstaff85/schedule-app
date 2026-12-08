@@ -34,6 +34,7 @@ Firebase Hosting serves `dist/`, which `npm run build` makes from both.
 | `src/manager/globals.ts`, `src/manager/data/`, `src/manager/logic/` | the manager page's data layer (`src/manager/data/`: session, dispatcher, load / save / cache, punches, uploads, telemetry; docs/app-core.md → Data calls) and its logic (`src/manager/logic/`: the access rules, i18n, pay wrappers, worker status and documents, uploads, functions, schedule, exports, admin — what decides or computes, without drawing), both under their old global names; `src/manager/globals.ts` exposes them (it uses nothing of the page — the page answers the data layer's events, docs/app-core.md → Data calls); bundled first by `src/manager/page/entry.ts` |
 | `scripts/build-globals.mjs` | builds `payroll.js` and `firestore-backend.js` from their TypeScript with Vite (Generated scripts below) |
 | `scripts/static-files.mjs` | which files Hosting serves as they are (the manager page and its files; `staticFiles(root)`) |
+| `addresses/` | Israel's localities and streets for the address suggestions, served as they are (written by `scripts/addresses/build.py`; docs/workers.md → Address suggestions) |
 | `scripts/copy-static.mjs` | the last build step: copies those files into `dist/` |
 | `dist/` | the build output (git-ignored); what Hosting serves |
 

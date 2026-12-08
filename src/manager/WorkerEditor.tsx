@@ -8,6 +8,8 @@
 // worker's scan for that field, a "check" field reads it again (the page's
 // findScanFields over the bridge). The fields stay mounted while their
 // section is closed, so every save reads them all.
+import { Suggest } from '@/components/shared/suggest';
+import { suggestCities, suggestStreets } from '@/lib/addresses';
 import * as React from 'react';
 import { f101, f101Dir, f101Hebrew, f101Opts } from './worker-labels';
 import { useForm, useWatch } from 'react-hook-form';
@@ -252,7 +254,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
     if (!m || m.k === 'busy') return;
     if (m.k === 'check' || m.k === 'found' || String(val || '').trim()) setMark(key, null);
   };
-  const text = (key: FormKey, opts: { label: React.ReactNode; placeholder?: string; inputMode?: 'numeric'; className?: string; hint?: React.ReactNode; date?: boolean } ) => {
+  const text = (key: FormKey, opts: { label: React.ReactNode; placeholder?: string; inputMode?: 'numeric'; className?: string; hint?: React.ReactNode; date?: boolean; suggest?: (q: string) => Promise<string[]> } ) => {
     const m = marks[key], sp = key in SCAN_FIELDS || key === 'docExpiry' ? scanProps(key) : null;
     const reg = form.register(key, { onChange: e => typed(key, e.target.value) });
     const ph = m && (m.k === 'missing' || m.k === 'none') ? (m.k === 'missing' ? '🔍 ' + tr('Tap to search the scan') : opts.placeholder) : m?.k === 'busy' ? tr('Searching the scan…') : opts.placeholder;
@@ -265,7 +267,9 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         {/* A date (dd/mm/yyyy): typed, or picked in the one calendar behind the icon at the field's end (date-picker.tsx). */}
         {opts.date
           ? <DateInput value={String(v[key] || '')} disabled={m?.k === 'busy'} onPick={val => { set(key, val); typed(key, val); }}>{input}</DateInput>
-          : input}
+          : opts.suggest && m?.k !== 'busy'
+            ? <Suggest testId={'suggest-' + key} get={opts.suggest} onPick={val => { set(key, val); typed(key, val); }}>{input}</Suggest>
+            : input}
       </Field>
     );
   };
@@ -407,9 +411,9 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
           <AccordionTrigger icon={<IconHome />} summary={summary(addrVals)}>{tr('Address')}</AccordionTrigger>
           <AccordionContent {...body('address')}>
             <div className="grid grid-cols-[1.6fr_.8fr_1.3fr] gap-2.5 [&>*]:min-w-0">
-              {text('address', { label: tr('רחוב'), placeholder: tr('רחוב') })}
+              {text('address', { label: tr('רחוב'), placeholder: tr('רחוב'), suggest: q => suggestStreets(String(form.getValues().city || ''), q) })}
               {text('houseNumber', { label: tr('מספר בית'), placeholder: tr('מס׳') })}
-              {text('city', { label: tr('עיר'), placeholder: tr('עיר') })}
+              {text('city', { label: tr('עיר'), placeholder: tr('עיר'), suggest: suggestCities })}
             </div>
           </AccordionContent>
         </AccordionItem>
