@@ -65,17 +65,17 @@ export function openAddWorker(){
 }
 export function openEditWorker(wi?: any){ const w=workers[wi]; if(!w) return; editingWorkerId=w.id; window.__wDraft=null; showWorkerModal(w); }
 // Form 101 fields a document scan fills: the worker field, its input in the
-// worker modal, the page it is printed on (front or ספח), its Hebrew label
-// and, for digits and dates, the zoomed re-read kind (verifyField).
+// worker modal, the page it is printed on (front or ספח) and, for digits
+// and dates, the zoomed re-read kind (verifyField).
 const SCAN_FIND_FIELDS: Record<string, any>={
-  docGiven:{input:'wGiven',page:'front',label:'שם פרטי',kind:'hebrewText',passportKind:'latinName'},
-  docSurname:{input:'wSurname',page:'front',label:'שם משפחה',kind:'hebrewText',passportKind:'latinName'},
-  docId:{input:'wDocId',page:'front',label:'מספר זהות',passportLabel:'מספר דרכון',kind:'digits9',passportKind:'passportNo'},
-  docDob:{input:'wDob',page:'front',label:'תאריך לידה',kind:'date'},
-  docSex:{input:'wSex',page:'front',label:'מין'},
-  address:{input:'wAddress',page:'sefach',label:'רחוב',idOnly:true,kind:'hebrewText'},
-  houseNumber:{input:'wHouseNumber',page:'sefach',label:'מס׳ בית',idOnly:true,kind:'houseNumber'},
-  city:{input:'wCity',page:'sefach',label:'ישוב',idOnly:true,kind:'hebrewText'},
+  docGiven:{input:'wGiven',page:'front',kind:'hebrewText',passportKind:'latinName'},
+  docSurname:{input:'wSurname',page:'front',kind:'hebrewText',passportKind:'latinName'},
+  docId:{input:'wDocId',page:'front',kind:'digits9',passportKind:'passportNo'},
+  docDob:{input:'wDob',page:'front',kind:'date'},
+  docSex:{input:'wSex',page:'front'},
+  address:{input:'wAddress',page:'sefach',idOnly:true,kind:'hebrewText'},
+  houseNumber:{input:'wHouseNumber',page:'sefach',idOnly:true,kind:'houseNumber'},
+  city:{input:'wCity',page:'sefach',idOnly:true,kind:'hebrewText'},
 };
 // The worker's page photos, for a field search: the scan still in memory
 // when it belongs to this worker (a new worker from a scan: w null), else the

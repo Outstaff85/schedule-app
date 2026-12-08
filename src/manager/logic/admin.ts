@@ -21,7 +21,7 @@ import { CLIENT_COLORS } from './schedule';
 // the Admin tab's icon, its Firms tile and the Firms section.
 export const FIRM_PROFILE_FIELDS = [
   {key: 'companyName',          label: 'Company name'},
-  {key: 'deductionsFileNumber', label: 'מספר תיק ניכויים'},
+  {key: 'deductionsFileNumber', label: 'Deductions file no.'},
   {key: 'phone',                label: 'Phone'},
   {key: 'street',               label: 'Street'},
   {key: 'city',                 label: 'City'},

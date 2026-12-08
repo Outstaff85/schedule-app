@@ -1,11 +1,13 @@
 // The worker window's rules (docs/workers.md → Worker modal, Saving), as the
 // old showWorkerModal / saveWorkerNow had them: the form's fields, the scan
 // fields a document scan fills, what the save writes and when a save is
-// "nothing changed" or rebuilds the Form 101. Form 101 labels are Hebrew
-// (CLAUDE.md → UI text language), like the printed form.
+// "nothing changed" or rebuilds the Form 101. Its labels and option names are
+// English, shown through tr() in the picked language (owner, 2026-12-08); only
+// what the contract prints is Hebrew (the *_LABELS maps).
 import type { Child, DayShift, WorkerRecord } from './bridge';
 import { localYMD } from '@/lib/payroll';
 import { normDigits } from '@/scan-process/ids';
+import { tr } from '@/lib/i18n';
 
 /** The form's fields, as strings (the inputs' values). */
 export type WorkerForm = {
@@ -21,19 +23,19 @@ export type WorkerForm = {
 };
 export type FormKey = keyof WorkerForm;
 
-/** The scan fields: the page of the document they are printed on, the Hebrew label, Israeli ID only. */
+/** The scan fields: the page of the document they are printed on, the label (English, through tr()), Israeli ID only. */
 export const SCAN_FIELDS: Record<string, { page: 'front' | 'sefach'; label: string; passportLabel?: string; idOnly?: boolean }> = {
-  docGiven: { page: 'front', label: 'שם פרטי' },
-  docSurname: { page: 'front', label: 'שם משפחה' },
-  docId: { page: 'front', label: 'מספר זהות', passportLabel: 'מספר דרכון' },
-  docDob: { page: 'front', label: 'תאריך לידה' },
-  docSex: { page: 'front', label: 'מין' },
-  address: { page: 'sefach', label: 'רחוב', idOnly: true },
-  houseNumber: { page: 'sefach', label: 'מס׳ בית', idOnly: true },
-  city: { page: 'sefach', label: 'ישוב', idOnly: true },
+  docGiven: { page: 'front', label: 'Given name' },
+  docSurname: { page: 'front', label: 'Surname' },
+  docId: { page: 'front', label: 'ID number', passportLabel: 'Passport number' },
+  docDob: { page: 'front', label: 'Date of birth' },
+  docSex: { page: 'front', label: 'Sex' },
+  address: { page: 'sefach', label: 'Street', idOnly: true },
+  houseNumber: { page: 'sefach', label: 'House number', idOnly: true },
+  city: { page: 'sefach', label: 'Locality', idOnly: true },
 };
 export const scanLabel = (key: string, docType?: string) =>
-  (docType === 'passport' && SCAN_FIELDS[key].passportLabel) || SCAN_FIELDS[key].label;
+  tr((docType === 'passport' && SCAN_FIELDS[key].passportLabel) || SCAN_FIELDS[key].label);
 
 /** The scan fields a set of values lacks (Israeli ID: the address too). */
 export function missingScanKeys(vals: Record<string, unknown>, docType?: string): string[] {
@@ -63,15 +65,22 @@ export function recordScanValues(w: WorkerRecord): Record<string, string> {
     address: workerAddress(w), houseNumber: w.houseNumber || '', city: w.city || '' };
 }
 
-export const INCOME_LABELS: Record<string, string> = { monthly: 'משכורת חודשית', secondary: 'משרה נוספת', partial: 'משרה חלקית', daily: 'שכר יומי', pension: 'פנסיה', scholarship: 'מלגה' };
-export const OTHER_INCOME_LABELS: Record<string, string> = { none: 'אין הכנסה נוספת', ...INCOME_LABELS };
+/** The Form 101 choices: the stored key → its English name, shown through tr() (owner, 2026-12-08). */
+export const INCOME_TYPES: Record<string, string> = { monthly: 'Monthly salary', secondary: 'Additional job', partial: 'Part-time job', daily: 'Daily wage', pension: 'Pension', scholarship: 'Scholarship' };
+export const OTHER_INCOME_TYPES: Record<string, string> = { none: 'No additional income', ...INCOME_TYPES };
+export const MARITAL_TYPES: Record<string, string> = { marital_single: 'Single', marital_married: 'Married', marital_divorced: 'Divorced', marital_widowed: 'Widowed' };
+export const HEALTH_FUND_TYPES: Record<string, string> = { Clalit: 'Clalit', Maccabi: 'Maccabi', Meuhedet: 'Meuhedet', Leumit: 'Leumit' };
+export const SEX_TYPES: Record<string, string> = { M: 'Male', F: 'Female' };
+export const SPOUSE_INCOME_TYPES: Record<string, string> = { none: 'Spouse has no income', work: 'Has income: work / allowance / business', other: 'Has income: other income' };
+/** A choice's name in the picked language: '' when the key has none. */
+export const choiceName = (map: Record<string, string>, key?: string) => (key && map[key] ? tr(map[key]) : '');
+/** The same choices' Hebrew, which a contract prints ({{sex}}, {{marital}}, {{health_fund}}: logic/contract-values.ts). */
 export const MARITAL_LABELS: Record<string, string> = { marital_single: 'רווק/ה', marital_married: 'נשוי/אה', marital_divorced: 'גרוש/ה', marital_widowed: 'אלמן/ה' };
 export const HEALTH_FUND_LABELS: Record<string, string> = { Clalit: 'כללית', Maccabi: 'מכבי', Meuhedet: 'מאוחדת', Leumit: 'לאומית' };
 export const SEX_LABELS: Record<string, string> = { M: 'זכר', F: 'נקבה' };
 /** The worker's line of work (owner, 2026-12-07): the UI's English names (through tr) and the contract's Hebrew ({{job}}). */
 export const JOB_TYPES: Record<string, string> = { cleaning: 'Cleaning', labourer: 'General labourer', driver: 'Driver' };
 export const JOB_LABELS: Record<string, string> = { cleaning: 'ניקיון', labourer: 'פועל כללי', driver: 'נהג' };
-export const SPOUSE_INCOME_LABELS: Record<string, string> = { none: 'אין לבן/בת הזוג כל הכנסה', work: 'יש הכנסה: עבודה/קצבה/עסק', other: 'יש הכנסה: הכנסה אחרת' };
 export const WORKER_DOC_TYPES: Record<string, string> = { contract: 'Contract', visa: 'Visa', work_permit: 'Work permit', other: 'Other' };
 export const DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const DAYS_HE = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
