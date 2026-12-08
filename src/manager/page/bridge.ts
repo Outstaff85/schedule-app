@@ -196,13 +196,14 @@ provideBridge({
         const badge=st.level==='ok'?'':(st.expiry&&st.expiry.level==='error')?tr('ID EXPIRED')
           :st.docExpired?tr('{0} EXPIRED',{0:tr(WORKER_DOC_TYPES[st.docExpired.doc.type]||'Document').toUpperCase()}):tr('DOCS');
         return {id:w.id, name:w.name||'', docGiven:w.docGiven||'', docSurname:w.docSurname||'', phone:w.phone||'', docId:String(workerDocId(w)||''),
-          status:w.status==='vacation'||w.status==='fired'?w.status:'active', clientIds:w.clientIds||[], supplierId:w.supplierId||'', startDate:w.startDate||'',
+          status:w.status==='vacation'||w.status==='fired'?w.status:'active', clientIds:w.clientIds||[], supplierId:w.supplierId||'', hrId:w.hrId||'', startDate:w.startDate||'',
           createdAt:w.createdAt||'', form101:hasForm101(w), site:workerSiteName(w), today:{k:td.k, time:td.time||''},
           notices:workerNotices(w,td).map((n?: any)=>({lvl:n.lvl, word:n.word, title:n.title})), monthHours:hours[w.id]||0,
           docLevel:st.level, docLines:st.lines, docBadge:badge, docExpiring:!!st.expiry||st.docExpiries.length>0,
           contract:ex?{overdue:ex.level==='overdue', deadline:ex.deadline.toLocaleDateString('en-GB')}:null, canPay:!!canEditPay(w)}; }),
       clients:clients.map((c?: any)=>({id:c.id, name:c.name||'', color:c.color||'', object:c.object||''})),
       suppliers:suppliers.map((x?: any)=>({id:x.id, name:x.name||'', color:x.color||''})),
+      hrs:isFirmAdminSession()?hrUsers().map((u?: any)=>({id:u.id, name:u.fullName||u.username||''})):[],
       canEdit:hasPermission('workers')&&canChange('editWorkers'),
     };
   },

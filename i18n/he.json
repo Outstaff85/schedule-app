@@ -1995,5 +1995,7 @@
   "No Form 101: {0}": "אין טופס 101: {0}",
   "City (optional)": "עיר (לא חובה)",
   "Street": "רחוב",
-  "House number": "מספר בית"
+  "House number": "מספר בית",
+  "All HR": "כל משאבי האנוש",
+  "No HR assigned": "ללא משאבי אנוש"
 }

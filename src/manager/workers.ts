@@ -6,8 +6,9 @@ import type { WorkerRow, WorkersSnapshot } from './bridge';
 export type StatusFilter = '' | 'active' | 'vacation' | 'fired' | 'all';
 export type DocsFilter = '' | 'incomplete' | 'expiring';
 export type GroupBy = '' | 'client' | 'supplier';
-export type Filters = { q: string; status: StatusFilter; docs: DocsFilter; client: string; supplier: string; group: GroupBy };
-export const NO_FILTERS: Filters = { q: '', status: '', docs: '', client: '', supplier: '', group: '' };
+/** hr: an HR login's id, '-' for the workers with no HR, '' for all (owner, 2026-12-08) */
+export type Filters = { q: string; status: StatusFilter; docs: DocsFilter; client: string; supplier: string; hr: string; group: GroupBy };
+export const NO_FILTERS: Filters = { q: '', status: '', docs: '', client: '', supplier: '', hr: '', group: '' };
 
 export const isActive = (w: WorkerRow) => w.status !== 'fired';
 
@@ -28,6 +29,7 @@ export function filterWorkers(list: WorkerRow[], f: Filters, clients: WorkersSna
     else if (f.status !== 'all' && (w.status || 'active') !== f.status) return false;
     if (f.client && !w.clientIds.includes(f.client)) return false;
     if (f.supplier && w.supplierId !== f.supplier) return false;
+    if (f.hr && (w.hrId || '-') !== f.hr) return false;
     if (f.docs === 'incomplete' && w.docLevel === 'ok') return false;
     if (f.docs === 'expiring' && !w.docExpiring) return false;
     return matches(w, f.q, clients);
