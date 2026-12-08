@@ -4,6 +4,7 @@ run by itself on the owner's PC, at night only, from "is it due?" to a version g
   python loop.py run              # what the scheduled task runs on Saturdays at 01:00: a new cycle when something is
                                   # due, else the unfinished one goes on; stops at 09:00
   python loop.py run --now        # a manual run, any time: no calendar, no night window
+  python loop.py run --now --edges-count 8000   # the same with a bigger edges set (no 09:00 stop to fit)
   python loop.py run --dry-run    # the plan only: every step printed, nothing run, state.json and the report untouched
   python loop.py run --smoke      # the whole cycle for real on minimal data (small sets, 1 epoch): publish.py only --dry-run,
                                   # no report sent, its own state-smoke.json (the calendar untouched) — a check of the cycle
@@ -871,6 +872,8 @@ def main(argv=None):
     r = sub.add_parser("run", help="a night's run (the scheduled task): a new cycle when due, else the unfinished one goes on")
     r.add_argument("--now", action="store_true", help="a manual run: no calendar, no night window")
     r.add_argument("--dry-run", action="store_true", help="print every step, run none (state-dry-run.json; no report sent)")
+    r.add_argument("--edges-count", type=int, default=None, help="the edges model's made-up set for this run (default 5000; "
+                   "a manual run with no 09:00 stop may draw 8000, as before 2026-12-07)")
     r.add_argument("--smoke", action="store_true", help="the whole cycle for real on minimal data (a check of the cycle): "
                    "small sets, 1 epoch, publish.py --dry-run only, no report sent, state-smoke.json; implies --now")
     sub.add_parser("status", help="the cycle in progress or the last one, and the next night a new one may start")
@@ -887,8 +890,10 @@ def main(argv=None):
     if a.command == "uninstall":
         return uninstall()
     home.gentle()
-    global SMOKE
+    global SMOKE, EDGES_COUNT
     SMOKE = bool(getattr(a, "smoke", False))
+    if getattr(a, "edges_count", None):
+        EDGES_COUNT = a.edges_count
     if SMOKE:
         a.now = True
     lock = Lock(loop_dir() / ("loop-dry-run.lock" if a.dry_run else "loop.lock"))
