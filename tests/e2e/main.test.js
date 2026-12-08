@@ -2260,7 +2260,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.keyboard.press('Escape'); await sleep(300);
   // D5 / documents plan S2: Download data on the worker card — the picker window (Form 101 and the ID sheet ticked by
   // default, the contract and the other documents not), then one PDF from worker_docs: the summary first, the parts picked.
-  await p.evaluate(() => { window.__opened = []; window.__origOpen2 = window.open; window.open = u => { window.__opened.push(String(u)); return {}; };
+  // the PDF is saved as a file under the worker's name (an <a download> click), never opened in a tab (owner, 2026-12-08:
+  // the tab's viewer saved it under the blob's random id)
+  await p.evaluate(() => { window.__opened = []; window.__saved = []; window.__origOpen2 = window.open; window.open = u => { window.__opened.push(String(u)); return {}; };
+    window.__origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick.call(this); };
     try { localStorage.removeItem('downloadDataPicks'); } catch (e) {}
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); openWorkerCard(workers.findIndex(w => w.id === 'w1')); });
   await p.click('#workerCardModal [data-testid="card-more"]'); await sleep(200);
@@ -2284,9 +2288,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const d5h = {pages: Number(d5r.headers()['x-pages']), parts: d5r.headers()['x-parts'], type: d5r.headers()['content-type'],
     body: JSON.parse(d5r.request().postData())};
   ok(d5h.body.lang === 'en', "download data: the call sends the language picked in the app, for the attached sheet's words " + d5h.body.lang);
-  ok(await waitFor(p, () => window.__opened.length === 1, 30000), 'download data: the PDF opens');
+  ok(await waitFor(p, () => window.__saved.length === 1, 30000), 'download data: the PDF is saved');
+  const d5n = await p.evaluate(() => ({name: window.__saved[0].name, tabs: window.__opened.length}));
+  ok(/ - data\.pdf$/.test(d5n.name) && !/^[0-9a-f-]{20,}/.test(d5n.name) && d5n.tabs === 0, "download data: saved under the worker's name, no tab opened " + JSON.stringify(d5n));
   const d5 = await p.evaluate(async () => {
-    const buf = await (await fetch(window.__opened[0])).arrayBuffer();
+    const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
+    HTMLAnchorElement.prototype.click = window.__origClick;
     await _loadPdfJs();
     const pdf = await pdfjsLib.getDocument({data: new Uint8Array(buf)}).promise;
     const first = (await (await pdf.getPage(1)).getTextContent()).items.map(i => i.str).join(' ');
@@ -2423,6 +2430,31 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return !!w.signDate && !!c && c.innerText.includes(w.signDate); }), "signing in person: the card's date is the worker's new signing date");
   await p.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)));
   // Delete through ⋮ and the Undo snack: the template and its file go.
+  // The client's address in three fields with the official list's suggestions, saved joined in address (owner, 2026-12-08).
+  const cad = await p.evaluate(async () => {
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    const c = clients.find(x => x.id === 'c1'), keep = {address: c.address, street: c.street, house: c.house, city: c.city};
+    openEditClient('c1'); await T.tick(200);
+    document.querySelector('#clientModal [data-sec="place"] button').click(); await T.tick(150);
+    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}"] [role="option"]`)];
+    const r = {fields: ['cCity', 'cStreet', 'cHouse'].every(id => !!document.getElementById(id)) && !document.getElementById('cAddr')};
+    document.getElementById('cCity').focus(); T.fill('cCity', 'תל אב');
+    r.cityList = await T.until(() => opts('cCity').some(o => o.dataset.value === 'תל אביב - יפו'), 8000);
+    opts('cCity').find(o => o.dataset.value === 'תל אביב - יפו').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    await T.tick(100);
+    document.getElementById('cStreet').focus(); T.fill('cStreet', 'הרצ');
+    r.streetList = await T.until(() => opts('cStreet').some(o => o.dataset.value === 'הרצל'), 8000);
+    opts('cStreet').find(o => o.dataset.value === 'הרצל').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    await T.tick(100);
+    T.fill('cHouse', '12'); await T.tick(100);
+    saveClient({auto: true}); await T.tick(400);   // as a tap outside the window
+    const saved = clients.find(x => x.id === 'c1');
+    r.saved = {address: saved.address, street: saved.street, house: saved.house, city: saved.city};
+    Object.assign(saved, keep); render(); autoSave();
+    return r;
+  });
+  ok(cad.fields && cad.cityList && cad.streetList && cad.saved.address === 'הרצל 12, תל אביב - יפו' && cad.saved.city === 'תל אביב - יפו' && cad.saved.street === 'הרצל' && cad.saved.house === '12',
+    "client window: the address in City / Street / House number with the official list's suggestions, saved joined in address " + JSON.stringify(cad));
   await p.evaluate(() => { switchTab('admin'); switchAdminPane('contracts'); });
   await p.waitForSelector('[data-testid="contract-row"]');
   await p.click('[data-testid="contract-row"] button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
@@ -3049,6 +3081,24 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(wp.onePage && wp.hoursStatus && wp.edit, 'worker card: one page — no Info / Docs / Hours switch; the facts, the Documents and Hours sent boxes and the documents box all on it; one Edit button ' + JSON.stringify({onePage: wp.onePage, hoursStatus: wp.hoursStatus, edit: wp.edit}));
   ok(wp.menu === 'Edit,Open card,Pay,Punch link,Delete' && wp.pendingHidden && wp.stillThere && wp.undone && wp.leftOut && wp.notYet && wp.deleted, 'workers: Delete never asks — Undo keeps the worker, otherwise it is removed after 5 s ' + JSON.stringify(wp));
   ok(wp.selHead && wp.selOn && wp.sel === '1 selected' && wp.vac, 'workers: a Select button, boxes only after it; a tick, the bulk bar sets Vacation and Select ends ' + JSON.stringify({selHead: wp.selHead, selOn: wp.selOn, sel: wp.sel, vac: wp.vac}));
+  // Select → Download → Form 101: each picked worker's Form 101 saved as its own file under the worker's name (owner, 2026-12-08).
+  await p.evaluate(() => { window.__saved = []; window.__origClick3 = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick3.call(this); }; });
+  await p.click(wsel + ' button:has-text("Select")'); await sleep(100);
+  await p.click('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [role="button"]', {position: {x: 30, y: 14}}); await sleep(100);
+  await p.click('[data-testid="sel-download"]'); await sleep(150);
+  await p.click('[data-testid="sel-download-form101"]');
+  const bulkOk = await waitFor(p, () => window.__saved.length === 1, 60000);
+  const bulk = await p.evaluate(async () => {
+    const r = {names: window.__saved.map(x => x.name)};
+    const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
+    r.pdf = new TextDecoder().decode(new Uint8Array(buf).slice(0, 5)) === '%PDF-';
+    HTMLAnchorElement.prototype.click = window.__origClick3;
+    r.ended = !document.querySelector('[data-testid="select-bar"]');
+    return r;
+  });
+  ok(bulkOk && bulk.pdf && bulk.names.length === 1 && / - Form 101\.pdf$/.test(bulk.names[0]) && /Avi/.test(bulk.names[0]) && bulk.ended,
+    "workers: Select → Download → Form 101 saves each picked worker's Form 101 as its own file under the worker's name " + JSON.stringify(bulk));
   // One look for every name on the list (owner, 2026-10-27): a name all in Latin capitals is drawn a little smaller, a
   // Hebrew one a little larger, so the letters stand the same height (Plate nameScale).
   const nm = await p.evaluate(async () => {

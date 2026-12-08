@@ -326,6 +326,9 @@ export type WorkerBridge = {
   /** Download data (docs/workers.md → Download data): the parts picked, put together by `worker_docs` — Form 101's values
    * (`form101Payload`, the firm's profile refreshed first) sent when it is picked — and the PDF opened; what it holds */
   downloadData(workerId: string, include: DownloadInclude): Promise<Omit<WorkerPdf, 'blob'>>;
+  /** The picked workers' Form 101s or contracts, each saved as its own file under the worker's name (the Workers
+   *  list's Select → Download); `onProgress` after each. */
+  downloadMany(workerIds: string[], kind: 'form101' | 'contract', onProgress?: (done: number, total: number) => void): Promise<{ saved: number; none: string[]; failed: string[] }>;
   /** whether this login sees pay (`canSeePay`): a contract may hold pay, so without it the contract is left out */
   seesPay(): boolean;
   /** the worker's latest sign request (`signRequestOf`), and reading them again */
@@ -771,7 +774,12 @@ export type ClientRecord = {
   color?: string;
   companyNumber?: string;
   object?: string;
+  /** the site's address as one line ("street house, city"), joined from street / house / city — what the map, the
+   *  contracts and the lists read (owner, 2026-12-08: the three fields with the official list's suggestions) */
   address?: string;
+  street?: string;
+  house?: string;
+  city?: string;
   lat?: number | null;
   lng?: number | null;
   radius?: number;

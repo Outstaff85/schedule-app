@@ -104,6 +104,20 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const pickView = (v: 'cards' | 'list') => { store('workersView', v); setView(v); if (v !== 'cards') sel.end(); };
   const toggleOpen = () => { store('workersFiltersOpen', open ? '' : '1'); setOpen(!open); };
 
+  const [dl, setDl] = React.useState<{ done: number; total: number } | null>(null);
+  const downloadMany = async (kind: 'form101' | 'contract') => {
+    const ids = [...sel.picked];
+    setDl({ done: 0, total: ids.length });
+    try {
+      const r = await api.downloadMany(ids, kind, (done, total) => setDl({ done, total }));
+      const parts = [tr('Downloaded: {0}', { 0: r.saved })];
+      if (r.none.length) parts.push(kind === 'contract' ? tr('No contract: {0}', { 0: r.none.join(', ') }) : tr('No Form 101: {0}', { 0: r.none.join(', ') }));
+      if (r.failed.length) parts.push(tr('Failed: {0}', { 0: r.failed.join(', ') }));
+      api.toast(parts.join(' · '), r.none.length || r.failed.length ? 8000 : 4000);
+      if (!r.failed.length) sel.end();
+    } catch (e) { api.toast(tr('Failed: {0}', { 0: e instanceof Error ? e.message : String(e) })); }
+    finally { setDl(null); }
+  };
   const remove = (which: string[]) => {
     which = which.filter(id => snap.workers.some(w => w.id === id));
     if (!which.length) return;
@@ -277,6 +291,16 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
       <SelectBar sel={sel} onDelete={can ? remove : undefined}>
         <Button size="sm" disabled={!sel.picked.size} data-testid="sel-vacation" onClick={() => { api.setStatus([...sel.picked], 'vacation'); sel.end(); }}><IconBeach className="size-4" />{tr('Vacation')}</Button>
         <Button size="sm" disabled={!sel.picked.size} data-testid="sel-active" onClick={() => { api.setStatus([...sel.picked], 'active'); sel.end(); }}><IconCircleCheck className="size-4" />{tr('Active')}</Button>
+        {/* Each picked worker's Form 101 or contract, saved as its own file (owner, 2026-12-08) */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" disabled={!sel.picked.size || !!dl} data-testid="sel-download"><IconDownload className="size-4" />{dl ? `${dl.done}/${dl.total}` : tr('Download')}</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem data-testid="sel-download-form101" onSelect={() => void downloadMany('form101')}>{tr('Form 101')}</DropdownMenuItem>
+            <DropdownMenuItem data-testid="sel-download-contract" onSelect={() => void downloadMany('contract')}>{tr('Contracts')}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </SelectBar>
     </div>
   );

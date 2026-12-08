@@ -1989,5 +1989,11 @@
   "On for every firm unless turned off. Off: no picture or document of this firm is kept for training.": "Включено у каждой фирмы, пока не выключат. Выключено: ни одно фото и ни один документ этой фирмы не сохраняются для обучения.",
   "City (typed, with suggestions)": "Город (ввод с подсказками)",
   "Street of that city": "Улица этого города",
-  "Not in the official list of localities and streets — check the spelling": "Нет в официальном списке населённых пунктов и улиц — проверьте написание"
+  "Not in the official list of localities and streets — check the spelling": "Нет в официальном списке населённых пунктов и улиц — проверьте написание",
+  "Downloaded: {0}": "Скачано: {0}",
+  "No contract: {0}": "Нет договора: {0}",
+  "No Form 101: {0}": "Нет Формы 101: {0}",
+  "City (optional)": "Город (необязательно)",
+  "Street": "Улица",
+  "House number": "Номер дома"
 }
