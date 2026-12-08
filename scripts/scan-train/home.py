@@ -46,6 +46,8 @@ def spare_cores(n):
 
 
 RESERVE = 0.2   # the share of ALL the PC's memory every run leaves free for the system and the owner's own work (owner, 2026-12-08)
+IMPORT_GB = 1.4   # what a started process commits just by its imports before it draws anything: albumentations pulls in torch
+                  # and its CUDA libraries, 1.35 GB measured 2026-12-08 (a cycle's edges build failed with WinError 1455 without it)
 MIN_CAP_GB = 2.0   # the memory cap is never set below this: a run that cannot get even this much fails at once instead of crawling
 
 

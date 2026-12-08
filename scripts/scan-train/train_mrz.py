@@ -349,7 +349,7 @@ def main():
     ap.add_argument("--fresh", action="store_true", help="start from random weights, not from best.pt")
     ap.add_argument("--resume", action="store_true", help="go on with the stopped training in last.pt")
     a = ap.parse_args()
-    a.workers = memory_jobs(a.workers, 1.0) if a.workers > 0 else 0   # a loader worker ~1 GB; 20 % of all the memory stays free
+    a.workers = memory_jobs(a.workers, 2.5) if a.workers > 0 else 0   # a loader worker ~2.5 GB (torch's own 1.35 GB and its share of the data); 20 % of all the memory stays free
     last = None
     if a.resume:
         if not (CKPT / "last.pt").exists():

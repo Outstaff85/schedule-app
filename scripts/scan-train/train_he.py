@@ -287,7 +287,7 @@ def main():
                     "cards' fields cut where the phone reads them, added to the gate's phone block")
     checkpoint.add_args(ap)
     a = ap.parse_args()
-    a.workers = memory_jobs(a.workers, 1.0) if a.workers > 0 else 0   # a loader worker ~1 GB; 20 % of all the memory stays free
+    a.workers = memory_jobs(a.workers, 2.5) if a.workers > 0 else 0   # a loader worker ~2.5 GB (torch's own 1.35 GB and its share of the data); 20 % of all the memory stays free
     import torch
     from train_mrz import Lines, MrzNet, collate, export, fit
     fields = load(WORK / "synth" / "he-fields" / "train")

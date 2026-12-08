@@ -39,3 +39,9 @@ def test_unknown_memory_keeps_the_jobs(monkeypatch):
 def test_the_training_scripts_spare_the_cores():
     for f in ("train.py", "train_doctypes.py", "train_he.py", "train_mrz.py"):
         assert "spare_core=False" not in (HERE / f).read_text(encoding="utf-8"), f
+
+
+def test_a_drawing_process_counts_its_imports():
+    # albumentations pulls in torch: 1.35 GB committed per process before it draws (WinError 1455 on 2026-12-08)
+    assert home.IMPORT_GB >= 1.35
+    assert "IMPORT_GB" in (HERE / "gen" / "build.py").read_text(encoding="utf-8")

@@ -138,10 +138,11 @@ def draw(mod, params, indices, folder, jobs, keep=None):
             indices = left
     work = mod.gen_jobs(params, indices, str(folder)) if indices else []
     if jobs > 1 and len(work) > 1:
-        from home import RESERVE, memory_jobs
-        fits = memory_jobs(jobs, getattr(mod, "PROCESS_GB", 0.5))   # the generator's own measure of one process
+        from home import IMPORT_GB, RESERVE, memory_jobs
+        per = getattr(mod, "PROCESS_GB", 0.5) + IMPORT_GB   # the generator's own measure of one process, plus its imports
+        fits = memory_jobs(jobs, per)
         if fits < jobs:
-            print(f"memory: {fits} processes instead of {jobs} (each ~{getattr(mod, 'PROCESS_GB', 0.5)} GB, "
+            print(f"memory: {fits} processes instead of {jobs} (each ~{per:.1f} GB, "
                   f"{RESERVE:.0%} of all the memory left free)", flush=True)
         jobs = fits
     args = [(mod.__name__, str(keep) if keep else None, w) for w in work]
