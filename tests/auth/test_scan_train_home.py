@@ -45,3 +45,24 @@ def test_a_drawing_process_counts_its_imports():
     # albumentations pulls in torch: 1.35 GB committed per process before it draws (WinError 1455 on 2026-12-08)
     assert home.IMPORT_GB >= 1.35
     assert "IMPORT_GB" in (HERE / "gen" / "build.py").read_text(encoding="utf-8")
+
+
+def test_short_memory_holds_the_extra_processes_never_the_run(monkeypatch):
+    # owner, 2026-12-08: the PC hung while a cuts build ran; the cutting must go on, only not fill the memory
+    import home
+    monkeypatch.setattr(home, "memory", lambda: (1 * 2**30, 32 * 2**30))
+    assert home.wait_for_room(lead=True) == 0   # the pool's first process always goes on
+    seen = iter([(1 * 2**30, 32 * 2**30), (5 * 2**30, 32 * 2**30), (8 * 2**30, 32 * 2**30)])
+    monkeypatch.setattr(home, "memory", lambda: next(seen))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    said = []
+    assert home.wait_for_room(step=5, say=lambda *a, **k: said.append(a[0]), lead=False) == 10
+    assert len(said) == 1 and "20%" in said[0]
+    monkeypatch.setattr(home, "memory", lambda: (None, None))
+    assert home.wait_for_room(lead=False) == 0
+
+
+def test_every_drawn_batch_checks_the_room():
+    import pathlib
+    here = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "scan-train"
+    assert "wait_for_room()" in (here / "gen" / "build.py").read_text(encoding="utf-8")

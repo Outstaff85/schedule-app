@@ -95,6 +95,8 @@ def _kept_batch(arg):
     """A batch drawn, then kept in the partial folder at once (written to a temp file and renamed: a build killed
     mid-write leaves no half file). A batch whose items do not go to JSON is drawn and not kept."""
     modname, keep, job = arg
+    from home import wait_for_room
+    wait_for_room()   # 20 % of all the memory stays free while drawing: the pool's first process always goes on, the others wait for room
     items = importlib.import_module(modname)._batch(job)
     if keep:
         idx = _job_indices(job) or [it["index"] for it in items]

@@ -95,6 +95,30 @@ def memory_jobs(jobs, per_process_gb, reserve=RESERVE):
     return max(1, min(jobs, fits))
 
 
+def wait_for_room(reserve=RESERVE, step=5.0, say=print, lead=None):
+    """Keeps 20 % of ALL the PC's memory free while a drawing run goes on, without stopping it (owner, 2026-12-08: the
+    PC hung while a cuts build ran — the processes were counted at the start, then other programs grew; "the cutting
+    must go on, only not fill the memory"). Called before each batch: the first process of the pool (lead) always goes
+    on; the others wait while less than reserve × all the memory is free, so the run goes on with fewer processes
+    until there is room. Unknown memory: no wait. Returns the seconds waited."""
+    import time
+    if lead is None:
+        import multiprocessing
+        ident = multiprocessing.current_process()._identity
+        lead = not ident or ident[-1] == 1
+    if lead:
+        return 0.0
+    waited = 0.0
+    while True:
+        room = usable(reserve)
+        if room is None or room > 0:
+            return waited
+        if not waited:
+            say(f"memory: less than {reserve:.0%} of all the memory free — this process waits, the others go on", flush=True)
+        time.sleep(step)
+        waited += step
+
+
 def gentle(spare_core=True):
     """The run gives way to the owner's own work (owner, 2026-10-22: with every core drawing the PC
     slowed down and could hang; 2026-12-08: for every run — drawing, cutting and training alike — cores 0 and 1
