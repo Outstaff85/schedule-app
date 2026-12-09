@@ -41,8 +41,7 @@ export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, children 
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {children}
-        <div className="px-1 pb-1.5 pt-1" data-testid="account-theme">
-          <div className="og-label mb-1 px-1">{tr('Theme')}</div>
+        <div className="flex justify-center px-1 pb-1.5 pt-1" data-testid="account-theme">
           <ThemeSwitch onSave={onThemeSave} />
         </div>
         <DropdownMenuSeparator />

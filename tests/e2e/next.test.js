@@ -639,7 +639,7 @@ async function theme(browser) {
       await p.waitForSelector('[data-testid=window] [data-testid=theme-switch]');
       ok(await p.locator('[data-testid=window] [data-testid=theme-system]').count() === 0, `theme ${w}: the switch has no System choice`);
       await p.click('[data-testid=window] [data-testid=theme-dark]'); // the earlier checks left it light
-      await p.click('[data-testid=window] [data-testid=theme-toggle]');
+      await p.click('[data-testid=window] [data-testid=theme-light]');
       await p.keyboard.press('Escape');
     } else {
       // the account menu carries the switch
@@ -647,8 +647,8 @@ async function theme(browser) {
       await p.waitForSelector('[data-testid=account-menu] [data-testid=account-theme]');
       ok(await p.locator('[data-testid=account-menu] [data-testid=theme-system]').count() === 0, `theme ${w}: the switch has no System choice`);
       await p.click('[data-testid=account-menu] [data-testid=theme-dark]'); // the earlier checks left it light
-      ok(await p.getAttribute('[data-testid=account-menu] [data-testid=theme-toggle]', 'data-state') === 'checked', `theme ${w}: on Dark the switch stands on`);
-      await p.click('[data-testid=account-menu] [data-testid=theme-toggle]');
+      ok(await p.getAttribute('[data-testid=account-menu] [data-testid=theme-toggle]', 'data-state') === 'unchecked', `theme ${w}: on Dark the knob stands at the left (the moon)`);
+      await p.click('[data-testid=account-menu] [data-testid=theme-light]');
       ok(await visible(p, '[data-testid=account-menu]'), `theme ${w}: switching the theme leaves the account menu open`);
       await p.keyboard.press('Escape');
     }
