@@ -15,7 +15,7 @@ import { f101, f101Dir, f101Hebrew, f101Opts } from './worker-labels';
 import { useForm, useWatch } from 'react-hook-form';
 import {
   IconAlertCircle, IconAlertTriangle, IconBriefcase, IconCalendar, IconCheck, IconChevronDown, IconChevronUp, IconClipboardText, IconDeviceFloppy,
-  IconFileCertificate, IconFileText, IconFiles, IconHeart, IconHome, IconId, IconIdBadge2, IconKey, IconLink, IconLoader2, IconMapPin,
+  IconFileCertificate, IconFileText, IconFiles, IconHeart, IconHome, IconId, IconIdBadge2, IconShieldCheck, IconKey, IconLink, IconLoader2, IconMapPin,
   IconMoodKid, IconPlus, IconRefresh, IconScan, IconTrash, IconTruckDelivery, IconUpload, IconUser, IconUserShield, IconUsers, IconX,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
@@ -547,7 +547,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
                 sub={!hasForm101(live) ? tr('Not saved yet') : sigMissing ? tr('Saved — signature missing') : tr('Saved')}
                 act={sigMissing ? <Button size="sm" data-testid="editor-doc-sign" onClick={() => void signNow()}>{tr('Sign')}</Button> : null} />
               <PagedList items={docs} render={d => { const x = info.docExpiry[String(d.id)], cd = d.type === 'contract' ? contractDocDate(live, d) : null;
-                return <DocLine key={d.id} className="mb-1.5" doc={String(d.id)} color={x ? (x.level === 'error' ? 'var(--bad)' : 'var(--warn)') : 'var(--ok)'} icon={d.type === 'contract' ? <IconFileCertificate /> : <IconIdBadge2 />}
+                return <DocLine key={d.id} className="mb-1.5" doc={String(d.id)} color={x ? (x.level === 'error' ? 'var(--bad)' : 'var(--warn)') : 'var(--ok)'} icon={d.type === 'contract' ? <IconFileCertificate /> : d.type === 'insurance' ? <IconShieldCheck /> : <IconIdBadge2 />}
                   title={tr(WORKER_DOC_TYPES[d.type] || 'Document')} sub={x ? x.text : d.type === 'contract' ? (cd ? tr('Contract date {0}', { 0: cd.toLocaleDateString('en-GB') }) : d.name || '')
                     : d.expiry ? tr('Expires {0}', { 0: fmtDMY(d.expiry) }) : d.name || ''}
                   act={x ? <Button size="sm" data-testid="editor-doc-renew" onClick={() => api.openDocUpload(w.id, d.type, true)}>{tr('Renew')}</Button> : null} />; }} />

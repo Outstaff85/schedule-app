@@ -12,7 +12,7 @@ import * as React from 'react';
 import { f101, f101Dir } from './worker-labels';
 import {
   IconAlertTriangle, IconCash, IconChevronDown, IconDotsVertical, IconDownload, IconFile, IconFileCertificate,
-  IconFileDownload, IconFileExport, IconFileUpload, IconIdBadge2, IconLink, IconLoader2, IconPencil, IconPlus, IconScan, IconSearch, IconSend, IconSignature,
+  IconFileDownload, IconFileExport, IconFileUpload, IconIdBadge2, IconLink, IconShieldCheck, IconLoader2, IconPencil, IconPlus, IconScan, IconSearch, IconSend, IconSignature,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -164,7 +164,7 @@ function DocsBox({ snap, api }: { snap: CardSnapshot; api: ManagerBridge }) {
     const cd = d.type === 'contract' ? contractDocDate(w, d) : null;
     const exText = d.type === 'contract' ? (d.signed && cd ? tr('Signed {0}', { 0: cd.toLocaleDateString('en-GB') }) : cd ? tr('Contract date {0}', { 0: cd.toLocaleDateString('en-GB') }) : '')
       : d.expiry ? (x && x.level === 'error' ? tr('Expired {0}', { 0: fmtDMY(d.expiry) }) : tr('Expires {0}', { 0: fmtDMY(d.expiry) })) : tr('No expiry date');
-    const Icon = d.type === 'contract' ? IconFileCertificate : d.type === 'other' ? IconFile : IconIdBadge2;
+    const Icon = d.type === 'contract' ? IconFileCertificate : d.type === 'insurance' ? IconShieldCheck : d.type === 'other' ? IconFile : IconIdBadge2;
     return (
       <Plate key={d.id} plain data-testid="worker-doc" data-doc={d.id} className="border-t border-white/10 first:border-t-0" size="sm" color={c} icon={<Icon />}
         title={tr(WORKER_DOC_TYPES[d.type] || 'Document')}

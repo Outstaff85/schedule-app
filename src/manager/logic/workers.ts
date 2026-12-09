@@ -91,7 +91,7 @@ export const DOC_EXPIRY_WARN_MONTHS = 3;
 // [{id, type, name, fileId, url, mediaType, uploadedAt, expiry:'YYYY-MM-DD'|''}] — a contract has no expiry:
 // contractDate:'YYYY-MM-DD' instead, the day its term counts from (workerExpiryStatus).
 // Warn this many days before expiry.
-export const WORKER_DOC_WARN_DAYS: Record<string, number> = {visa: 60, work_permit: 60, other: 30};
+export const WORKER_DOC_WARN_DAYS: Record<string, number> = {visa: 60, work_permit: 60, insurance: 30, other: 30};
 /** A document date typed or read: DD/MM/YYYY (or with . or -), DD/MM/YY (a 2-digit year is 20YY — these are
  * expiry and contract dates), or ISO YYYY-MM-DD, padded or not. Anything else → null. */
 export function parseDocDate(v: unknown): Date | null {
