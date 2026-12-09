@@ -2004,5 +2004,8 @@
   "Role and rights follow {0}; a tick here changes this login only.": "התפקיד וההרשאות לפי {0}; סימון כאן משנה רק את המשתמש הזה.",
   "Better — waiting for your word": "טוב יותר — ממתין למילה שלך",
   "Look at the exam figures; the lab gets the new models on your word": "עיין בתוצאות המבחנים; המעבדה תקבל את המודלים החדשים לפי המילה שלך",
-  "The training loop made better models — waiting for your word": "מחזור האימון יצר מודלים טובים יותר — ממתין למילה שלך"
+  "The training loop made better models — waiting for your word": "מחזור האימון יצר מודלים טובים יותר — ממתין למילה שלך",
+  "Report deleted": "הדוח נמחק",
+  "{0} reports deleted": "{0} דוחות נמחקו",
+  "PR": "PR"
 }

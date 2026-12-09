@@ -154,6 +154,11 @@ const loopOf = (r: any): LoopReport | null => (r && typeof r === 'object' && typ
   id: r.id, startedAt: r.startedAt ?? null, finishedAt: r.finishedAt ?? null, state: r.state, due: r.due || {}, models: r.models || {},
   version: r.version ?? null, branch: r.branch ?? null, prUrl: typeof r.prUrl === 'string' && /^https:\/\//.test(r.prUrl) ? r.prUrl : null,
   notes: Array.isArray(r.notes) ? r.notes : [], needsOwner: Array.isArray(r.needsOwner) ? r.needsOwner : [], log: r.log ?? null } : null);
+/** Admin → Scanner → Automatic training (a super-admin): the cycles' reports of these ids deleted (scan_feedback
+ * deleteLoop → feedback.drop_loop_reports); the latest goes too when it is one of them. */
+export async function deleteLoopReports(ids: string[]): Promise<number> {
+  return Number((await post(SCAN_FEEDBACK_FN_URL, { action: 'deleteLoop', ids })).deleted || 0);
+}
 export async function trainingStats(): Promise<TrainingStats | null> {
   try {
     const j = await post(SCAN_FEEDBACK_FN_URL, { action: 'stats' });
