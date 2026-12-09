@@ -9,7 +9,7 @@
 // signed request not among them yet as a fallback (signedLines); a tap opens the PDF; a signing's details fill the client's EMPTY contact fields
 // (never what the firm typed), then the request is marked taken on (clientApplied).
 import * as React from 'react';
-import { IconBrandWhatsapp, IconClipboardText, IconFileCheck, IconLoader2, IconRubberStamp, IconSend, IconSignature, IconUpload } from '@tabler/icons-react';
+import { IconBrandWhatsapp, IconClipboardText, IconFileCheck, IconFileDownload, IconLoader2, IconRubberStamp, IconSend, IconSignature, IconUpload } from '@tabler/icons-react';
 import { tr, uiLocale } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -19,7 +19,7 @@ import { Plate } from '@/components/shared/plate';
 import { PagedList } from '@/components/shared/paged-list';
 import { ClientSignFlow, type ClientSignCall } from '@/client-sign/ClientSignFlow';
 import type { ClientRecord, ManagerBridge } from './bridge';
-import { TEMPLATE_ACCEPT, defaultFor, listTemplates, type ContractTemplate } from './contracts';
+import { TEMPLATE_ACCEPT, defaultFor, listTemplates, savePdfBlob, templateFile, type ContractTemplate } from './contracts';
 import { UploadWindow } from './ContractTemplates';
 import { FirmSealWindow } from './FirmSeal';
 import { canFirmSign, canSeeBilling, isFirmAdminSession } from './logic/access';
@@ -32,6 +32,40 @@ import { loadFirestoreBackend } from './data/api';
 import { isStuck } from './logic/signing';
 
 const DEFAULT = '-';
+
+/** What the client has as its contract (owner, 2026-12-09): its newest signed contract, else the contract uploaded for this
+ * client only (its own template), else none — the Contract section's colour and Download contract both go by it. */
+export type ClientContractFile = { kind: 'signed'; line: SignedLine } | { kind: 'own'; template: ContractTemplate } | null;
+export async function clientContractFile(clientId: string): Promise<ClientContractFile> {
+  const [d, r, t] = await Promise.all([
+    clientCall<{ docs: ClientDoc[] }>({ action: 'clientDocs', clientId }).then(x => x.docs || [], () => [] as ClientDoc[]),
+    clientCall<{ requests: ClientSignRequest[] }>({ action: 'clientList', clientId }).then(x => x.requests || [], () => [] as ClientSignRequest[]),
+    listTemplates(undefined, { clientId, kind: 'client' }).then(x => x.templates || [], () => [] as ContractTemplate[]),
+  ]);
+  const line = signedLines(d, r)[0];
+  if (line) return { kind: 'signed', line };
+  const own = t.filter(x => x.clientId === clientId).sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0];
+  return own ? { kind: 'own', template: own } : null;
+}
+const pdfName = (name: string) => (/\.pdf$/i.test(name) ? name : name + '.pdf');
+/** Download contract: the client's contract saved as a file under its name; a toast when there is none. */
+export async function downloadClientContract(clientId: string, toast: (t: string) => void, file?: ClientContractFile): Promise<void> {
+  try {
+    const f = file === undefined ? await clientContractFile(clientId) : file;
+    if (!f) { toast(tr('This client has no contract yet')); return; }
+    if (f.kind === 'own') {
+      const r = await templateFile(f.template.id);
+      savePdfBlob(new Blob([Uint8Array.from(atob(r.pdfBase64), c => c.charCodeAt(0))], { type: 'application/pdf' }), pdfName(r.name || f.template.name));
+      return;
+    }
+    const url = await (await loadFirestoreBackend()).storageUrl(f.line.path);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(String(res.status));
+      savePdfBlob(await res.blob(), pdfName(f.line.name || 'contract'));
+    } catch { window.open(url, '_blank', 'noopener'); }
+  } catch (e: any) { toast(tr(String(e?.message || e))); }
+}
 const dateText = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString(uiLocale()) : '');
 
 /** The status line of the client's latest send. */
@@ -44,7 +78,7 @@ export function clientContractStatus(r: ClientSignRequest | null, failed = false
   return { text: tr('Needs sending again'), state: 'withdrawn' };
 }
 
-export function ClientContractSection({ clientId, record, contractTemplateId, setTemplate, takeOn, api, opened }: {
+export function ClientContractSection({ clientId, record, contractTemplateId, setTemplate, takeOn, api, opened, onChanged }: {
   clientId: string | null;
   /** the client as the window has it now (the live form and billing) */
   record: () => ClientRecord;
@@ -54,6 +88,8 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
   takeOn: (patch: Partial<ClientDetails>) => void;
   api: ManagerBridge;
   opened: boolean;
+  /** a contract uploaded or signed here: the window's Contract colour checked again */
+  onChanged?: () => void;
 }) {
   const [list, setList] = React.useState<ContractTemplate[] | null>(null);
   const [reqs, setReqs] = React.useState<ClientSignRequest[] | null>(null);
@@ -103,6 +139,10 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
       void clientCall({ action: 'clientApplied', id: r.id }).catch(() => {});
     }
   }, [reqs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a signed contract found here (a link signed meanwhile): the window's Contract colour checked again
+  const signedCount = signedLines(docs, reqs).length;
+  React.useEffect(() => { if (signedCount) onChanged?.(); }, [signedCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!clientId) return <p className="text-sm text-ink-2" data-testid="client-contract" data-state="new">{tr('Save the client first')}</p>;
 
@@ -185,6 +225,7 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
         )} />
       </>}
       <div className="flex flex-wrap gap-2">
+        <Button size="sm" data-testid="client-contract-download" onClick={() => void downloadClientContract(clientId, api.toast)}><IconFileDownload className="size-4" />{tr('Download contract')}</Button>
         {/* a template is uploaded only by the firm's admin or the super-admin (contracts.run → save) */}
         {isFirmAdminSession() && <>
           <input ref={pick} type="file" accept={TEMPLATE_ACCEPT} className="hidden" data-testid="client-contract-file"
@@ -195,11 +236,11 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
       </div>
       {seal && <FirmSealWindow toast={api.toast} onClose={() => setSeal(false)} />}
       {upload && <UploadWindow file={upload} categories={[]} api={{ toast: api.toast }} clientId={clientId} kind="client"
-        onClose={() => setUpload(null)} onSaved={t => { setUpload(null); setTemplate(t.id); loadTemplates(); }} />}
+        onClose={() => setUpload(null)} onSaved={t => { setUpload(null); setTemplate(t.id); loadTemplates(); onChanged?.(); }} />}
       {here && <Window open wide onOpenChange={o => { if (!o) { setHere(null); loadReqs(); } }} title={tr('Contract to sign')} description={String(record().name || '')}>
         <div className="px-1 pb-2" data-testid="client-contract-here-window">
           <ClientSignFlow call={call(here.id)} details={here.details} title={here.title}
-            onSigned={() => { api.toast(tr('Signed — the contract is saved on the client')); setHere(null); loadReqs(); }} />
+            onSigned={() => { api.toast(tr('Signed — the contract is saved on the client')); setHere(null); loadReqs(); onChanged?.(); }} />
         </div>
       </Window>}
     </div>

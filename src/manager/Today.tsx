@@ -4,13 +4,11 @@
 // with its arrow (kept on this device), worker plates with today's hours.
 import * as React from 'react';
 import {
-  IconAlertTriangle, IconClipboardText, IconClockHour4, IconClockOff, IconMapPin, IconTruckDelivery, IconUserPlus, IconUsersGroup,
+  IconAlertTriangle, IconClipboardText, IconClockHour4, IconClockOff, IconMapPin, IconTruckDelivery,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Empty, EmptyContent, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Plate } from '@/components/shared/plate';
 import { Figures, Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
@@ -63,16 +61,7 @@ export function Today({ snap, api }: { snap: TodaySnapshot; api: ManagerBridge }
   const hrs = (w: BridgeWorker) => <span className="font-mono text-fig">{hoursShort(m.hours(w))}</span>;
   const list = <T,>(items: T[], row: (x: T) => React.ReactNode) => <PagedList items={items} render={row} />;
 
-  if (!snap.workers.length) {
-    return (
-      <Empty data-testid="today-empty" className="mx-auto max-w-md">
-        <EmptyMedia><IconUsersGroup /></EmptyMedia>
-        <EmptyTitle>{tr('No workers yet')}</EmptyTitle>
-        <EmptyDescription>{tr("Today shows who is on shift, who is late and who did not punch once workers are added.")}</EmptyDescription>
-        {snap.canAddWorker && <EmptyContent><Button variant="primary" className="og-new" onClick={api.addWorker}><IconUserPlus />{tr('Add the first worker')}</Button></EmptyContent>}
-      </Empty>
-    );
-  }
+  if (!snap.workers.length) return null;   // no empty-state box: the title bar's button adds a worker (owner, 2026-12-09)
 
   const figures = [
     { key: 'onsite', label: tr('On shift'), n: m.onSite.length, color: 'var(--green)' },

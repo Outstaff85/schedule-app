@@ -5,7 +5,11 @@
 export const SHARDS = 32;   // scripts/addresses/build.py SHARDS: the same number
 export const SHOWN = 8;     // suggestions shown at once
 
-let citiesLoad: Promise<[number, string][]> | null = null;
+export const SHOWN_TYPED = 50;  // a city or street being typed: the list narrowed, scrolled (owner, 2026-12-09)
+
+/** [locality code, Hebrew name, English name ("" when the list has none)] — scripts/addresses/build.py */
+type City = [number, string, string?];
+let citiesLoad: Promise<City[]> | null = null;
 const shardLoads = new Map<number, Promise<Record<string, string[]>>>();
 
 const getJson = async <T,>(url: string, fallback: T): Promise<T> => {
@@ -32,14 +36,25 @@ export function match(names: string[], q: string, n = SHOWN): string[] {
   return [...first.sort(byLen), ...rest.sort(byLen)].slice(0, n);
 }
 
-function cities(): Promise<[number, string][]> {
-  if (!citiesLoad) citiesLoad = getJson<[number, string][]>('/addresses/cities.json', []).then(c => { if (!c.length) citiesLoad = null; return c; });
+function cities(): Promise<City[]> {
+  if (!citiesLoad) citiesLoad = getJson<City[]>('/addresses/cities.json', []).then(c => { if (!c.length) citiesLoad = null; return c; });
   return citiesLoad;
 }
 
-/** The localities that match what is typed. */
+/** The localities that match what is typed — by their Hebrew or English name (owner, 2026-12-09: "Haifa" finds חיפה);
+ * always the Hebrew name, as the list and Form 101 write it. Nothing typed: every locality, by name (the list on a tap). */
 export async function suggestCities(q: string): Promise<string[]> {
-  return match((await cities()).map(c => c[1]), q);
+  return matchCities(await cities(), q);
+}
+
+/** The cities' match (suggestCities): the Hebrew names by match(); an English name that matches adds its Hebrew one after them. */
+export function matchCities(all: City[], q: string, n = SHOWN_TYPED): string[] {
+  if (!norm(q)) return all.map(c => c[1]);
+  const he = match(all.map(c => c[1]), q, n);
+  if (he.length >= n || !/[a-z]/i.test(q)) return he;
+  const byEn = new Map(all.filter(c => c[2]).map(c => [c[2] as string, c[1]]));
+  const en = match([...byEn.keys()], q, n).map(e => byEn.get(e) as string);
+  return [...new Set([...he, ...en])].slice(0, n);
 }
 
 /** The streets of the locality named city (its name as the list writes it, or the same up to spaces, dashes and
@@ -55,9 +70,11 @@ async function streetsOf(city: string): Promise<string[] | null> {
   return (await load)[String(hit[0])] || [];
 }
 
-/** The streets of the locality named city (as typed or picked) that match what is typed; none for an unknown city. */
+/** The streets of the locality named city (as typed or picked) that match what is typed; none for an unknown city.
+ * Nothing typed: all its streets (the list on a tap). */
 export async function suggestStreets(city: string, q: string): Promise<string[]> {
-  return match((await streetsOf(city)) || [], q);
+  const all = (await streetsOf(city)) || [];
+  return norm(q) ? match(all, q, SHOWN_TYPED) : all;
 }
 
 // ---------- a scan's read put into the list's spelling (owner, 2026-12-08: one spelling for every worker) ----------

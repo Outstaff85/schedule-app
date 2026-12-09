@@ -31,7 +31,7 @@ import { initials } from './worker-head';
 import { deleteLater } from './Clients';
 import { hoursShort } from './today';
 import { canChange } from './logic/access';
-import { ClientContractSection } from './ClientContract';
+import { ClientContractSection, clientContractFile } from './ClientContract';
 import type { ClientDetails } from './logic/client-contract';
 import {
   billMain, billOf, clientFormOf, joinAddress, clientRadius, clientRecordOf, margin, moneyShort, parseMapsUrl, rateNum, setBillMain, setPayUnit, setRateMode,
@@ -105,6 +105,13 @@ const sum = (vals: (string | undefined | null)[]) => vals.filter(Boolean).slice(
 export function ClientEditor({ props, info, api }: { props: ClientProps; info: ClientInfo; api: ManagerBridge }) {
   const { c, editId } = props;
   const editing = editId !== null;
+  // the Contract section green once the client has a contract — signed, or uploaded for this client only (owner, 2026-12-09)
+  const [hasContract, setHasContract] = React.useState(false);
+  const checkContract = React.useCallback(() => {
+    if (!editId) { setHasContract(false); return; }
+    clientContractFile(editId).then(f => setHasContract(!!f), () => {});
+  }, [editId]);
+  React.useEffect(() => { checkContract(); }, [checkContract, props.seq]);
   const [f, setF] = React.useState<ClientForm>(() => clientFormOf(c));
   const [bill, setBill] = React.useState<Bill>(() => billOf(c));
   const [badLink, setBadLink] = React.useState(false);
@@ -309,12 +316,12 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
           </AccordionContent>
         </AccordionItem>
 
-        <AccordionItem value="contract" data-sec="contract" color="var(--neutral)">
+        <AccordionItem value="contract" data-sec="contract" data-has={hasContract ? '1' : ''} color={hasContract ? 'var(--ok)' : 'var(--neutral)'}>
           <AccordionTrigger icon={<IconFileText />}>{tr('Contract')}</AccordionTrigger>
           <AccordionContent forceMount hidden={!open.includes('contract')}>
             <ClientContractSection clientId={editId} record={() => clientRecordOf(live.current.f, live.current.bill, c.color || '')}
               contractTemplateId={f.contractTemplateId} setTemplate={id => set('contractTemplateId', id)} takeOn={takeOn} api={api}
-              opened={open.includes('contract')} />
+              opened={open.includes('contract')} onChanged={checkContract} />
           </AccordionContent>
         </AccordionItem>
 

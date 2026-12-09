@@ -81,25 +81,26 @@ def test_the_real_share_is_capped_at_30_percent_of_an_epoch():
 def test_mix_end_to_end_shows_a_real_share_of_20_to_30_percent(tmp_path, heldout, no_qa, capsys):
     rows = [_row(i) for i in range(8)] + [_row(100 + i, label="self", weight=0.3) for i in range(2)]
     rows += [_row(200, split="select"), _row(201, split="exam", key="g:exam"), _row(202, split="golden", key="g:gold"),
-             _row(203, split="select", label="self", weight=0.3)]                        # a self label never picks the epoch
+             _row(203, split="select", label="self", weight=0.3)]                        # a self label never picks the epoch: it trains
     folder = _index(tmp_path, rows)
     run = _synth_run(tmp_path, 400, weights={0: 0.0})                                         # a partial scene: weight 0, left out
     meta = mix.main("edges", folder, run, real_repeat=30, seed=5, out=tmp_path / "mix-edges", work=tmp_path)
-    assert meta["counts"] == {"real": 10, "synth": 399} and meta["select"] == 1 and meta["seed"] == 5
-    assert 0.20 <= meta["realShare"] <= 0.30 and meta["realRepeat"] == 17                     # capped: 30 asked
+    assert meta["counts"] == {"real": 11, "synth": 399} and meta["select"] == 1 and meta["seed"] == 5
+    assert 0.20 <= meta["realShare"] <= 0.30 and meta["realRepeat"] == 15                     # capped: 30 asked
     assert "real share of an epoch" in capsys.readouterr().out
     got, sel, back = mix.load(tmp_path / "mix-edges", "edges", work=tmp_path)
     assert not [r for r in got + sel if r.get("split") in gc.EXAM_SIDE or r.get("key") in ("g:exam", "g:gold")]
     assert [r["id"] for r in sel] == ["att-200-0"]                                            # the select set: split select only
-    assert all(r["weight"] <= gc.SELF_WEIGHT for r in got if r.get("self")) and sum(bool(r.get("self")) for r in got) == 2
+    assert all(r["weight"] <= gc.SELF_WEIGHT for r in got if r.get("self")) and sum(bool(r.get("self")) for r in got) == 3
     assert back["fingerprint"] == mix.fingerprint(got, back)["sha"] and back["realIndex"] == real.read_summary(folder)["indexSha256"]
 
 
-def test_the_document_type_leaves_self_labels_out_for_now(tmp_path):
+def test_the_document_type_trains_a_self_label_at_its_small_weight(tmp_path):
     rows = [_row(1, model="doctype", label="human-confirmed"), _row(2, model="doctype", label="self", weight=0.3),
             _row(3, model="doctype", label="human-saved", split="select")]
     train, select = mix.real_rows([real.finish(r) for r in rows], "doctype")
-    assert [r["id"] for r in train] == ["att-1-0"] and [r["id"] for r in select] == ["att-3-0"]
+    assert [r["id"] for r in train] == ["att-1-0", "att-2-0"] and [r["id"] for r in select] == ["att-3-0"]
+    assert train[1]["self"] and train[1]["weight"] <= gc.SELF_WEIGHT
     # the old flags' doctypes.json entries: the training side only, a self one at most 0.3
     got = mix.real_from_examples([{"id": "a", "split": "train", "weight": 1.0, "self": True}, {"id": "b", "exam": True},
                                   {"id": "c", "split": "none"}])
@@ -179,15 +180,15 @@ def test_the_weighted_losses_count_each_sample_by_its_weight():
     rows, meta = td.as_mix([{"id": "r", "split": "train", "labelBy": "human-confirmed", "doctype": "passport"},
                             {"id": "s", "split": "train", "labelBy": "self", "doctype": "passport"},
                             {"id": "p", "synthPage": True, "doctype": "passport"}], 30)
-    assert {r["id"]: r.get("repeat", 1) for r in rows} == {"p": 1, "r": 1} and meta["counts"] == {"real": 1, "synth": 1}
+    assert {r["id"]: r.get("repeat", 1) for r in rows} == {"p": 1, "r": 1, "s": 1} and meta["counts"] == {"real": 2, "synth": 1}
 
 
 # ---------- review fixes ----------
-def test_the_select_set_holds_no_self_label():
+def test_the_select_set_holds_no_self_label_it_trains_instead():
     rows = [real.finish(r) for r in (_row(1, split="select"), _row(2, split="select", label="self", weight=0.3),
                                      _row(3, label="self", weight=0.3))]
     train, select = mix.real_rows(rows, "edges")
-    assert [r["id"] for r in select] == ["att-1-0"] and [r["id"] for r in train] == ["att-3-0"]
+    assert [r["id"] for r in select] == ["att-1-0"] and [r["id"] for r in train] == ["att-2-0", "att-3-0"]
     assert not [r for r in select if r["self"]]
 
 
@@ -275,16 +276,19 @@ def test_the_hard_repeat_gives_way_so_the_real_share_stays_under_the_cap():
     assert meta["realRepeat"] == 1 and 1 < meta["hardRepeatUsed"]["real"] < 50 and meta["realShare"] <= mix.REAL_CAP + 1e-9
 
 
-def test_a_hard_pool_holding_an_exam_id_or_a_picture_like_an_exam_one_is_refused(tmp_path, heldout, no_qa):
+def test_a_hard_pool_holding_an_exam_id_or_a_picture_like_an_exam_one_loses_those_rows(tmp_path, heldout, no_qa):
     cv2 = pytest.importorskip("cv2")
     np = pytest.importorskip("numpy")
     rows = [_row(i) for i in range(4)] + [_row(9, split="exam", key="g:exam")]
     folder = _index(tmp_path, rows)
-    pool = _pool(tmp_path / "pool.jsonl", [{"kind": "real", "model": "edges", "id": "att-9-0", "key": "g:other"}])
-    with pytest.raises(SystemExit, match="exam example"):
-        mix.main("edges", folder, None, seed=1, out=tmp_path / "m", work=tmp_path, hard=pool)
-    assert not (tmp_path / "m" / "mix.json").exists()
-    # a training picture that looks like an exam one (the same photo under another id): refused by its pHash
+    pool = _pool(tmp_path / "pool.jsonl", [{"kind": "real", "model": "edges", "id": "att-9-0", "key": "g:other"},
+                                           {"kind": "real", "model": "edges", "id": "att-2-0", "key": "g:2"}])
+    mix.main("edges", folder, None, seed=1, out=tmp_path / "m", work=tmp_path, hard=pool)
+    meta = json.loads((tmp_path / "m" / "mix.json").read_text(encoding="utf-8"))
+    assert meta["hard"]["droppedForExam"] == {"examExample": 1, "likeExam": 0} and meta["hard"]["real"] == 1
+    lines = [json.loads(x) for x in (tmp_path / "m" / "train.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert not any(str(r.get("id")).startswith("att-9") for r in lines)
+    # a training picture that looks like an exam one (the same photo under another id): left out by its pHash
     pic = (np.random.default_rng(3).random((240, 320, 3)) * 255).astype("uint8")
     pic = cv2.GaussianBlur(pic, (0, 0), 6)
     (folder / "img").mkdir(exist_ok=True)
@@ -292,9 +296,9 @@ def test_a_hard_pool_holding_an_exam_id_or_a_picture_like_an_exam_one_is_refused
     twin = tmp_path / "twin.jpg"
     cv2.imwrite(str(twin), pic)
     _pool(pool, [{"kind": "real", "model": "edges", "id": "att-1-0", "key": "g:1", "file": str(twin)}])
-    with pytest.raises(SystemExit, match="like an exam one"):
-        mix.main("edges", folder, None, seed=1, out=tmp_path / "m", work=tmp_path, hard=pool)
-    assert not (tmp_path / "m" / "mix.json").exists()
+    mix.main("edges", folder, None, seed=1, out=tmp_path / "m2", work=tmp_path, hard=pool)
+    meta = json.loads((tmp_path / "m2" / "mix.json").read_text(encoding="utf-8"))
+    assert meta["hard"]["droppedForExam"] == {"examExample": 0, "likeExam": 1} and meta["hard"]["real"] == 0
 
 
 # ---------- the made-up select set (gen build --split select, --select-run) ----------

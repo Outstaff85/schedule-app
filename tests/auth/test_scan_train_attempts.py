@@ -57,6 +57,11 @@ def test_a_picture_taken_whole_teaches_nothing():
     assert attempts.examples_of({"outcome": "retaken", "edgesModel": None}) == []
 
 
+def test_a_frame_drawn_where_the_model_found_none_teaches_the_miss():
+    ex = attempts.examples_of({"outcome": "kept", "edgesModel": None, "edgesFixed": A2})
+    assert kinds(ex) == [("edges", 0)] and ex[0]["target"] == A2 and not ex[0]["self"]
+
+
 def test_a_document_lying_on_another_is_not_painted_over_with_it():
     sefach = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
     card = [[0.3, 0.55], [0.7, 0.55], [0.7, 0.8], [0.3, 0.8]]

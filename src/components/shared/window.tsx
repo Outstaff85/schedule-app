@@ -17,8 +17,12 @@ import { useIsPhone } from '@/hooks/use-phone';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 
-/** How far down (px) a swipe from the top band must go to close a full window. */
-const FULL_SWIPE = 80;
+/** How far down (px) a swipe must go to close a full window — or less, when it is a quick flick (FLICK px/ms). */
+const FULL_SWIPE = 60;
+const FLICK = 0.45;
+/** Where a swipe down never starts: a field, the camera, a picture being drawn on, a drag surface of its own
+ * (touch-none: the corner editor) or a .no-swipe / data-no-swipe part. */
+const NO_SWIPE = 'input,textarea,select,canvas,video,.no-swipe,[data-no-swipe],.touch-none:not([data-testid="window-band"])';
 
 function FullWindow({ open, onOpenChange, title, description, footer, children, className }: {
   open: boolean;
@@ -30,19 +34,60 @@ function FullWindow({ open, onOpenChange, title, description, footer, children, 
   className?: string;
 }) {
   const [drag, setDrag] = React.useState(0);
-  const start = React.useRef<number | null>(null);
+  const start = React.useRef<{ y: number; t: number } | null>(null);
+  const shut = (dy: number, ms: number) => { if (dy > FULL_SWIPE || (dy > 24 && dy / Math.max(1, ms) > FLICK)) onOpenChange(false); };
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
-    start.current = e.clientY;
+    start.current = { y: e.clientY, t: e.timeStamp };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* no live pointer (a test's event) */ }
   };
-  const move = (e: React.PointerEvent<HTMLDivElement>) => { if (start.current != null) setDrag(Math.max(0, e.clientY - start.current)); };
+  const move = (e: React.PointerEvent<HTMLDivElement>) => { if (start.current != null) setDrag(Math.max(0, e.clientY - start.current.y)); };
   const up = (e: React.PointerEvent<HTMLDivElement>) => {
     if (start.current == null) return;
-    const dy = e.clientY - start.current;
+    const dy = e.clientY - start.current.y, ms = e.timeStamp - start.current.t;
     start.current = null;
     setDrag(0);
-    if (dy > FULL_SWIPE) onOpenChange(false);
+    shut(dy, ms);
   };
+  // On a phone a swipe down from anywhere in the window closes it too (owner, 2026-12-09: the top band alone was
+  // too narrow — "it does not always go"), unless it starts where a swipe has a job of its own (NO_SWIPE) or in a
+  // part scrolled down; a sideways move or one up lets it go. Touch events: the page's own scroll never takes it over.
+  // the content as it mounts (the Portal draws it after the first render)
+  const [el, setEl] = React.useState<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    if (!el || !open) return;
+    let sw: { x: number; y: number; t: number; on: boolean } | null = null;
+    const startT = (e: TouchEvent) => {
+      sw = null;
+      const t = e.target as HTMLElement;
+      if (e.touches.length !== 1 || !t.closest || t.closest('[data-testid="window-band"]') || t.closest(NO_SWIPE)) return;
+      for (let n: HTMLElement | null = t; n && n !== el.parentElement; n = n.parentElement) if (n.scrollTop > 0) return;
+      sw = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp, on: false };
+    };
+    const moveT = (e: TouchEvent) => {
+      if (!sw) return;
+      const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+      if (!sw.on) {
+        if (dy < -10 || Math.abs(dx) > 24 + Math.max(0, dy)) { sw = null; return; }
+        if (dy < 10 || Math.abs(dx) > dy * 1.5) return;
+        sw.on = true;
+      }
+      setDrag(Math.max(0, dy));
+      if (e.cancelable) e.preventDefault();
+    };
+    const endT = (e: TouchEvent) => {
+      const s = sw; sw = null;
+      if (!s || !s.on) return;
+      const y = e.changedTouches[0]?.clientY ?? s.y;
+      setDrag(0);
+      shut(y - s.y, e.timeStamp - s.t);
+    };
+    const cancelT = () => { sw = null; setDrag(0); };
+    el.addEventListener('touchstart', startT, { passive: true });
+    el.addEventListener('touchmove', moveT, { passive: false });
+    el.addEventListener('touchend', endT);
+    el.addEventListener('touchcancel', cancelT);
+    return () => { el.removeEventListener('touchstart', startT); el.removeEventListener('touchmove', moveT); el.removeEventListener('touchend', endT); el.removeEventListener('touchcancel', cancelT); };
+  }, [el, open, onOpenChange]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -50,6 +95,7 @@ function FullWindow({ open, onOpenChange, title, description, footer, children, 
             scroll, nor bounce on iOS); a tap on it closes nothing (onPointerDownOutside below) */}
         <DialogPrimitive.Overlay data-slot="window-full-ground" className="fixed inset-0 z-50 bg-background" />
         <DialogPrimitive.Content
+          ref={setEl}
           data-slot="window-full"
           data-testid="window"
           data-kind="full"
@@ -70,7 +116,7 @@ function FullWindow({ open, onOpenChange, title, description, footer, children, 
             onPointerMove={move}
             onPointerUp={up}
             onPointerCancel={() => { start.current = null; setDrag(0); }}
-            className="absolute inset-x-0 top-0 z-10 flex h-[calc(22px+env(safe-area-inset-top,0px))] touch-none items-end justify-center"
+            className="absolute inset-x-0 top-0 z-10 flex h-[calc(30px+env(safe-area-inset-top,0px))] touch-none items-end justify-center"
           >
             <div className="mb-1.5 h-1 w-10 rounded-sm bg-white/40" />
           </div>
@@ -97,7 +143,7 @@ export function Window({ open, onOpenChange, title, description, footer, childre
   if (full) return <FullWindow open={open} onOpenChange={onOpenChange} title={title} description={description} footer={footer} className={className}>{children}</FullWindow>;
   if (phone) {
     return (
-      <Drawer open={open} onOpenChange={onOpenChange}>
+      <Drawer open={open} onOpenChange={onOpenChange} closeThreshold={0.15}>
         <DrawerContent className={className} data-testid="window" data-kind="sheet">
           <DrawerHeader>
             <DrawerTitle>{title}</DrawerTitle>

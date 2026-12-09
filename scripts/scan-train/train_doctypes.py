@@ -25,7 +25,7 @@ code runs it and publish.py never publishes it.
 The data come as one list (gen/mix.py; docs/scan-training.md → "Real data and its weight"): --from-mix DIR reads a mix
 made by python -m gen mix --model doctype (refused when made under another heldout.json); the old flags (doctypes.json
 and --synth N) build the same list here. Each real page is repeated --real-repeat K times (capped at 30 % of an epoch),
-a page whose type no one saw (labelBy self) is left out for now, each page's loss is weighed by its weight, the epoch
+a page whose type no one saw (labelBy self: Haiku's, on a scan saved with no worker) trains at SELF_WEIGHT at most, each page's loss is weighed by its weight, the epoch
 kept is the one with the lowest loss on the select set (the real pages of split "select", or with fewer than 20 of them the mix's made-up select
 set — gen mix --select-run; never the exam; which set picked it is printed) when it has any, and --seed (default: a fresh one, printed and saved in the checkpoint; --resume takes the stopped run's) seeds the
 run.
@@ -281,8 +281,8 @@ def gather(a):
 
 def as_mix(ex, real_repeat):
     """The old flags' entries (gather) as one list (gen.mix.build): the real page copies (doctypes.json — a page whose
-    type no one saw, labelBy self, left out for now) repeated, the made-up pages once each → (rows, meta)."""
-    real = [e for e in gmix.real_from_examples([e for e in ex if not e.get("synthPage")]) if e.get("labelBy") != "self"]
+    type no one saw, labelBy self, at SELF_WEIGHT at most) repeated, the made-up pages once each → (rows, meta)."""
+    real = gmix.real_from_examples([e for e in ex if not e.get("synthPage")])
     synth = [{**e, "source": "synth", "weight": float(e.get("weight", 1.0))} for e in ex if e.get("synthPage")]
     return gmix.build("doctype", real, (), synth, (), real_repeat)
 

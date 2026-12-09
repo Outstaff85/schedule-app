@@ -537,3 +537,20 @@ def loop_reports(doc):
     latest = doc.get("latest") if isinstance(doc.get("latest"), dict) else None
     history = [h for h in (doc.get("history") or []) if isinstance(h, dict)][:LOOP_HISTORY]
     return {"latest": latest, "history": history}
+
+
+def drop_loop_reports(doc, ids):
+    """scanTrainingStats/loop without the reports of these cycle ids (the super-admin's delete in Admin → Scanner →
+    Automatic training) → (the new doc, how many were dropped); the latest goes too when it is one of them, so the
+    bell no longer shows it. The PC's next report is added as before (loop_report.merged)."""
+    doc = dict(doc if isinstance(doc, dict) else {})
+    ids = {str(i) for i in ids or [] if isinstance(i, str) and i}
+    history = [h for h in (doc.get("history") or []) if isinstance(h, dict)]
+    kept = [h for h in history if str(h.get("id")) not in ids]
+    dropped = len(history) - len(kept)
+    doc["history"] = kept
+    latest = doc.get("latest")
+    if isinstance(latest, dict) and str(latest.get("id")) in ids:
+        doc["latest"] = None
+        dropped += not any(str(h.get("id")) == str(latest.get("id")) for h in history)
+    return doc, dropped

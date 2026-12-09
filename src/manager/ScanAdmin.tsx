@@ -15,7 +15,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Figures, Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
 import { Plate } from '@/components/shared/plate';
-import { scanSettings, trainingStats, type DoctypeMode, type LoopReport, type ScanSettings, type TrainingStats } from '@/scan/server';
+import { SelectBar, SelectHead, useSelection } from '@/components/shared/select-mode';
+import { undoDelete } from '@/components/shared/undo';
+import { deleteLoopReports, scanSettings, trainingStats, type DoctypeMode, type LoopReport, type ScanSettings, type TrainingStats } from '@/scan/server';
 import { LOOP_MODELS, loopModelName, loopReason, loopStateName } from './logic/scanloop';
 import { shortWhen } from './adminlogs';
 import type { AdminSnapshot, ManagerBridge } from './bridge';
@@ -129,28 +131,47 @@ export function ScanAdmin({ snap, api }: { snap: AdminSnapshot; api: ManagerBrid
 
 // The automatic training cycle (docs/scan-training.md → The automatic cycle): the last cycles the owner's PC reported,
 // newest first — the date, the state, the version and its pull request, each model's verdict, and why.
-const LOOP_COLOR: Record<string, string> = { published: 'var(--ok)', rejected: 'var(--warn)', failed: 'var(--bad)', 'waiting-golden': 'var(--accent)', running: 'var(--accent)', paused: 'var(--neutral)', 'not-due': 'var(--neutral)' };
+const LOOP_COLOR: Record<string, string> = { published: 'var(--ok)', rejected: 'var(--warn)', failed: 'var(--bad)', ready: 'var(--ok)', 'waiting-golden': 'var(--accent)', running: 'var(--accent)', paused: 'var(--neutral)', 'not-due': 'var(--neutral)' };
 
 function AutoTraining({ history, locale }: { history: LoopReport[] | null; locale: string }) {
+  // reports deleted here and still inside their Undo time: left out (owner, 2026-12-09: the reports can be deleted)
+  const [hidden, setHidden] = React.useState<Set<string>>(new Set());
+  const [gone, setGone] = React.useState<Set<string>>(new Set());
+  const shown = React.useMemo(() => (history || []).filter(r => !hidden.has(r.id) && !gone.has(r.id)), [history, hidden, gone]);
+  const ids = React.useMemo(() => shown.map(r => r.id), [shown]);
+  const sel = useSelection(ids);
+  const remove = (which: string[]) => {
+    which = which.filter(id => ids.includes(id));
+    if (!which.length) return;
+    const flip = (on: boolean) => setHidden(h => { const n = new Set(h); which.forEach(id => (on ? n.add(id) : n.delete(id))); return n; });
+    flip(true);
+    sel.end();
+    undoDelete(which.length === 1 ? tr('Report deleted') : tr('{0} reports deleted', { 0: which.length }),
+      () => { void deleteLoopReports(which).then(() => setGone(g => new Set([...g, ...which])), () => flip(false)); },
+      () => flip(false));
+  };
   return (
-    <Section label={tr('Automatic training')} count={history?.length || undefined} panel data-testid="scan-loop">
-      <p className="mb-2 text-sm text-muted-foreground">{tr('The PC trains by itself at night, 01:00–09:00, when a model is due: a new cycle once a week, on a Friday night. It gives the lab a new version only when every exam says it is not worse anywhere and better somewhere and the golden set is there — as a pull request to merge. The site is never changed by it.')}</p>
+    <Section label={tr('Automatic training')} count={shown.length || undefined} panel data-testid="scan-loop"
+      tools={ids.length > 0 ? <SelectHead sel={sel} testid="scan-loop-select" /> : undefined}>
+      <p className="mb-2 text-sm text-muted-foreground">{tr('The PC trains by itself once a week, on Saturday night from 01:00, when a model is due. When every exam says a model is not worse anywhere and better somewhere, it waits for your word; then the lab gets it as a pull request to merge. The site is never changed by it.')}</p>
       {!history ? <Skeleton className="h-12 w-full" /> : (
-        <PagedList items={history} empty={<p className="text-sm text-muted-foreground" data-testid="scan-loop-empty">{tr('No cycle reported yet.')}</p>} render={r => {
+        <PagedList items={shown} empty={<p className="text-sm text-muted-foreground" data-testid="scan-loop-empty">{tr('No cycle reported yet.')}</p>} render={r => {
           const verdicts = LOOP_MODELS.filter(m => r.models[m]?.trained).map(m => loopModelName(m) + ': ' + (r.models[m]?.verdict === 'yes' ? tr('better') : r.models[m]?.verdict === 'no' ? tr('not better') : '—'));
           const reason = loopReason(r);
+          // one compact line under the title, cut with … (the whole text in its tooltip); the text is not selected by a tap
+          const line = [verdicts.join(' · '), reason].filter(Boolean).join(' — ');
           return (
-            <Plate key={r.id} data-testid="scan-loop-row" data-state={r.state} className="mb-1.5" color={LOOP_COLOR[r.state] || 'var(--neutral)'}
-              title={<span>{loopStateName(r.state)}{r.version ? <span className="font-normal text-ink-3"> · {r.version}</span> : null}</span>}
-              sub={<span className="grid whitespace-normal">
-                <span><span className="font-mono">{shortWhen(r.startedAt || undefined, locale)}</span>{verdicts.length ? ' · ' + verdicts.join(' · ') : ''}</span>
-                {reason && <span data-testid="scan-loop-reason">{reason}</span>}
-              </span>}
+            <Plate key={r.id} data-testid="scan-loop-row" data-state={r.state} size="sm" className="mb-1 select-none" color={LOOP_COLOR[r.state] || 'var(--neutral)'}
+              title={<span><span className="font-mono font-normal text-ink-3">{shortWhen(r.startedAt || undefined, locale)}</span> · {loopStateName(r.state)}{r.version ? <span className="font-normal text-ink-3"> · {r.version}</span> : null}</span>}
+              sub={line ? <span className="block truncate" title={line} data-testid="scan-loop-reason">{line}</span> : undefined}
               right={r.prUrl ? <a className="inline-flex items-center gap-1 text-sm text-[var(--accent)]" href={r.prUrl} target="_blank" rel="noopener" data-testid="scan-loop-pr">
-                {tr('Pull request')} <IconExternalLink className="size-3.5" /></a> : undefined} />
+                {tr('PR')} <IconExternalLink className="size-3.5" /></a> : undefined}
+              onDelete={() => remove([r.id])}
+              selecting={sel.on} selected={sel.picked.has(r.id)} onToggle={() => sel.toggle(r.id)} />
           );
         }} />
       )}
+      <SelectBar sel={sel} onDelete={remove} />
     </Section>
   );
 }

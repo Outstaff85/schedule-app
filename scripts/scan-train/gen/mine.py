@@ -441,12 +441,23 @@ def exam_guard(rows, runs, real_rows):
     return exam_ids, exam_keys, exam_hashes
 
 
+def pool_offence(p, exam_ids, exam_keys, exam_hashes):
+    """Why a pool row may not be in the pool → "examExample" (an exam id or an exam split key), "likeExam" (a picture
+    within PHASH_NEAR bits of an exam picture), or None when it may."""
+    if p.get("id") in exam_ids or (p.get("key") and p["key"] in exam_keys):
+        return "examExample"
+    if p.get("phash") and near(p["phash"], exam_hashes):
+        return "likeExam"
+    return None
+
+
 def check_pool(pool, exam_ids, exam_keys, exam_hashes):
     """SystemExit when the pool holds an exam id, an exam split key or a picture within PHASH_NEAR of an exam picture."""
     for p in pool:
-        if p.get("id") in exam_ids or (p.get("key") and p["key"] in exam_keys):
+        why = pool_offence(p, exam_ids, exam_keys, exam_hashes)
+        if why == "examExample":
             raise SystemExit(f"gen mine: the hard pool would hold an exam example ({p.get('kind')}) — not written")
-        if p.get("phash") and near(p["phash"], exam_hashes):
+        if why == "likeExam":
             raise SystemExit("gen mine: the hard pool would hold a picture like an exam one — not written")
 
 

@@ -8,8 +8,8 @@
 // form — both still the page's (ManagerBridge); Delete never asks (Undo).
 import * as React from 'react';
 import {
-  IconAlertTriangle, IconBeach, IconCash, IconChevronDown, IconChevronUp, IconCircleCheck, IconDownload, IconFilter, IconId, IconLayoutGrid, IconLink, IconList,
-  IconScan, IconTransfer, IconTrash, IconUserPlus, IconUsers, IconX,
+  IconAlertTriangle, IconBeach, IconCash, IconChevronDown, IconChevronUp, IconCircleCheck, IconDownload, IconFileDownload, IconFilter, IconId, IconLayoutGrid, IconLink, IconList,
+  IconScan, IconTransfer, IconTrash, IconUserPlus, IconX,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -22,7 +22,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { DataTable, type DataColumn } from '@/components/ui/data-table';
-import { Empty, EmptyContent, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Plate, type PlateAction } from '@/components/shared/plate';
 import { Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
@@ -31,6 +30,7 @@ import { SelectBar, SelectRow, useSelection } from '@/components/shared/select-m
 import { undoDelete } from '@/components/shared/undo';
 import type { ManagerBridge, WorkerRow, WorkersSnapshot } from './bridge';
 import { TransferAskWindow } from './TransferAsk';
+import { DownloadData } from './DownloadData';
 import { isFirmAdminSession } from './logic/access';
 import { Line, MoreChip, NoticeChip, TodayPin } from './pieces';
 import { hoursShort } from './today';
@@ -99,6 +99,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
 
   // every hook before the early return: a hook after it crashed the tab when the data came in after the first draw
   const [dl, setDl] = React.useState<{ done: number; total: number } | null>(null);
+  const [downloading, setDownloading] = React.useState<string | null>(null);
 
   if (!snap.ready) return <Loading />;
 
@@ -142,8 +143,11 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const menu = (w: WorkerRow): PlateAction[] => [
     { label: tr('Open card'), icon: <IconId />, onSelect: () => api.openWorker(w.id) },
     ...(w.canPay ? [{ label: tr('Pay'), icon: <IconCash />, onSelect: () => api.openPay(w.id) }] : []),
+    // the same Download data window as the card's ⋮ (owner, 2026-12-09)
+    { label: tr('Download documents'), icon: <IconFileDownload />, onSelect: () => setDownloading(w.id) },
     ...(can ? [{ label: tr('Punch link'), icon: <IconLink />, onSelect: () => api.copyLink(w.id) }] : []),
   ];
+  const downloadW = downloading ? api.record(downloading) : null;
 
   const plate = (w: WorkerRow) => (
     <Plate key={w.id} data-testid="worker-plate" data-wid={w.id} className="mb-1.5"
@@ -214,6 +218,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
 
   return (
     <div data-testid="workers">
+      {downloadW && <DownloadData w={downloadW} api={api} onClose={() => setDownloading(null)} />}
       <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="workers-head">
         {can && (
           // One create button (owner, 2026-10-26): its main part scans a new worker's passport / ID, its menu
@@ -274,14 +279,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
         )}
       </div>
 
-      {noneAtAll ? (
-        <Empty data-testid="workers-empty" className="mx-auto max-w-md">
-          <EmptyMedia><IconUsers /></EmptyMedia>
-          <EmptyTitle>{tr('No workers yet')}</EmptyTitle>
-          <EmptyDescription>{tr('Add a worker by hand or scan a passport / ID.')}</EmptyDescription>
-          {can && <EmptyContent><Button variant="primary" className="og-new" onClick={api.addWorker}><IconUserPlus />{tr('Add the first worker')}</Button></EmptyContent>}
-        </Empty>
-      ) : !list.length ? (
+      {noneAtAll ? null : !list.length ? (
         <div data-testid="workers-none" className="rounded-[14px] border border-dashed border-white/20 px-3 py-6 text-center text-sm text-ink-2">{tr('No workers found')}</div>
       ) : (
         <>

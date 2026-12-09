@@ -1768,7 +1768,7 @@
   "The training loop failed": "מחזור האימון נכשל",
   "The training loop needs you": "מחזור האימון זקוק לך",
   "Automatic training": "אימון אוטומטי",
-  "The PC trains by itself at night, 01:00–09:00, when a model is due: a new cycle once a week, on a Friday night. It gives the lab a new version only when every exam says it is not worse anywhere and better somewhere and the golden set is there — as a pull request to merge. The site is never changed by it.": "המחשב מאמן בעצמו בלילה, 01:00–09:00, כשמגיע זמנו של מודל: מחזור חדש פעם בשבוע, בליל שישי. הוא נותן למעבדה גרסה חדשה רק כשכל מבחן אומר שהיא לא גרועה יותר בשום מקום וטובה יותר במקום כלשהו, וסט הזהב קיים — כבקשת משיכה למיזוג. האתר לעולם אינו משתנה על ידו.",
+  "The PC trains by itself once a week, on Saturday night from 01:00, when a model is due. When every exam says a model is not worse anywhere and better somewhere, it waits for your word; then the lab gets it as a pull request to merge. The site is never changed by it.": "המחשב מתאמן לבד פעם בשבוע, בליל שבת מ-01:00, כשמודל צריך אימון. כשכל מבחן אומר שהמודל לא גרוע יותר בשום מקום וטוב יותר במקום כלשהו, המחזור ממתין למילה שלך; אז המעבדה מקבלת אותו כבקשת מיזוג. את האתר הוא לא משנה אף פעם.",
   "No cycle reported yet.": "עדיין לא דווח אף מחזור.",
   "better": "טוב יותר",
   "not better": "לא טוב יותר",
@@ -2001,5 +2001,14 @@
   "Given to this login only — not in the template": "ניתן למשתמש הזה בלבד — לא בתבנית",
   "Taken off for this login only — the template gives it": "הוסר למשתמש הזה בלבד — התבנית נותנת אותו",
   "Back to the template": "חזרה לתבנית",
-  "Role and rights follow {0}; a tick here changes this login only.": "התפקיד וההרשאות לפי {0}; סימון כאן משנה רק את המשתמש הזה."
+  "Role and rights follow {0}; a tick here changes this login only.": "התפקיד וההרשאות לפי {0}; סימון כאן משנה רק את המשתמש הזה.",
+  "Better — waiting for your word": "טוב יותר — ממתין למילה שלך",
+  "Look at the exam figures; the lab gets the new models on your word": "עיין בתוצאות המבחנים; המעבדה תקבל את המודלים החדשים לפי המילה שלך",
+  "The training loop made better models — waiting for your word": "מחזור האימון יצר מודלים טובים יותר — ממתין למילה שלך",
+  "Report deleted": "הדוח נמחק",
+  "{0} reports deleted": "{0} דוחות נמחקו",
+  "PR": "PR",
+  "Tap to copy": "הקש כדי להעתיק",
+  "Download contract": "הורד חוזה",
+  "This client has no contract yet": "ללקוח זה אין עדיין חוזה"
 }

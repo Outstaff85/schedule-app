@@ -605,6 +605,15 @@ def test_the_loop_reports_come_with_the_stats(functions_main):
     assert feedback.loop_reports({"latest": "x", "history": ["y", {"id": "a"}]}) == {"latest": None, "history": [{"id": "a"}]}
 
 
+def test_the_super_admin_deletes_loop_reports():
+    doc = {"latest": {"id": "c2"}, "history": [{"id": "c2"}, {"id": "c1"}, {"id": "c0"}], "other": 1}
+    got, n = feedback.drop_loop_reports(doc, ["c1", "nope", 5])
+    assert n == 1 and got["history"] == [{"id": "c2"}, {"id": "c0"}] and got["latest"] == {"id": "c2"} and got["other"] == 1
+    got, n = feedback.drop_loop_reports(doc, ["c2"])   # the latest goes too: the bell no longer shows it
+    assert n == 1 and got["latest"] is None and [h["id"] for h in got["history"]] == ["c1", "c0"]
+    assert doc["history"][0] == {"id": "c2"}           # the doc it was given is not changed
+
+
 def test_a_super_admins_full_document_belongs_to_the_firm_it_views(functions_main, monkeypatch):
     asked = []
     monkeypatch.setattr(functions_main, "collects_documents", lambda db, tenant: asked.append(tenant) or False)

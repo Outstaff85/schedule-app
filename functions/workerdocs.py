@@ -315,6 +315,23 @@ def summary_page(doc, rows, listing, title):
         line(f"{i}. {name}", 11, right - 12)
 
 
+def _fn_part(s):
+    """Latin and Hebrew letters, digits and single spaces only; a quote inside a Hebrew word (בע"מ) becomes the
+    gershayim (בע״מ) — a plain quote is not allowed in a Windows file name. Form 101's own rule (form101_b3 fn_part)."""
+    s = re.sub(r'(?<=[֐-׿])"(?=[֐-׿])', "״", str(s or ""))
+    s = re.sub(r"(?<=[֐-׿])'", "׳", s)
+    return re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9֐-׿ ]", " ", s)).strip()
+
+
+def file_name(w, company):
+    """Download data's file name, as Form 101's (docs/form101-field-map.md → File name; owner, 2026-12-09):
+    "<given> <surname> - <ID or passport number> - <company>.pdf" — an empty part left out, the number's letters and
+    digits upper case, the card's name when the document's names are not there, "worker" when there is none."""
+    full = " ".join(x for x in (_fn_part(w.get("docGiven")), _fn_part(w.get("docSurname"))) if x) or _fn_part(w.get("name")) or "worker"
+    no = re.sub(r"[^A-Za-z0-9]", "", str(w.get("docId") or w.get("passportNo") or w.get("israeliId") or "")).upper()
+    return " - ".join(x for x in (full, no, _fn_part(company)) if x) + ".pdf"
+
+
 def summary_rows(db, tenant, w):
     """The summary page's facts (never pay or rates)."""
     t = db.collection("tenants").document(tenant)
@@ -436,7 +453,8 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     data = out.tobytes(garbage=4, deflate=True)
     if len(data) > MAX_BYTES:
         raise Refused(413, E_TOO_BIG)
-    name = re.sub(r"[\\/:*?\"<>|]", " ", (w.get("name") or "worker").strip()) + " - data.pdf"
+    firm = db.collection("tenants").document(tenant).get()
+    name = file_name(w, ((firm.to_dict() or {}).get("companyName") or "") if firm.exists else "")
     return {"pdf": data, "name": name, "pages": out.page_count, "parts": ["summary"] + [s[1] for s in sections],
             "labels": [s[0] for s in sections], "dropped": dropped + reader.dropped, "withheld": sorted(set(withheld))}
 

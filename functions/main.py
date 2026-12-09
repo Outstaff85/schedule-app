@@ -342,7 +342,8 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
     and the Hebrew field reader's (H8c; counted: heShadowCards / heShadowRight / heAiRight).
     {"action": "attempt", "attempts": [...]} / {"action": "attemptOutcome", "dir", "outcome", "workerId"?} from
     the scanner (S8): every scan attempt, for the training, and what became of it (a page deleted, the worker saved).
-    {"action": "stats"} (a super-admin): the counts, and whether retraining is due — the edges, the document type, the
+    {"action": "deleteLoop", "ids": [...]} (a super-admin): the automatic training cycle's reports of those ids deleted
+    (feedback.drop_loop_reports). {"action": "stats"} (a super-admin): the counts, and whether retraining is due — the edges, the document type, the
     scan attempts, and the readers (passportsSince / idCardsSince against REAL_NEEDED: the real passports and ID cards
     saved since each reader's last training, feedback.reader_counts), and the automatic training cycle's reports
     (_scan_stats: "loop").
@@ -368,6 +369,20 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
         if payload.get("action") == "mode":  # the scan window (any manager login): how to use the document type model
             cur = db.collection("scanSettings").document("current").get().to_dict() or {}
             return _json({"ok": True, "doctypeMode": cur.get("doctypeMode") if cur.get("doctypeMode") in DOCTYPE_MODES else "shadow"})
+        if payload.get("action") == "deleteLoop":   # Admin → Scanner → Automatic training: the super-admin deletes reports
+            if claims.get("role") != "superadmin":
+                return _json({"error": "Only the super-admin sees the scanner's training"}, 403)
+            ids = payload.get("ids")
+            if not isinstance(ids, list) or not ids or len(ids) > 100:
+                return _json({"error": "ids: a list of 1–100 cycle ids"}, 400)
+            ref = db.collection("scanTrainingStats").document(feedback.LOOP_DOC)
+
+            @firestore.transactional
+            def drop(tx):
+                doc, n = feedback.drop_loop_reports((ref.get(transaction=tx).to_dict() or {}), ids)
+                tx.set(ref, doc)
+                return n
+            return _json({"ok": True, "deleted": drop(db.transaction())})
         if payload.get("action") == "stats":
             if claims.get("role") != "superadmin":
                 return _json({"error": "Only the super-admin sees the scanner's training"}, 403)

@@ -16,7 +16,10 @@ def test_a_training_package_missing_fails_instead_of_skipping(monkeypatch):
 
 def test_ci_turns_it_on_where_the_training_packages_are_installed():
     import pathlib
-    wf = (pathlib.Path(__file__).resolve().parents[2] / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    assert "SCAN_TRAIN_FULL: '1'" in wf
+    root = pathlib.Path(__file__).resolve().parents[2]
+    wf = (root / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    assert "SCAN_TRAIN_FULL: '1'" in wf and "scripts/ci-venv.sh" in wf
+    # the packages are installed by the kept Python the jobs share (scripts/ci-venv.sh, owner 2026-12-09)
+    venv = (root / "scripts" / "ci-venv.sh").read_text(encoding="utf-8")
     for pkg in ("onnxruntime", "albumentations==2.0.8", "albucore==0.0.24", "timm", "onnx2torch", "download.pytorch.org/whl/cpu"):
-        assert pkg in wf, pkg
+        assert pkg in venv, pkg

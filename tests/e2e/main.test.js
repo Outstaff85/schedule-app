@@ -2290,7 +2290,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(d5h.body.lang === 'en', "download data: the call sends the language picked in the app, for the attached sheet's words " + d5h.body.lang);
   ok(await waitFor(p, () => window.__saved.length === 1, 30000), 'download data: the PDF is saved');
   const d5n = await p.evaluate(() => ({name: window.__saved[0].name, tabs: window.__opened.length}));
-  ok(/ - data\.pdf$/.test(d5n.name) && !/^[0-9a-f-]{20,}/.test(d5n.name) && d5n.tabs === 0, "download data: saved under the worker's name, no tab opened " + JSON.stringify(d5n));
+  ok(/^Avi Cohen( - [A-Z0-9]+)? - Firm One\.pdf$/.test(d5n.name) && d5n.tabs === 0, "download data: saved as Form 101 is named — <given> <surname> - <number> - <company>.pdf (no number: left out), no tab opened " + JSON.stringify(d5n));
   const d5 = await p.evaluate(async () => {
     const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
     HTMLAnchorElement.prototype.click = window.__origClick;
@@ -2578,6 +2578,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(ccDocs1.length === 1 && ccDocs1[0].id === ccR.id && ccDocs1[0].type === 'contract' && ccDocs1[0].signed === true && ccDocs1[0].signRequestId === ccR.id
     && ccDocs1[0].path === ccR.part.path && ccListed1.length === 1 && ccListed1[0].id === ccR.id && ccListed1[0].from === 'doc',
     'client contracts: the signed contract is in the client\'s documents, once, and listed from them ' + JSON.stringify({ccDocs1, ccListed1}));
+  ok(await waitFor(p, () => document.querySelector('#clientModal [data-sec="contract"]').dataset.has === '1' && !!document.querySelector('#clientModal [data-testid="client-contract-download"]'), 15000),
+    'client contracts: with a signed contract the Contract section turns green and has Download contract');
   // Sign here: the client signs in the window
   await p.click('#clientModal [data-testid="client-contract-here"]');
   await p.waitForSelector('[data-testid="client-contract-here-window"] [data-testid="client-sign-show"]', {timeout: 30000});
@@ -3079,7 +3081,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.evaluate(() => { workers.find(w => w.id === 'w1').status = window.__wpKeep.status; render(); autoSave(); });
   ok(wp.chip === 'red' && wp.more && wp.bar === 'var(--red)' && wp.sheet && wp.notices.includes('Contract not saved') && wp.head === 'Avi Cohen' && wp.card && wp.backToNotices, 'worker plate: a red notice chip opens the notices sheet; "Open worker card" opens the card, closing it goes back to the sheet ' + JSON.stringify(wp));
   ok(wp.onePage && wp.hoursStatus && wp.edit, 'worker card: one page — no Info / Docs / Hours switch; the facts, the Documents and Hours sent boxes and the documents box all on it; one Edit button ' + JSON.stringify({onePage: wp.onePage, hoursStatus: wp.hoursStatus, edit: wp.edit}));
-  ok(wp.menu === 'Edit,Open card,Pay,Punch link,Delete' && wp.pendingHidden && wp.stillThere && wp.undone && wp.leftOut && wp.notYet && wp.deleted, 'workers: Delete never asks — Undo keeps the worker, otherwise it is removed after 5 s ' + JSON.stringify(wp));
+  ok(wp.menu === 'Edit,Open card,Pay,Download documents,Punch link,Delete' && wp.pendingHidden && wp.stillThere && wp.undone && wp.leftOut && wp.notYet && wp.deleted, 'workers: Delete never asks — Undo keeps the worker, otherwise it is removed after 5 s ' + JSON.stringify(wp));
   ok(wp.selHead && wp.selOn && wp.sel === '1 selected' && wp.vac, 'workers: a Select button, boxes only after it; a tick, the bulk bar sets Vacation and Select ends ' + JSON.stringify({selHead: wp.selHead, selOn: wp.selOn, sel: wp.sel, vac: wp.vac}));
   // Select → Download → Form 101: each picked worker's Form 101 saved as its own file under the worker's name (owner, 2026-12-08).
   await p.evaluate(() => { window.__saved = []; window.__origClick3 = HTMLAnchorElement.prototype.click;
@@ -3185,6 +3187,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const br = bar.getBoundingClientRect(), svr = saved.getBoundingClientRect();
     r.saved = /^Saved: /.test(saved.textContent.trim()) && svr.left < br.left + 8 && edit.getBoundingClientRect().left > svr.right
       && more.getBoundingClientRect().right > br.right - 8 && br.bottom > mr.bottom - 40;
+    // a tap on the name or on a fact's box (the ID) copies it as plain text (the clipboard's text, nothing else), never opens Edit
+    const got = [], real = navigator.clipboard && navigator.clipboard.writeText;
+    try { Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: t => { got.push(t); return Promise.resolve(); }}}); } catch (e) { got.push('no stub'); }
+    const cn = q('[data-testid="card-copy-name"]'), ci = q('[data-testid="card-copy-id"]');
+    cn && cn.click(); ci && ci.click(); await wait(200);
+    r.copy = !!cn && got[0] === String(w.name).trim() && (!ci || got[1] === ci.textContent.trim());
+    r.copied = got;
     sw.click(); await wait(400);
     r.flipOff = w.status === 'fired';
     const sw2 = document.querySelector('#workerCardModal [data-testid="card-status-switch"]');
@@ -3205,6 +3214,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('#workerCardModal [data-testid="card-docs-add"]');
   wcd.add = await waitFor(p, () => document.getElementById('workerDocOverlay').classList.contains('open') && !!document.querySelector('#workerDocModal [data-testid="doc-upload"]'), 5000);
   await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); }); }); await sleep(300);
+  ok(wcd.copy, 'worker card: a tap on the name or the ID / passport number copies it as plain text ' + JSON.stringify(wcd.copied));
   ok(wcd.topRight && wcd.vacationOn && wcd.pills && wcd.flipOff && wcd.offShown && wcd.flipOn,
     'worker card: one Active ↔ Inactive switch at the top right — a stored vacation shows on and stays, a flip sets Inactive, again Active ' + JSON.stringify(wcd));
   ok(wcd.noMonth && wcd.supplier === 'Supplier —' && wcd.hr === 'HR —' && wcd.address.join('|') === 'Address|Haifa|Herzl 5'
@@ -3548,14 +3558,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   ok(/translateY/.test(swipeLost.down) && swipeLost.after === '', 'phone: a swipe whose element is drawn again leaves no window half way down ' + JSON.stringify(swipeLost));
   const swipe = await p.evaluate(async () => {
+    // the swipe above may have closed it (a quick one counts as a flick): the card open again
+    if (!document.getElementById('workerCardOverlay').classList.contains('open')) { openWorkerCard(1); await new Promise(r => setTimeout(r, 400)); }
     const m = document.getElementById('workerCardModal'), r = m.getBoundingClientRect(), x = r.left + 40, y = r.top + 20;
     const t = (type, dy) => { const tp = new Touch({identifier: 1, target: m, clientX: x, clientY: y + dy}); m.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [tp], changedTouches: [tp]})); };
-    const drag = async dy => { t('touchstart', 0); for (let d = 10; d <= dy; d += 20) t('touchmove', d); t('touchend', dy); await new Promise(r => setTimeout(r, 400)); };
-    await drag(40); const short = document.getElementById('workerCardOverlay').classList.contains('open');
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    // slow: a pause between the moves (the end's speed is what a flick is measured by)
+    const drag = async (dy, slow) => { t('touchstart', 0); for (let d = 10; d <= dy; d += 20) { if (slow) await wait(80); t('touchmove', d); } if (slow) await wait(80); t('touchend', dy); await wait(400); };
+    await drag(40, true); const short = document.getElementById('workerCardOverlay').classList.contains('open');
     await drag(200); const long = document.getElementById('workerCardOverlay').classList.contains('open');
-    return {short, long, locked: getComputedStyle(document.body).overflow};
+    // a quick short flick closes too (owner, 2026-12-09)
+    openWorkerCard(1); await wait(400);
+    await drag(40); const flick = document.getElementById('workerCardOverlay').classList.contains('open');
+    return {short, long, flick, locked: getComputedStyle(document.body).overflow};
   });
-  ok(swipe.short && !swipe.long, 'phone: a swipe down closes a window, a short one does not ' + JSON.stringify(swipe));
+  ok(swipe.short && !swipe.long && !swipe.flick, 'phone: a swipe down closes a window, a short slow one does not, a quick flick does ' + JSON.stringify(swipe));
   // Salary on a phone: a worker's ⋮ deletes the period's punches through the Undo snack
   const salPeriod = await p.evaluate(async () => { const was = ManagerBridge.accounting().period; switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all'); return was; });
   await p.waitForSelector('[data-testid="sal-row"]');
@@ -3635,7 +3652,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('#suppliersRoot [data-testid="supplier-plate"] [data-testid="supplier-name"] >> nth=0'); await sleep(400);
   cpl.supWindow = await p.evaluate(() => document.getElementById('supplierOverlay').classList.contains('open') && !!document.querySelector('#supplierModal [data-testid="supplier-editor"]'));
   await p.evaluate(() => { closeModal('supplierOverlay'); switchTab('clients'); }); await sleep(200);
-  ok(cpl.noRate && cpl.crumb === 'Clients' && cpl.crumbS === 'Suppliers' && cpl.sidebar && cpl.old && cpl.menu === 'Edit,Manual punch,Delete' && cpl.pending && cpl.undone && cpl.sel === '1 selected' && cpl.noWindow && cpl.notYet && cpl.deleted
+  ok(cpl.noRate && cpl.crumb === 'Clients' && cpl.crumbS === 'Suppliers' && cpl.sidebar && cpl.old && cpl.menu === 'Edit,Manual punch,Download contract,Delete' && cpl.pending && cpl.undone && cpl.sel === '1 selected' && cpl.noWindow && cpl.notYet && cpl.deleted
     && cpl.supplier && cpl.supMenu === 'Edit,Delete' && cpl.supWindow,
     'clients / suppliers (React): plates with notices, the section lit in the menu (no breadcrumb), no side panel, ⋮, Delete → Undo, Select → Delete after 5 s; supplier plates open the supplier window ' + JSON.stringify(cpl));
   // The Select template (owner, 2026-10-27) on two lists — Clients (its head row, after New) and Workers (its own row):
@@ -3979,7 +3996,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(sa.shown && sa.figs.endsWith(',42/20,5/20,7,3') && sa.mode === 'shadow' && /10 pages/.test(sa.shadow) && /90%/.test(sa.shadow) && /80%/.test(sa.shadow) && /4 passports/.test(sa.mrz) && /75%/.test(sa.mrz) && /50%/.test(sa.mrz) && /5 ID cards/.test(sa.he) && /80%/.test(sa.he) && /60%/.test(sa.he) && sa.on === 'checked'
     && sa.after && /"mixed"/.test(sa.sent) && /"tenant-one":false/.test(sa.sent),
     'Admin → Scanner: the figures, the shadow, the passport zone reader\'s and the Hebrew field reader\'s shadow, the document type model set to Mixed and a firm\'s full documents turned off (scan_feedback) ' + JSON.stringify(sa));
-  ok(/^rejected\|Not better — nothing published.*Document type: not better.*Document type: turn exam under 98%\| \/ published\|Published to the lab · v9.*Document edges: better.*Merge the pull request.*\|https:\/\/github\.com\/Outstaff85\/schedule-app\/pull\/400$/.test(sa.loop || ''),
+  ok(/^rejected\|.*Not better — nothing published.*Document type: not better.*Document type: turn exam under 98%\| \/ published\|.*Published to the lab · v9.*Document edges: better.*Merge the pull request.*\|https:\/\/github\.com\/Outstaff85\/schedule-app\/pull\/400$/.test(sa.loop || ''),
     'Admin → Scanner → Automatic training: the last cycles newest first — the state, the version, each model\'s verdict, the reason and the PR link ' + JSON.stringify(sa.loop));
   // Admin lists draw 10 rows at first (Errors, Timings), at phone and desktop sizes
   await p.evaluate(async () => {

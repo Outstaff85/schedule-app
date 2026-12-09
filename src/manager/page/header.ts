@@ -138,7 +138,7 @@ function scanIdCardsNotice(){
     detail:tr('{0} real ID cards saved since the last training — run /scan-train on the PC',{0:n}), at:new Date().setHours(0,0,0,0), open:openScanAdmin};
 }
 // The automatic training cycle on the owner's PC (docs/scan-training.md → The automatic cycle → Reports): its latest
-// report when it is new — a new lab version with its PR to merge, nothing published, waiting for the golden set, failed
+// report when it is new — a new lab version with its PR to merge, nothing published, better models waiting for the owner's word, failed
 // (src/manager/logic/scanloop.ts loopNotice; scan_feedback's stats "loop", read with the notices above).
 function scanLoopNotice(){
   if((getSession()||{} as any).role!=='superadmin'||!__scanTrain) return null;

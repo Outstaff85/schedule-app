@@ -46,13 +46,36 @@ const NONE = <span className="text-faint">—</span>;
 
 /** A fact of the card: a small caption over its value (a second line under it when given); `wide` across both columns.
  * Every box takes its column's width — a pair is two equal boxes, never one stretched. */
+// a tap on a fact's box copies its value as plain text (owner, 2026-12-09: every field of the card); the card gives it
+const CopyCtx = React.createContext<((text: string) => void) | null>(null);
+
 function Kv({ label, children, sub, wide, testid }: { label: string; children: React.ReactNode; sub?: React.ReactNode; wide?: boolean; testid?: string }) {
+  const copy = React.useContext(CopyCtx);
+  const empty = children == null || children === '' || children === false;
+  const value = React.useRef<HTMLDivElement>(null), under = React.useRef<HTMLDivElement>(null);
+  const onCopy = (e: React.MouseEvent) => {
+    if (!copy || empty || (e.target as HTMLElement).closest('button, a, input')) return;
+    e.stopPropagation();
+    // the characters alone: no colour, no background — what the box shows, its second line after the first
+    copy([value.current?.innerText, under.current?.innerText].map(x => String(x || '').trim()).filter(Boolean).join(' '));
+  };
   return (
-    <div className={cn('min-w-0 rounded-[14px] bg-white/[.04] px-3 py-2 min-[701px]:px-3.5 min-[701px]:py-2.5', wide && 'col-span-2')} data-testid="card-kv" data-kv={testid}>
+    <div className={cn('min-w-0 rounded-[14px] bg-white/[.04] px-3 py-2 min-[701px]:px-3.5 min-[701px]:py-2.5', wide && 'col-span-2', copy && !empty && 'cursor-copy')}
+      data-testid="card-kv" data-kv={testid} role={copy && !empty ? 'button' : undefined} title={copy && !empty ? tr('Tap to copy') : undefined} onClick={onCopy}>
       <small className="block text-[11px] text-ink-2 min-[701px]:text-xs">{label}</small>
-      <div className="mt-0.5 break-words text-sm text-ink min-[701px]:text-[15px]">{children == null || children === '' || children === false ? NONE : children}</div>
-      {sub != null && sub !== '' && sub !== false && <div className="break-words text-xs text-ink-2 min-[701px]:text-[13px]">{sub}</div>}
+      <div ref={value} className="mt-0.5 break-words text-sm text-ink min-[701px]:text-[15px]">{empty ? NONE : children}</div>
+      {sub != null && sub !== '' && sub !== false && <div ref={under} className="break-words text-xs text-ink-2 min-[701px]:text-[13px]">{sub}</div>}
     </div>
+  );
+}
+
+/** A value copied on a tap as plain text — no colour, no background, nothing but the characters (owner,
+ * 2026-12-09: the name or the passport number pasted elsewhere); the toast says so. */
+function CopyText({ text, api, testid, className, children }: { text: string; api: ManagerBridge; testid: string; className?: string; children?: React.ReactNode }) {
+  return (
+    <button type="button" data-testid={testid} title={tr('Tap to copy')}
+      className={cn('max-w-full cursor-copy text-left underline decoration-white/25 decoration-dotted underline-offset-4 hover:decoration-white/60', className)}
+      onClick={e => { e.stopPropagation(); api.copyText(String(text).trim()); }}>{children ?? text}</button>
   );
 }
 
@@ -247,7 +270,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
       }}>
       {/* the middle scrolls; the bottom bar stays at the bottom of the sheet */}
       <div className="min-h-0 shrink overflow-y-auto" data-testid="card-body">
-        <WorkerHeadLine head={snap} right={<StatusSwitch snap={snap} api={api} />} />
+        <WorkerHeadLine head={snap} title={snap.name ? <CopyText text={snap.name} api={api} testid="card-copy-name" className="truncate" /> : undefined} right={<StatusSwitch snap={snap} api={api} />} />
         <div className="mb-2 flex flex-wrap items-center gap-1.5 empty:hidden" data-testid="card-chips">
           <NoticeChipsAll notices={snap.notices} onOpen={() => { api.closeModal('workerCardOverlay'); api.openNotices(w.id); }} />
           <NewBadge createdAt={w.createdAt} />
@@ -265,8 +288,9 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
           </div>
         )}
 
+        <CopyCtx.Provider value={t => api.copyText(t)}>
         <div className="grid grid-cols-2 gap-2 min-[701px]:gap-2.5" data-testid="card-info">
-          <Kv label={tr('ID / Passport')} testid="id">{docId && <span className="font-mono">{docId}</span>}</Kv>
+          <Kv label={tr('ID / Passport')} testid="id">{docId && <span className="font-mono" data-testid="card-copy-id">{docId}</span>}</Kv>
           <Kv label={tr('Clients')} testid="clients">{snap.clients.length ? snap.clients.map((o, i) => <React.Fragment key={o.id}>{i > 0 && ', '}<span style={{ color: o.color }}>{o.name}</span></React.Fragment>) : <span className="text-ink-2">{tr('Not assigned to any object')}</span>}</Kv>
           <Kv label={tr('HR')} testid="hr">{snap.hr && (snap.hr.name
             ? <span style={{ color: snap.hr.color }}>{snap.hr.name}</span>
@@ -294,6 +318,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
           {can && <MissingScanRows snap={snap} api={api} />}
           <DocsBox snap={snap} api={api} />
         </div>
+        </CopyCtx.Provider>
       </div>
 
       <div className="mt-3 flex shrink-0 items-end justify-between gap-2 border-t border-white/10 pt-3" data-testid="card-actions">

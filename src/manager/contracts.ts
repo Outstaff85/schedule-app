@@ -122,7 +122,7 @@ export function openPdfBlob(blob: Blob, name = 'data.pdf'): void {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-/** A PDF saved as a file under its own name ("<worker> - data.pdf"): opened in a tab instead, the browser's viewer
+/** A PDF saved as a file under its own name ("<given> <surname> - <number> - <company>.pdf"): opened in a tab instead, the browser's viewer
  *  saves it under the blob link's random id (owner, 2026-12-08: "a barcode instead of the name"). */
 export function savePdfBlob(blob: Blob, name = 'data.pdf'): void {
   const url = URL.createObjectURL(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }));

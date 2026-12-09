@@ -27,7 +27,8 @@ Writes <out>/train.jsonl (default <home>/models/<model>/), <out>/select.jsonl an
   training side of today's index with a label a person gave, a made-up one joins from its training run under
   <home>/gen/runs (its QA passed) — and repeated --hard-repeat (HARD_REPEAT) times its kind's repeat. Before writing,
   the pool is checked again against today's index, exam rows and exam pictures (gen.mine.exam_guard and check_pool: an
-  exam id, an exam split key or a picture within PHASH_NEAR bits of an exam picture is refused); the real share stays
+  exam id, an exam split key or a picture within PHASH_NEAR bits of an exam picture is left out of the pool and
+  counted, "droppedForExam" — the mix goes on with the rest); the real share stays
   under REAL_CAP (the hard repeat is lowered when needed); the pool's sha256 and counts go into mix.json ("hard") and
   the data fingerprint, so --resume and --more see the change;
 - mix.json: the counts, K asked and used, the real share, the seed the made-up sample was drawn with (fresh unless
@@ -69,8 +70,10 @@ def exam_keys_of(index_rows):
 
 def real_rows(index_rows, model):
     """The real index's rows for one model → (training rows, select rows) in the training scripts' format; a hard row
-    (no target) and a row on neither training side are left out; the document type leaves self rows out for now, and
-    the select set holds no self row (the epoch is never picked by agreement with the old model)."""
+    (no target) and a row on neither training side are left out; a self row (no one touched it: a frame the model
+    found, a type Haiku gave on a scan saved with no worker) trains at SELF_WEIGHT at most, and one on the select side
+    goes to the training rows instead (the epoch is never picked by agreement with the old model — owner, 2026-12-09:
+    every real photo trains)."""
     train, select = [], []
     for r in index_rows:
         t = (r.get("targets") or {}).get(model)
@@ -84,12 +87,12 @@ def real_rows(index_rows, model):
                    "weight": min(base["weight"], gc.SELF_WEIGHT) if base["self"] else base["weight"]}
         else:
             if base["self"]:
-                continue   # the document type learns no self label for now
+                base["weight"] = min(base["weight"], gc.SELF_WEIGHT)
             turn = (r.get("targets") or {}).get("turn") or {}
             row = {**base, "doctype": t.get("doctype"), "turnBy": turn.get("turnBy"), "turnFixed": turn.get("turnFixed")}
-        if row["weight"] <= 0 or (row["self"] and r["split"] == "select"):
+        if row["weight"] <= 0:
             continue
-        (select if r["split"] == "select" else train).append(row)
+        (select if r["split"] == "select" and not row["self"] else train).append(row)
     return train, select
 
 
@@ -204,21 +207,28 @@ def read_pool(path):
 
 
 def check_hard(pool, index_rows, work=None):
-    """gen mine's guard run again now: SystemExit when the pool holds an exam id, an exam split key or a picture within
-    PHASH_NEAR bits of an exam picture — by today's real index, exam rows and exam gen runs (gen.mine.exam_guard; a real
-    row's pHash taken again from its file when it is still there)."""
+    """gen mine's guard run again now, by today's real index, exam rows and exam gen runs (gen.mine.exam_guard; a real
+    row's pHash taken again from its file when it is still there) → (the pool without the rows it now refuses, the
+    counts dropped by why: examExample — an exam id or an exam split key —, likeExam — a picture within PHASH_NEAR bits
+    of an exam picture). A pool written before today's exam changed loses only those rows; the mix goes on (owner,
+    2026-12-09: a stale pool must not end the cycle)."""
     from . import mine
     rows, runs = mine.read_inputs(None, work)
     ids, keys, hashes = mine.exam_guard(rows, runs, index_rows)
-    fresh = []
+    kept, dropped = [], {"examExample": 0, "likeExam": 0}
     for p in pool:
+        q = p
         if p.get("kind") == "real" and p.get("file") and pathlib.Path(p["file"]).exists():
-            p = {**p, "phash": mine._phash_file(p["file"]) or p.get("phash")}
-        fresh.append(p)
-    try:
-        mine.check_pool(fresh, ids, keys, hashes)
-    except SystemExit as e:
-        raise SystemExit(f"--hard: {e} (gen mix checked the pool against today's index and exam pictures)")
+            q = {**p, "phash": mine._phash_file(p["file"]) or p.get("phash")}
+        why = mine.pool_offence(q, ids, keys, hashes)
+        if why:
+            dropped[why] += 1
+        else:
+            kept.append(p)
+    if dropped["examExample"] or dropped["likeExam"]:
+        print(f"--hard: {dropped['examExample']} pool rows of the exam and {dropped['likeExam']} like an exam picture "
+              f"left out (the pool is older than today's exam); {len(kept)} kept")
+    return kept, dropped
 
 
 def hard_rows(pool, model, real, synth, work=None):
@@ -495,9 +505,11 @@ def main(model, real_dir=None, synth_run=None, synth_n=0, midv_n=0, smartdoc_n=0
     hard_meta, hard_ids, hard_made = None, set(), {}
     if hard:
         pool, sha = read_pool(hard)
-        check_hard(pool, index, work)   # today's exam: nothing the exam keeps, nothing like an exam picture
+        n_pool = len(pool)
+        pool, dropped = check_hard(pool, index, work)   # today's exam: nothing the exam keeps, nothing like an exam picture
         hard_ids, hard_made, hcounts = hard_rows(pool, model, real, synth, work)
-        hard_meta = {"file": str(hard), "sha256": sha, "rows": len(pool), "repeatAsked": int(hard_repeat), **hcounts}
+        hard_meta = {"file": str(hard), "sha256": sha, "rows": n_pool, "droppedForExam": dropped,
+                     "repeatAsked": int(hard_repeat), **hcounts}
     if not (real or synth or more or hard_made):
         raise SystemExit("nothing to mix — python -m gen real, and/or --synth-run DIR")
     select_from = "real" if select else None
