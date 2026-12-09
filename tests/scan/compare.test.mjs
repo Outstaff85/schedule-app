@@ -196,5 +196,22 @@ await run('names: a reference decides between two readings', () => {
   assert.deepEqual({ ...r }, { v: 'משה', unsure: false });
   assert.deepEqual({ ...SP.mrzNames('P<ISRCOHEN<<MOSHE<DAVID'.padEnd(44, '<')) }, { surname: 'COHEN', given: 'MOSHE DAVID' });
 });
+await run('a page read as no ID card or passport is asked again, never answered from the cache', async () => {
+  const cache = new Map(), answers = [{ type: 'other' }, { type: 'passport', surname: 'SAMPLE', given: 'TEST', passportNo: 'X0000000' }];
+  let asked = 0;
+  const deps = { readDoc: async () => answers[Math.min(asked++, 1)], extraPageReader: () => null, verifierFor: () => async () => ({}), verifyOneFor: () => async () => null, detect: async q => ({ img: q, kind: null }) };
+  const page = [{ b64: 'AAAA', mediaType: 'image/jpeg', kind: 'passport', upright: true }];
+  const con = newCtx.console, warn = con.warn; let said = ''; con.warn = m => { said = String(m); };
+  try {
+    const a = await SP.readPages(page, deps, cache);
+    assert.equal(a.record, null);
+    assert.match(said, /took for passport read as type "other"/);
+    const b = await SP.readPages(page, deps, cache);
+    assert.equal(asked, 2, 'the AI asked again');
+    assert.equal(b.record && b.record.type, 'passport');
+    await SP.readPages(page, deps, cache);
+    assert.equal(asked, 2, 'a passport read is kept');
+  } finally { con.warn = warn; }
+});
 console.log(`scan process: ${passed} passed, ${failed} failed (${N} generated scans: ${JSON.stringify(seen)})`);
 process.exit(failed ? 1 : 0);
