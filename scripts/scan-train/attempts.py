@@ -86,10 +86,10 @@ def examples_of(answer, outcomes=()):
     holds_kept = {j for i, j in under.items() if j is not None and not gone(i)}
     out, before = [], []   # before: (page index, its right corners) of the pages kept so far
     for i, q in enumerate(quads):
-        if q is None:
-            continue  # taken whole: no frame was found, nothing to teach the frame finder
-        right = fixed[i] or q
-        on = under[i]
+        if q is None and fixed[i] is None:
+            continue  # taken whole: no frame was found and none drawn, nothing to teach the frame finder
+        right = fixed[i] or q   # no frame found but a person drew one: the model's miss, taught by the drawn frame
+        on = under.get(i)
         if gone(i):
             # (a deleted page lying on another teaches nothing: "nothing here" would be said of the photo
             # with the one under it still on it; nor one with a kept page found inside it)

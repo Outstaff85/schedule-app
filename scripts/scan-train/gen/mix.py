@@ -70,8 +70,10 @@ def exam_keys_of(index_rows):
 
 def real_rows(index_rows, model):
     """The real index's rows for one model → (training rows, select rows) in the training scripts' format; a hard row
-    (no target) and a row on neither training side are left out; the document type leaves self rows out for now, and
-    the select set holds no self row (the epoch is never picked by agreement with the old model)."""
+    (no target) and a row on neither training side are left out; a self row (no one touched it: a frame the model
+    found, a type Haiku gave on a scan saved with no worker) trains at SELF_WEIGHT at most, and one on the select side
+    goes to the training rows instead (the epoch is never picked by agreement with the old model — owner, 2026-12-09:
+    every real photo trains)."""
     train, select = [], []
     for r in index_rows:
         t = (r.get("targets") or {}).get(model)
@@ -85,12 +87,12 @@ def real_rows(index_rows, model):
                    "weight": min(base["weight"], gc.SELF_WEIGHT) if base["self"] else base["weight"]}
         else:
             if base["self"]:
-                continue   # the document type learns no self label for now
+                base["weight"] = min(base["weight"], gc.SELF_WEIGHT)
             turn = (r.get("targets") or {}).get("turn") or {}
             row = {**base, "doctype": t.get("doctype"), "turnBy": turn.get("turnBy"), "turnFixed": turn.get("turnFixed")}
-        if row["weight"] <= 0 or (row["self"] and r["split"] == "select"):
+        if row["weight"] <= 0:
             continue
-        (select if r["split"] == "select" else train).append(row)
+        (select if r["split"] == "select" and not row["self"] else train).append(row)
     return train, select
 
 
