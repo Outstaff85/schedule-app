@@ -3,9 +3,7 @@
 SCAN_TRAIN_FULL=1 (set by the CI's Functions tests step, where the scanner's training packages are installed): a test's
 pytest.importorskip of one of the training packages (FULL) imports it for real, so a missing package fails the test
 instead of skipping it — the numeric scanner-training checks (the weighted losses, the turn loss, gen build --focus,
-the ONNX parity...) then always run in CI. Without it (a PC with only the functions' packages) they skip as before.
-
-In CI the tests run on 4 workers (pytest-xdist); the files that may use the emulators stay together on one (_uses_emulator)."""
+the ONNX parity...) then always run in CI. Without it (a PC with only the functions' packages) they skip as before."""
 import importlib
 import os
 
@@ -31,20 +29,6 @@ def strict_importorskip(modname, minversion=None, reason=None, **kw):
 if os.environ.get("SCAN_TRAIN_FULL") == "1":
     pytest.importorskip = strict_importorskip
 
-
-# In parallel (CI: pytest -n 4 --dist loadgroup, pytest-xdist) only the scanner-training checks (test_scan_train_*: no
-# emulator, no server code — and the heaviest) spread over the workers; every other file may reach the shared emulators
-# (directly, or through the server code it imports, which wipes and writes them), so they run on one worker, one after
-# another, as without -n. Without -n the mark changes nothing.
-def _uses_emulator(path):
-    return not path.name.startswith("test_scan_train_")
-
-
-@pytest.hookimpl(tryfirst=True)   # before xdist's own hook, which reads the group marks into the test ids
-def pytest_collection_modifyitems(config, items):
-    for item in items:
-        if _uses_emulator(item.path):
-            item.add_marker(pytest.mark.xdist_group("emulator"))
 
 
 _FUNCTIONS_MAIN = "functions_main"

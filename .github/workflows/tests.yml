@@ -144,9 +144,12 @@ jobs:
         run: |
           bash ../../scripts/ci-emulators.sh fn 28080 29099 29199
           npm install --no-audit --no-fund --prefer-offline
-          which_tests="../auth"
-          [ "${{ needs.changes.outputs.fn }}" = true ] || which_tests="$(ls ../auth/test_scan_train_*.py | tr '\n' ' ')"
-          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $which_tests -q -n 4 --dist loadgroup"
+          # the scanner-training checks (no emulator, no server code, the heaviest) on 4 workers (pytest-xdist); every other
+          # file may reach the shared emulators, so they run after, in one process, as always
+          train_tests="$(echo ../auth/test_scan_train_*.py)"
+          other="true"
+          if [ "${{ needs.changes.outputs.fn }}" = true ]; then other="$PYTHON -m pytest ../auth -q --ignore-glob='*test_scan_train_*'"; fi
+          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $train_tests -q -n 4 && $other"
 
   # The browser tests on the built dist/ (the usual emulator ports: the app connects to them); a training-only change
   # runs the phone parity check alone (the lab's resampling against gen/phone.py).
