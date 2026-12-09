@@ -10,7 +10,7 @@
 import * as React from 'react';
 import {
   IconBraces, IconCalendarRepeat, IconCalendarUser, IconChevronDown, IconChevronLeft, IconChevronRight, IconCopy, IconCheck,
-  IconDownload, IconFileSpreadsheet, IconFileTypePdf, IconUserPlus, IconUsers, IconX, IconCalendarOff,
+  IconDownload, IconFileSpreadsheet, IconFileTypePdf, IconUsers, IconX, IconCalendarOff,
 } from '@tabler/icons-react';
 import { localYMD } from '@/lib/payroll';
 import { tr, uiLocale } from '@/lib/i18n';
@@ -25,7 +25,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Empty, EmptyContent, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Plate } from '@/components/shared/plate';
 import { Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
@@ -369,15 +368,7 @@ export function Schedule({ snap, api }: { snap: ScheduleSnapshot; api: ManagerBr
             <SelectHead sel={sel} testid="sched-select" />
           </div>
         )}
-        <PagedList items={vis} columns render={row}
-          empty={
-            <Empty data-testid="schedule-empty" className="mx-auto max-w-md">
-              <EmptyMedia><IconUsers /></EmptyMedia>
-              <EmptyTitle>{tr('No one on the schedule')}</EmptyTitle>
-              <EmptyDescription>{snap.clientId ? tr('This site has no active workers.') : tr('Workers with working days show here; pick a site to see all its workers.')}</EmptyDescription>
-              {snap.canAddWorker && <EmptyContent><Button variant="primary" className="og-new" onClick={api.addWorker}><IconUserPlus />{tr('Add a worker')}</Button></EmptyContent>}
-            </Empty>
-          } />
+        <PagedList items={vis} columns render={row} empty={null} />
       </Section>
 
       <SelectBar sel={sel}>

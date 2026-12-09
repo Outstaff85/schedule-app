@@ -9,7 +9,7 @@
 import * as React from 'react';
 import {
   IconAlertTriangle, IconBeach, IconCash, IconChevronDown, IconChevronUp, IconCircleCheck, IconDownload, IconFilter, IconId, IconLayoutGrid, IconLink, IconList,
-  IconScan, IconTransfer, IconTrash, IconUserPlus, IconUsers, IconX,
+  IconScan, IconTransfer, IconTrash, IconUserPlus, IconX,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -22,7 +22,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { DataTable, type DataColumn } from '@/components/ui/data-table';
-import { Empty, EmptyContent, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Plate, type PlateAction } from '@/components/shared/plate';
 import { Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
@@ -274,14 +273,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
         )}
       </div>
 
-      {noneAtAll ? (
-        <Empty data-testid="workers-empty" className="mx-auto max-w-md">
-          <EmptyMedia><IconUsers /></EmptyMedia>
-          <EmptyTitle>{tr('No workers yet')}</EmptyTitle>
-          <EmptyDescription>{tr('Add a worker by hand or scan a passport / ID.')}</EmptyDescription>
-          {can && <EmptyContent><Button variant="primary" className="og-new" onClick={api.addWorker}><IconUserPlus />{tr('Add the first worker')}</Button></EmptyContent>}
-        </Empty>
-      ) : !list.length ? (
+      {noneAtAll ? null : !list.length ? (
         <div data-testid="workers-none" className="rounded-[14px] border border-dashed border-white/20 px-3 py-6 text-center text-sm text-ink-2">{tr('No workers found')}</div>
       ) : (
         <>
