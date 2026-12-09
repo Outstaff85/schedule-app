@@ -63,6 +63,12 @@ function cached<T>(cache: Cache, img: Img, step: string, make: () => Promise<T>,
   return p.then(clone);
 }
 
+/** Admin → Errors: a page the scanner took for `kind` that the AI read as no ID card or passport — the answer's type and
+ *  its fields' names only, never a value. */
+function warnNotDoc(kind: string, p: Rec | null): void {
+  console.warn('aiReadDoc: a page the scanner took for ' + kind + ' read as ' + (p ? 'type "' + String(p.type) + '" (' + Object.keys(p).join(', ') + ')' : 'nothing'));
+}
+
 export async function readPages(input: InPage[], deps: Deps, cache: Cache = new Map()): Promise<ReadResult> {
   const t0 = Date.now(), total = input.length;
   const tm = { primaryReadMs: 0, verifyMs: 0, extraWaitMs: 0 };
@@ -122,7 +128,7 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
         const p = await readDoc(it);
         // a page the scanner took for an ID card or passport that the AI read as something else: said in Admin → Errors
         // (the answer's type and fields' names only — no value)
-        if (!isDoc(p) && (kind === 'passport' || kind === 'id_front')) console.warn('aiReadDoc: a page the scanner took for ' + kind + ' read as ' + (p ? 'type "' + String(p.type) + '" (' + Object.keys(p).join(', ') + ')' : 'nothing'));
+        if (!isDoc(p) && (kind === 'passport' || kind === 'id_front')) warnNotDoc(kind, p);
         if (isDoc(p)) {
           prefetchFrom(i + 1, p);
           if (p.fieldBoxes) progress(tr('Checking the digits again… (page {0} of {1})', { 0: i + 1, 1: total }), Math.max(55, readPct(i) - 20));
