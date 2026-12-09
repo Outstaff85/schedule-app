@@ -196,7 +196,7 @@ def _scan_attempts(payload, claims, db, stats_ref, storage):
     """Every scan attempt (S8): {"action": "attempt", "attempts": [...]} from the scanner on the
     site or in the lab, sent as each attempt is decided (any manager login). Each goes to
     attempts/new/<source>/<YYYY-MM-DD>/<id>/ (picture.jpg + answer.json) and counts toward the
-    training (attemptsSince); none for a firm whose collection is off (collects_documents). Each kept one also gets
+    training (attemptsSince; not one closed without Done that no one looked at); none for a firm whose collection is off (collects_documents). Each kept one also gets
     an owner note, Firestore scanAttempts/<feedback.attempt_key(folder)> {tenantId, dir, createdAt}: a later
     outcome is checked against it (the server's bucket token may only write). → the folder of each kept attempt,
     for a later outcome."""
@@ -210,7 +210,7 @@ def _scan_attempts(payload, claims, db, stats_ref, storage):
     now = datetime.datetime.now(datetime.timezone.utc)
     bucket = []
     fb = lambda: bucket[0] if bucket else (bucket.append(_model_bucket(storage)) or bucket[0])
-    dirs, refused = {}, 0
+    dirs, refused, teach = {}, 0, 0
     for raw in attempts[:feedback.MAX_ATTEMPTS]:
         a, why = feedback.check_attempt(raw)
         if not a:
@@ -221,8 +221,9 @@ def _scan_attempts(payload, claims, db, stats_ref, storage):
         datastore.put([(f"{base}/answer.json", datastore.as_json(feedback.attempt_record(a, claims.get("tenantId"), now, pic)))], fb)
         db.collection("scanAttempts").document(feedback.attempt_key(base)).set({"tenantId": tenant, "dir": base, "createdAt": now})
         dirs[a["id"]] = base
+        teach += a["outcome"] != "closed"   # one no one looked at (closed without Done) is kept, but makes no training due
     if dirs:
-        stats_ref.set({"attemptsSince": firestore.Increment(len(dirs)), "attempts": firestore.Increment(len(dirs)), "updatedAt": now}, merge=True)
+        stats_ref.set({"attemptsSince": firestore.Increment(teach), "attempts": firestore.Increment(len(dirs)), "updatedAt": now}, merge=True)
     return _json({"ok": True, "kept": len(dirs), "refused": refused, "dirs": dirs})
 
 

@@ -16,7 +16,8 @@ attempts/used/ one whose key now says exam is in neither — a published version
 model version that made it), outcome, retakeGroup, and the targets per model — each with who gave it (labelBy) and its
 weight:
 - edges (attempts, records' corner copies): "human-moved" when the corners were moved past MOVED_MIN, "human-confirmed"
-  for a page the user deleted ("nothing here"), else "self" (the model's own corners, no one touched them);
+  for a page the user deleted ("nothing here"), else "self" (the model's own corners, no one touched them); a page of an
+  attempt closed without Done that no one looked at is "review" (no target, split none: kept to look at, never trained on);
 - doctype (page copies, documents' pages): "human-confirmed" for a type the user changed or ticked (✓: the record's
   doctypeConfirmed, which the scanner lab sends with every type a person ticked or picked — functions/feedback.py keeps
   it), "human-saved"
@@ -65,8 +66,8 @@ def edges_target(x, moved=None):
         return ("human-moved", 1.0) if human else ("self", gc.SELF_WEIGHT)
     if x["kind"] == "none":
         return "human-confirmed", 1.0          # the user deleted it: nothing here
-    if x["kind"] == "hard":
-        return None, 0.0                       # retaken with no corner moved: no right answer known
+    if x["kind"] in ("hard", "review"):
+        return None, 0.0                       # retaken, or closed without Done, with no corner moved: no answer known
     return ("self", gc.SELF_WEIGHT) if x.get("self") else ("human-moved", 1.0)
 
 
@@ -104,7 +105,9 @@ def doctype_target(r, saved=False, links=None):
     lb, w = (("human-confirmed", 1.0) if changed or confirmed else ("human-saved", 1.0) if saved_with_worker(r, links)
              else ("self", gc.SELF_WEIGHT))
     keep = r.get("keepEvery")
-    sample = keep if isinstance(keep, int) and not isinstance(keep, bool) and keep >= 1 else (1 if changed else KEEP_EVERY)
+    # a page a person changed or picked is not a sample of the right ones: it stands for itself (the site sends every
+    # picked page with its copy since 2026-12-09, as the lab does)
+    sample = keep if isinstance(keep, int) and not isinstance(keep, bool) and keep >= 1 else (1 if changed or confirmed else KEEP_EVERY)
     return {"doctype": fixed, "given": given, "by": by, "labelBy": lb, "weight": w, "sampleWeight": sample}
 
 
@@ -188,17 +191,19 @@ def attempt_rows(folders, keys, exam_keys=frozenset(), write=None):
             if not file:
                 continue
             lb, w = edges_target(x)
-            hard = x["kind"] == "hard"
+            hard, review = x["kind"] == "hard", x["kind"] == "review"
             row = {"id": f"att-{aid}-{x['page']}", "source": "attempt", "area": area, "file": file, "key": key,
-                   "split": split, "origin": ans.get("source") or "site", "labVersion": ans.get("model") or None,
+                   "split": "none" if review else split, "origin": ans.get("source") or "site", "labVersion": ans.get("model") or None,
                    "outcome": outcome_of(ans, outs), "retakeGroup": group_of(d, ans), "page": x["page"],
                    "createdAt": str(ans.get("createdAt") or "") or None, "hard": hard,
-                   "targets": {} if hard else {"edges": {"fixed": to(x["target"]), "model": to(quads[x["page"]]),
+                   "targets": {} if hard or review else {"edges": {"fixed": to(x["target"]), "model": to(quads[x["page"]]),
                                                          "none": x["kind"] == "none", "rejected": to(x["rejected"]),
                                                          "moved": float(ans.get("moved") or 0) if x["page"] == 0 else 0.0,
                                                          "labelBy": lb, "weight": w}}}
-            if hard:
+            if hard or review:
                 row["rejected"] = to(x["rejected"])
+            if review:
+                row["review"] = True   # closed without Done and no one looked: kept to look at, never trained on
             if x.get("on") is not None:
                 row["inside"] = True
             rows.append(finish(row))
@@ -356,6 +361,7 @@ def summary(rows, dropped=0, dupes=None):
     return {"rows": len(rows), "byLabelBy": dict(sorted(by_label.items())), "bySource": dict(sorted(by_source.items())),
             "byTarget": dict(sorted(per_model.items())), "modelOwnDropped": int(dropped), "duplicates": dupes or {},
             "hardExamples": sum(bool(r.get("hardExample")) for r in rows), "hard": sum(bool(r.get("hard")) for r in rows),
+            "review": sum(bool(r.get("review")) for r in rows),
             "selfLeftOut": sum(bool(r.get("selfLeftOut")) for r in rows),
             "unprovenLeftOut": sum(bool(r.get("unprovenLeftOut")) for r in rows)}
 

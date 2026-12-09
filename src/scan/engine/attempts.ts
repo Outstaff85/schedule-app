@@ -6,7 +6,9 @@
 // kept (Looks good on each of its pages still shown, Done, or left alone at Done), retaken (Retake: the next shot shares its
 // group) or a page deleted. Sent to scan_feedback ('attempt') with the signed-in user's token (the surface's
 // idToken); with no network it waits on the phone (IndexedDB 'scanAttempts'), 5 at most, an hour at most.
-// On the site a kept attempt waits for Done (holdForDone: a window closed without Done sends nothing); the lab
+// On the site a kept attempt waits for Done (holdForDone); a window closed without Done sends every attempt all the
+// same (owner, 2026-12-09: a scan given up on may be the wrong form or badly found — just what training wants) —
+// the ones looked at (Looks good, corners set by hand) as kept, the ones left alone as "closed"; the lab
 // has no Done and sends it at once, and shows the new attempts since the last training (stats).
 //
 // Unlike the old lab, nothing is decided for the user (owner, 2026-10-24): a new shot or pick does not mark the
@@ -31,7 +33,8 @@ export const QUEUE_MAX = 5, QUEUE_MS = 3600e3, PICTURE_MAX = 1600, FRAMES_KEPT =
 const DB = 'scanAttempts', STORE = 'queue';
 
 export type AttemptInput = 'camera' | 'photo' | 'pdf';
-export type Outcome = 'kept' | 'retaken';
+/** closed: the site's window closed without Done and no one looked at it (sent for review, never a right answer). */
+export type Outcome = 'kept' | 'retaken' | 'closed';
 
 /** One attempt as scan_feedback takes it. */
 export interface AttemptData {
@@ -254,10 +257,16 @@ export class Attempts {
     this.frames.clear();
   }
 
-  /** The window closed without Done: the attempts on it are forgotten (nothing is sent), their photos too (and
-   *  the lab's undecided rows on the phone). */
+  /** The window closed without Done (owner, 2026-12-09: nothing lost): on the site every attempt is still sent —
+   *  the ones kept with Looks good (held for Done) and those whose corners were set by hand as kept, the ones left
+   *  alone as "closed" (training keeps them for review, never as a right answer); the photos are let go. The lab
+   *  (no Done) forgets its undecided rows on the phone instead. */
   drop(): void {
     if (!this.holdForDone) for (const l of this.onScreen) { const id = l.a.id; this.track(this.chained(id, () => this.del(id))); }
+    else {
+      for (const l of this.onScreen) l.a.outcome = l.a.edgesFixed || l.a.edgesMoreFixed.some(q => !!q) ? 'kept' : 'closed';
+      for (const l of [...this.heldForDone, ...this.onScreen]) void this.queue(l);
+    }
     this.onScreen = []; this.heldForDone = []; this.frames.clear(); this.retakeGroup = null;
   }
 

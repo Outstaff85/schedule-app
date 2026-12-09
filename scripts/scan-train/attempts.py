@@ -22,7 +22,11 @@ What each page teaches:
   (it is not known which document was meant), nor does a deleted page lying on another, nor a deleted page
   with a kept page found inside it (the photo still shows that one there);
 - a retaken attempt with no corners moved: no right answer is known, so it is never trained on;
-  its first page goes to the exam as a hard page (the new model should answer differently)."""
+  its first page goes to the exam as a hard page (the new model should answer differently);
+- a closed attempt (the site's window closed without Done, no one looked at it — owner, 2026-12-09): a page whose
+  corners were moved teaches them as a kept one does; one left alone is "review" — the model's corners no one
+  confirmed (rejected: the model's quad), never trained on nor examined, kept for gen mine and the owner to look at
+  (the scan may have been the wrong form or badly found)."""
 
 WHOLE = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 
@@ -77,6 +81,7 @@ def examples_of(answer, outcomes=()):
         if not any(fixed):
             return [{"kind": "hard", "page": 0, "target": None, "rejected": quads[0], "paint": [], "self": False,
                      "on": None, "cut": None}] if quads[0] else []
+    closed = answer.get("outcome") == "closed"
     gone = lambda i: i in deleted or answer.get("outcome") == "deleted"
     # the page each one lies inside, as the phone found it (one level: the lab looks inside the pages findNext found)
     under = {}
@@ -88,8 +93,13 @@ def examples_of(answer, outcomes=()):
     for i, q in enumerate(quads):
         if q is None and fixed[i] is None:
             continue  # taken whole: no frame was found and none drawn, nothing to teach the frame finder
-        right = fixed[i] or q   # no frame found but a person drew one: the model's miss, taught by the drawn frame
         on = under.get(i)
+        if closed and fixed[i] is None and not gone(i):
+            out.append({"kind": "review", "page": i, "target": None, "rejected": q, "paint": [p for _, p in before],
+                        "self": False, "on": on, "cut": None if on is None else quads[on]})
+            before.append((i, q))   # it is still on the photo: the pages after it are found with it painted over
+            continue
+        right = fixed[i] or q   # no frame found but a person drew one: the model's miss, taught by the drawn frame
         if gone(i):
             # (a deleted page lying on another teaches nothing: "nothing here" would be said of the photo
             # with the one under it still on it; nor one with a kept page found inside it)

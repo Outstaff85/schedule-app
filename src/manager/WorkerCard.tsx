@@ -60,7 +60,7 @@ function Kv({ label, children, sub, wide, testid }: { label: string; children: R
     copy([value.current?.innerText, under.current?.innerText].map(x => String(x || '').trim()).filter(Boolean).join(' '));
   };
   return (
-    <div className={cn('min-w-0 rounded-[14px] bg-white/[.04] px-3 py-2 min-[701px]:px-3.5 min-[701px]:py-2.5', wide && 'col-span-2', copy && !empty && 'cursor-copy')}
+    <div className={cn('min-w-0 rounded-[14px] bg-white/[.04] px-3 py-2 min-[701px]:px-3.5 min-[701px]:py-2.5', wide && 'col-span-2', copy && !empty && 'cursor-pointer')}
       data-testid="card-kv" data-kv={testid} role={copy && !empty ? 'button' : undefined} title={copy && !empty ? tr('Tap to copy') : undefined} onClick={onCopy}>
       <small className="block text-[11px] text-ink-2 min-[701px]:text-xs">{label}</small>
       <div ref={value} className="mt-0.5 break-words text-sm text-ink min-[701px]:text-[15px]">{empty ? NONE : children}</div>
@@ -74,7 +74,7 @@ function Kv({ label, children, sub, wide, testid }: { label: string; children: R
 function CopyText({ text, api, testid, className, children }: { text: string; api: ManagerBridge; testid: string; className?: string; children?: React.ReactNode }) {
   return (
     <button type="button" data-testid={testid} title={tr('Tap to copy')}
-      className={cn('max-w-full cursor-copy text-left underline decoration-white/25 decoration-dotted underline-offset-4 hover:decoration-white/60', className)}
+      className={cn('max-w-full cursor-pointer text-left underline decoration-white/25 decoration-dotted underline-offset-4 hover:decoration-white/60', className)}
       onClick={e => { e.stopPropagation(); api.copyText(String(text).trim()); }}>{children ?? text}</button>
   );
 }

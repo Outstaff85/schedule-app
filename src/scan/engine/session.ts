@@ -33,7 +33,7 @@
 // (owner, 2026-10-24). fix(pageId, pts): the corners set by hand go with the
 // attempt (edgesFixed / edgesMoreFixed) and the page is cut again under the same id. done() and discard() end
 // the scan: a shot or pick in work stops, the pages are let go (the session outlives a closed window on the
-// site); discard() sends nothing (the site's window closed without Done).
+// site); discard() sends them too, the ones no one looked at as "closed" (the site's window closed without Done).
 //
 // After a shot the live frame goes on by itself once the shot has settled (owner, 2026-10-26: no Next to tap) —
 // with its frame kept on the document just taken (green while held there; owner, 2026-10-27: wiped, it came back
@@ -734,7 +734,8 @@ export class ScanSession {
     this.endScan();
   }
 
-  /** The window closed without Done (the site): nothing is sent, the scan ends. */
+  /** The window closed without Done (the site): every attempt still sent — the ones looked at as kept, the rest
+   *  as "closed" (Attempts.drop) —, the scan ends. */
   discard(): void {
     this.attempts.drop();
     this.endScan();

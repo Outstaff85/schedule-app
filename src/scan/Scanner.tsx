@@ -31,14 +31,14 @@ import { DOCTYPES, detectDoctype, pageCopy, type Doctype } from './doctype';
 import { attemptFolders, doctypeMode, scanAttempts, scanSessionId, sendFeedback, type DoctypeMode, type Example } from './server';
 import { loadBatches, saveBatches } from './store';
 import { engineStatusText } from './status-text';
-import { prepareEarly, releaseSession, takeSession } from './keep';
+import { releaseSession, takeSession } from './keep';
 import { ScanSession } from './engine/session';
 import { siteSurface } from './engine/surface';
 import { QUEUE_MAX } from './engine/attempts';
 import { turned } from './engine/upright';
 import { finalTurn, modelPick, type ModelPick } from './turn';
 import type { ShotPage } from './engine/shot';
-import type { SessionStatus } from './engine/status';
+import type { EngineStatus, SessionStatus } from './engine/status';
 import { ScannerScreen } from './ui/ScannerScreen';
 import { useBack } from './ui/back';
 import { kindOf, type KeptPage, type PageTyping, type ScanSessionLike, type UiPage } from './ui/useScanSession';
@@ -68,7 +68,9 @@ export type ReadFn = (pages: ScannedPage[], progress: (label: string, pct: numbe
  * model's type (doctypeModel, doctypeBy), the model's answer beside it (modelSaid) and, in Shadow, kept for the
  * example (doctypeShadow); turnBy: who set the turn the page is at — the face finder when it set the page upright
  * by its face (the cut's turn ≥ 0), else the same who gave its type. */
-type Stored = ScannedPage & { id: string; doctypeModel?: Doctype | null; doctypeBy?: 'haiku' | 'model'; doctypeShadow?: Doctype; modelSaid?: Doctype; turnBy?: 'face' | 'haiku' | 'model' };
+type Stored = ScannedPage & { id: string; doctypeModel?: Doctype | null; doctypeBy?: 'haiku' | 'model'; doctypeShadow?: Doctype; modelSaid?: Doctype; turnBy?: 'face' | 'haiku' | 'model';
+  /** a person picked this page's type in the scan window (the same as the model's or another): a confirmed label */
+  picked?: boolean };
 /** A batch: a camera shot (s<n>), the pictures of one pick (f<n>), or the pages before a Scan again. */
 type Batch = { key: string; source: 'camera' | 'file' | 'before'; pages: Stored[] };
 /** A page kept from before, with its batch. */
@@ -84,17 +86,20 @@ let rightSeen = 0; // one right page in five keeps its copy (the document type m
 let nextBefore = 0;
 
 /** The pages' training examples (functions/feedback.py, source "page"): every page with a type from
- * Haiku or the model — a changed one with its copy, one right page in five with its copy too —, each with the
- * scan's session id, the worker's id when known, and who set its turn. */
+ * Haiku or the model — a changed one with its copy, one a person picked (doctypeConfirmed, as the lab's — owner,
+ * 2026-12-09) with its copy too, one right page in five with its copy —, each with the scan's session id, the
+ * worker's id when known, and who set its turn. */
 async function examples(pages: Stored[], workerId?: string): Promise<Example[]> {
   const out: Example[] = [], sessionId = scanSessionId();
   for (const p of pages) {
     if (!p.doctypeModel) continue;
-    const fixed = p.kind || p.doctypeModel, changed = fixed !== p.doctypeModel, keep = !changed && rightSeen++ % 5 === 0;
+    const fixed = p.kind || p.doctypeModel, changed = fixed !== p.doctypeModel, confirmed = !!p.picked;
+    const keep = !changed && (confirmed || rightSeen++ % 5 === 0);
     const copy = changed || keep ? await pageCopy(p.b64, p.mediaType).catch(() => undefined) : undefined;
     if (changed && !copy) continue;
     out.push({ source: 'page', doctypeModel: p.doctypeModel, doctypeFixed: fixed, doctypeBy: p.doctypeBy || 'haiku',
       ...(p.doctypeShadow ? { doctypeShadow: p.doctypeShadow } : {}), ...(copy ? { pageImage: copy } : {}), ...(keep && copy ? { keep: true } : {}),
+      ...(confirmed ? { doctypeConfirmed: true as const } : {}),
       sessionId, ...(workerId ? { workerId } : {}), turnBy: p.turnBy || p.doctypeBy || 'haiku' });
   }
   return out;
@@ -108,6 +113,13 @@ async function jpegB64(c: OffscreenCanvas, quality: number): Promise<string> {
   return btoa(s);
 }
 
+/** The site's line for an engine status: the models ready stay ready while the readers load behind them (only a
+ *  new start — another way — or a failure is said again). */
+function engineLine(s: ScanSession, st: EngineStatus): string {
+  if (s.engines.state.phase === 'ready' && st.key !== 'preparing' && st.key !== 'failed') return tr('The scanner is ready');
+  return engineStatusText(st, false);
+}
+
 const isDoctype = (k: unknown): k is Doctype => (DOCTYPES as readonly unknown[]).includes(k);
 const batchOf = (p: ShotPage): { key: string; source: Batch['source'] } =>
   (p.record.shot > 0 ? { key: 's' + p.record.batch, source: 'camera' } : { key: 'f' + p.record.batch, source: 'file' });
@@ -118,8 +130,6 @@ async function idToken(): Promise<string | null> {
 }
 /** The site's scan session (made once, kept 3 minutes after the window closes: keep.ts). */
 const newSiteSession = (): ScanSession => new ScanSession(siteSurface(idToken));
-/** The site's session started ahead of the window (keep.ts prepareEarly; open.tsx prepareScanEarly). */
-export const prepareSiteEarly = (): boolean => !!prepareEarly(newSiteSession);
 
 /** The session as the screen drives it, with the window told of each page deleted. */
 function siteView(s: ScanSession, removed: (id: string) => void): ScanSessionLike {
@@ -215,7 +225,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   const chosen = React.useRef(new Map<string, Doctype>());
   const [chosenTick, setChosenTick] = React.useState(0);
   const choose = React.useCallback((id: string, kind: Doctype) => {
-    if (keptRef.current.some(x => x.id === id)) { setKept(xs => xs.map(x => (x.id === id ? { ...x, kind } : x))); return; }
+    if (keptRef.current.some(x => x.id === id)) { setKept(xs => xs.map(x => (x.id === id ? { ...x, kind, picked: true } : x))); return; }
     chosen.current.set(id, kind);
     setChosenTick(n => n + 1);
   }, []);
@@ -298,9 +308,13 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
         if (busy !== shotBusy.current) { shotBusy.current = busy; if (!busy) typeWaiting(session); }
       }),
       // while the models load, the status line says so (plainly: no model files or GPU layouts on the site)
-      session.log.on('status', st => { if (!seen) setEngineText(engineStatusText(st, false)); }),
+      // once the models are ready, the readers' later loading (the face finder…) does not take "ready" back (owner,
+      // 2026-12-09: Ready, then Downloading 0.0 / 0.0 MB, then Preparing… for good — the scanner was ready all along)
+      session.log.on('status', st => { if (!seen) setEngineText(engineLine(session, st)); }),
       session.attempts.on(f => setQueue(f.waiting)),
     ];
+    // a session ready already (kept from the last scan): said at once, as no status comes for it
+    if (session.engines.state.phase === 'ready') setEngineText(tr('The scanner is ready'));
     // the folders the server gives this session's attempts (sent at Done, or later from the queue — so it is left
     // set after the window closes): server.ts keeps this scan's for the worker window's save
     session.attempts.onDirs = attemptFolders;
@@ -326,7 +340,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
         const t = typed.current.get(id), k = chosen.current.get(id);
         if (!t || !t.b64) continue;
         const { key, source } = batchOf(shot);
-        put(key, source, { id, turn: -1, blurry: false, ...t, ...(k ? { kind: k } : {}) });
+        put(key, source, { id, turn: -1, blurry: false, ...t, ...(k ? { kind: k, picked: true } : {}) });
       }
       void saveBatches(list);
     }, 400);
@@ -358,7 +372,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
     for (const u of shown) {
       if (u.kept) {
         const k = keptRef.current.find(x => x.id === u.id);
-        if (k) { const { batch: _b, source: _s, ...p } = k; list.push({ ...p, kind: u.chosen || p.kind }); }
+        if (k) { const { batch: _b, source: _s, ...p } = k; list.push({ ...p, kind: u.chosen || p.kind, picked: !!p.picked || !!u.chosen }); }
         continue;
       }
       let t = typed.current.get(u.id);
@@ -368,7 +382,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
         const shot = shots.current.get(u.id), b64 = shot ? await jpegB64(shot.canvas, 0.9).catch(() => '') : '';
         if (b64) t = { ...(t || {}), b64, mediaType: 'image/jpeg' };
       }
-      if (t && t.b64) list.push({ id: u.id, turn: -1, blurry: false, ...t, kind: u.chosen || chosen.current.get(u.id) || t.kind });
+      if (t && t.b64) list.push({ id: u.id, turn: -1, blurry: false, ...t, kind: u.chosen || chosen.current.get(u.id) || t.kind, picked: !!(u.chosen || chosen.current.get(u.id)) });
     }
     if (gen.current !== g) return false;
     void examples(list, workerId).then(sendFeedback);  // in the background, queued when offline
@@ -433,7 +447,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
                 <input ref={files} type="file" multiple hidden data-testid="scan-start-input"
                   onChange={e => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) { setStart('files'); view.pick(list); } }} />
                 <p data-testid="scan-start-status" className="mt-3 flex min-h-5 items-center justify-center gap-1.5 text-[12px] text-ink-2">
-                  {engineText ? <><Spinner className="size-3.5" />{engineText}</> : null}
+                  {engineText ? <>{engineText !== tr('The scanner is ready') && <Spinner className="size-3.5" />}{engineText}</> : null}
                 </p>
               </div>
             </div>

@@ -605,12 +605,13 @@ await run('session.retake on a page already kept: its pages go to the attempt as
   assert.deepEqual(lab.server.bodies.filter(b => b.action === 'attemptOutcome').map(b => b.dir + ' ' + b.outcome + ' ' + b.page), ['att/shotL deleted 0', 'att/shotL deleted 1'], 'lab: sent already, told as deleted');
 });
 
-await run('session.done / discard: the pages let go; a scan closed without Done sends nothing at the next Done', async () => {
+await run('session.done / discard: the pages let go; a scan closed without Done still sends every attempt (looked at: kept, left alone: closed), once', async () => {
   const { s, server, file1 } = pickSession({ main: fakeEngine('main', 1), file: null });
   await s.pick([file1('a.jpg'), file1('b.jpg', 44, 30, 2)]);
   const old = [...s.pages.values()];
   s.keep(old[0].id);
-  s.discard();
+  s.discard(); await settle();
+  assert.deepEqual(sentAttempts(server).map(a => a.id + ' ' + a.outcome).sort(), [old[0].record.attempt + ' kept', old[1].record.attempt + ' closed'].sort(), 'discard: the page looked at sent as kept, the one left alone as closed');
   assert.equal(s.pages.size, 0, 'discard: no page held');
   assert.equal(s.fixable(old[1].id), null);
   assert.equal(s.attempts.frameOf(old[0].record.attempt), undefined, 'discard: no photo held');
@@ -618,11 +619,11 @@ await run('session.done / discard: the pages let go; a scan closed without Done 
   const now = [...s.pages.values()];
   assert.equal(now.length, 1);
   s.done(); await settle();
-  assert.deepEqual(sentAttempts(server).map(a => a.id), [now[0].record.attempt], 'only the new scan sent');
+  assert.deepEqual(sentAttempts(server).slice(2).map(a => a.id), [now[0].record.attempt], 'then only the new scan');
   assert.equal(s.pages.size, 0, 'done: no page held');
   assert.equal(s.attempts.frameOf(now[0].record.attempt), undefined, 'done: no photo held');
   s.done(); await settle();
-  assert.equal(sentAttempts(server).length, 1, 'nothing sent twice');
+  assert.equal(sentAttempts(server).length, 3, 'nothing sent twice');
 });
 
 await run('session.pick: a picture\'s pages are not held up by the readouts of the one before; a page deleted before its turn is not read', async () => {

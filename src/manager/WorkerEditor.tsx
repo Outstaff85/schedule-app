@@ -438,10 +438,11 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         <AccordionItem value="address" data-sec="address" color={colorOf(['address', 'houseNumber', 'city'], addrVals)}>
           <AccordionTrigger icon={<IconHome />} summary={summary(addrVals)}>{tr('Address')}</AccordionTrigger>
           <AccordionContent {...body('address')}>
-            <div className="grid grid-cols-[1.6fr_.8fr_1.3fr] gap-2.5 [&>*]:min-w-0">
+            {/* city first: the street is picked from that city's streets (owner, 2026-12-09: city, street, number) */}
+            <div className="grid grid-cols-[1.3fr_1.6fr_.8fr] gap-2.5 [&>*]:min-w-0">
+              {text('city', { label: tr('עיר'), placeholder: tr('עיר'), suggest: suggestCities })}
               {text('address', { label: tr('רחוב'), placeholder: tr('רחוב'), suggest: q => suggestStreets(String(form.getValues().city || ''), q) })}
               {text('houseNumber', { label: tr('מספר בית'), placeholder: tr('מס׳') })}
-              {text('city', { label: tr('עיר'), placeholder: tr('עיר'), suggest: suggestCities })}
             </div>
           </AccordionContent>
         </AccordionItem>

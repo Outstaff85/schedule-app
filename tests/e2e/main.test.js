@@ -825,9 +825,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const addr = await p.evaluate(async () => {
     openEditWorker(0); await T.tick(100);
     const was = {city: T.val('wCity'), street: T.val('wAddress')};
-    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}"] [role="option"]`)];
+    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}-list"] [role="option"]`)];
     document.getElementById('wCity').focus(); T.fill('wCity', 'תל אב');
     const r = {cityList: await T.until(() => opts('city').some(o => o.dataset.value === 'תל אביב - יפו'), 8000)};
+    // seen, not only there: the first option is what lies on its spot (the section's clipping once hid the list)
+    { const o = opts('city')[0], b = o.getBoundingClientRect(); r.seen = b.height > 0 && o.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); }
     opts('city').find(o => o.dataset.value === 'תל אביב - יפו').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
     await T.tick(100);
     r.city = T.val('wCity'); r.closed = !opts('city').length;
@@ -840,7 +842,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('workerOverlay'); await T.tick(200);
     return r;
   });
-  ok(addr.cityList && addr.city === 'תל אביב - יפו' && addr.closed && addr.streetList && addr.free,
+  ok(addr.cityList && addr.seen && addr.city === 'תל אביב - יפו' && addr.closed && addr.streetList && addr.free,
     'worker window: the city and street fields suggest from the official list (the streets of the picked city), and stay free text ' + JSON.stringify(addr));
   // A scan's city and street in the official list's spelling (owner, 2026-12-08): the same name written otherwise is
   // put in silently, the one name it most likely is with before / after, a name the list lacks stays, framed "check".
@@ -2436,7 +2438,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const c = clients.find(x => x.id === 'c1'), keep = {address: c.address, street: c.street, house: c.house, city: c.city};
     openEditClient('c1'); await T.tick(200);
     document.querySelector('#clientModal [data-sec="place"] button').click(); await T.tick(150);
-    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}"] [role="option"]`)];
+    const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}-list"] [role="option"]`)];
     const r = {fields: ['cCity', 'cStreet', 'cHouse'].every(id => !!document.getElementById(id)) && !document.getElementById('cAddr')};
     document.getElementById('cCity').focus(); T.fill('cCity', 'תל אב');
     r.cityList = await T.until(() => opts('cCity').some(o => o.dataset.value === 'תל אביב - יפו'), 8000);

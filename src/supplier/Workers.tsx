@@ -31,7 +31,7 @@ import { ButtonGroup } from '@/components/ui/button-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { DateInput } from '@/components/ui/date-picker';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { openScanner, prepareScanEarly } from '@/scan/open';
+import { openScanner } from '@/scan/open';
 import { readScan, resetScan } from '@/scan-process/session';
 import { snapAddress, workerFields } from '@/scan-process/worker';
 import { pageForStorage } from '@/manager/logic/uploads';
@@ -57,8 +57,6 @@ export function Workers() {
   const [hidden, setHidden] = React.useState<Set<string>>(new Set());
   const [edit, setEdit] = React.useState<SWorker | 'new' | null>(null);
   const [scan, setScan] = React.useState<Scan | null>(null);
-  // a new worker is usually scanned: the scanner's models start now, in the background (src/scan/keep.ts)
-  React.useEffect(() => { prepareScanEarly(true); }, []);
   const scanNew = async () => {
     try {
       const got = await scanWorker();
