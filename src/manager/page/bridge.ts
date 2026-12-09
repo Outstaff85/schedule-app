@@ -466,24 +466,20 @@ provideBridge({
   },
   firmProfile:()=>refreshTenantProfile(5*60*1000),
   // The Workers list's Select → Download (owner, 2026-12-08): each picked worker's Form 101 (the signed one as stored,
-  // else the preview built now) or contract (the latest kept in their documents, else the signed request's), saved as its
-  // own file "<worker> - Form 101.pdf" / "<worker> - Contract.pdf"; three at a time. A worker with none is named in `none`.
+  // else the preview built now) or contract (the latest kept in their documents), after the worker's summary sheet
+  // (worker_docs' bundle, as Download data), saved as its own file "<worker> - Form 101.pdf" / "<worker> - Contract.pdf"; three at a time. A worker with none is named in `none`.
   async downloadMany(ids?: any,kind?: any,onProgress?: any){
     const list=(ids||[]).map((id: string)=>workers.find((x?: any)=>x.id===id)).filter(Boolean);
     const out={saved:0, none:[] as string[], failed:[] as string[]};
     const profile=kind==='form101'?await refreshTenantProfile(5*60*1000):null;
     const fileName=(w: any)=>String(w.name||'worker').replace(/[\\/:*?"<>|]/g,' ').trim()+(kind==='form101'?' - Form 101.pdf':' - Contract.pdf');
+    // each file opens with the worker's summary sheet, as Download data makes it (owner, 2026-12-09: the sheet was
+    // missing): the bundle with only this document; one with nothing but its summary sheet is "none"
     const get=async(w: any): Promise<Blob|null>=>{
       const workerId=String(w.id);
-      if(kind==='form101'){
-        if((w.signedAt||form101KeptInFile(w))&&w.docFileId) return (await workerDocsCall({action:'file', workerId, fileId:String(w.docFileId)})).blob;
-        if(w.signedAt&&w.signedRequestId) return (await workerDocsCall({action:'signed', workerId, requestId:String(w.signedRequestId), which:'form101'})).blob;
-        return (await workerDocsCall({action:'form101', workerId, form101:form101Payload(w,w.docType!=='passport',profile)})).blob;
-      }
-      const kept=(w.docs||[]).filter((d?: any)=>d&&d.fileId&&d.type==='contract');
-      if(kept.length) return (await workerDocsCall({action:'file', workerId, fileId:String(kept[kept.length-1].fileId)})).blob;
-      if(w.signedAt&&w.signedRequestId) return (await workerDocsCall({action:'signed', workerId, requestId:String(w.signedRequestId), which:'contract'})).blob;
-      return null;
+      const include=kind==='form101'?{form101:true}:{contract:true};
+      const r=await workerDocsCall({action:'bundle', workerId, include, ...(kind==='form101'?{form101:form101Payload(w,w.docType!=='passport',profile)}:{})});
+      return Array.isArray(r.parts)&&r.parts.length>1?r.blob:null;
     };
     let next=0, done=0;
     const lane=async()=>{

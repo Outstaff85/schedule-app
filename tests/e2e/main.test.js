@@ -3085,7 +3085,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(wp.onePage && wp.hoursStatus && wp.edit, 'worker card: one page — no Info / Docs / Hours switch; the facts, the Documents and Hours sent boxes and the documents box all on it; one Edit button ' + JSON.stringify({onePage: wp.onePage, hoursStatus: wp.hoursStatus, edit: wp.edit}));
   ok(wp.menu === 'Edit,Open card,Pay,Download documents,Punch link,Delete' && wp.pendingHidden && wp.stillThere && wp.undone && wp.leftOut && wp.notYet && wp.deleted, 'workers: Delete never asks — Undo keeps the worker, otherwise it is removed after 5 s ' + JSON.stringify(wp));
   ok(wp.selHead && wp.selOn && wp.sel === '1 selected' && wp.vac, 'workers: a Select button, boxes only after it; a tick, the bulk bar sets Vacation and Select ends ' + JSON.stringify({selHead: wp.selHead, selOn: wp.selOn, sel: wp.sel, vac: wp.vac}));
-  // Select → Download → Form 101: each picked worker's Form 101 saved as its own file under the worker's name (owner, 2026-12-08).
+  // Select → Download → Form 101: each picked worker's Form 101 saved as its own file under the worker's name (owner, 2026-12-08),
+  // after the worker's summary sheet (owner, 2026-12-09).
   await p.evaluate(() => { window.__saved = []; window.__origClick3 = HTMLAnchorElement.prototype.click;
     HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick3.call(this); }; });
   await p.click(wsel + ' button:has-text("Select")'); await sleep(100);
@@ -3097,12 +3098,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const r = {names: window.__saved.map(x => x.name)};
     const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
     r.pdf = new TextDecoder().decode(new Uint8Array(buf).slice(0, 5)) === '%PDF-';
+    // the worker's summary sheet first, then the Form 101 (owner, 2026-12-09): at least two pages
+    r.pages = (new TextDecoder('latin1').decode(new Uint8Array(buf)).match(/\/Type\s*\/Page(?!s)/g) || []).length;
     HTMLAnchorElement.prototype.click = window.__origClick3;
     r.ended = !document.querySelector('[data-testid="select-bar"]');
     return r;
   });
-  ok(bulkOk && bulk.pdf && bulk.names.length === 1 && / - Form 101\.pdf$/.test(bulk.names[0]) && /Avi/.test(bulk.names[0]) && bulk.ended,
-    "workers: Select → Download → Form 101 saves each picked worker's Form 101 as its own file under the worker's name " + JSON.stringify(bulk));
+  ok(bulkOk && bulk.pdf && bulk.names.length === 1 && bulk.pages >= 2 && / - Form 101\.pdf$/.test(bulk.names[0]) && /Avi/.test(bulk.names[0]) && bulk.ended,
+    "workers: Select → Download → Form 101 saves each picked worker's Form 101 as its own file under the worker's name, its summary sheet first " + JSON.stringify(bulk));
   // One look for every name on the list (owner, 2026-10-27): a name all in Latin capitals is drawn a little smaller, a
   // Hebrew one a little larger, so the letters stand the same height (Plate nameScale).
   const nm = await p.evaluate(async () => {
