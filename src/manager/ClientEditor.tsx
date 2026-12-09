@@ -215,7 +215,7 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
         </AccordionItem>
 
         <AccordionItem value="place" data-sec="place" color={placeSet ? 'var(--ok)' : joinAddress(f) ? 'var(--warn)' : 'var(--neutral)'}>
-          <AccordionTrigger icon={<IconMapPin />} summary={sum([joinAddress(f), f.object, placeSet ? tr('{0} m', { 0: radius }) : ''])}>{tr('Place')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconMapPin />} summary={sum([joinAddress(f), f.object, placeSet ? tr('{0} m', { 0: radius }) : ''])}>{tr('Address')}</AccordionTrigger>
           <AccordionContent forceMount hidden={!open.includes('place')} className="grid gap-2.5">
             {/* the address in three fields with the official list's suggestions (owner, 2026-12-08); saved joined in address too */}
             <Field label={tr('City (optional)')} htmlFor="cCity">
