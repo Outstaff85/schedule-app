@@ -3558,14 +3558,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   ok(/translateY/.test(swipeLost.down) && swipeLost.after === '', 'phone: a swipe whose element is drawn again leaves no window half way down ' + JSON.stringify(swipeLost));
   const swipe = await p.evaluate(async () => {
+    // the swipe above may have closed it (a quick one counts as a flick): the card open again
+    if (!document.getElementById('workerCardOverlay').classList.contains('open')) { openWorkerCard(1); await new Promise(r => setTimeout(r, 400)); }
     const m = document.getElementById('workerCardModal'), r = m.getBoundingClientRect(), x = r.left + 40, y = r.top + 20;
     const t = (type, dy) => { const tp = new Touch({identifier: 1, target: m, clientX: x, clientY: y + dy}); m.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [tp], changedTouches: [tp]})); };
-    const drag = async dy => { t('touchstart', 0); for (let d = 10; d <= dy; d += 20) t('touchmove', d); t('touchend', dy); await new Promise(r => setTimeout(r, 400)); };
-    await drag(40); const short = document.getElementById('workerCardOverlay').classList.contains('open');
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    // slow: a pause between the moves (the end's speed is what a flick is measured by)
+    const drag = async (dy, slow) => { t('touchstart', 0); for (let d = 10; d <= dy; d += 20) { if (slow) await wait(80); t('touchmove', d); } if (slow) await wait(80); t('touchend', dy); await wait(400); };
+    await drag(40, true); const short = document.getElementById('workerCardOverlay').classList.contains('open');
     await drag(200); const long = document.getElementById('workerCardOverlay').classList.contains('open');
-    return {short, long, locked: getComputedStyle(document.body).overflow};
+    // a quick short flick closes too (owner, 2026-12-09)
+    openWorkerCard(1); await wait(400);
+    await drag(40); const flick = document.getElementById('workerCardOverlay').classList.contains('open');
+    return {short, long, flick, locked: getComputedStyle(document.body).overflow};
   });
-  ok(swipe.short && !swipe.long, 'phone: a swipe down closes a window, a short one does not ' + JSON.stringify(swipe));
+  ok(swipe.short && !swipe.long && !swipe.flick, 'phone: a swipe down closes a window, a short slow one does not, a quick flick does ' + JSON.stringify(swipe));
   // Salary on a phone: a worker's ⋮ deletes the period's punches through the Undo snack
   const salPeriod = await p.evaluate(async () => { const was = ManagerBridge.accounting().period; switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all'); return was; });
   await p.waitForSelector('[data-testid="sal-row"]');
