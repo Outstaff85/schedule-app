@@ -13,7 +13,7 @@
 import * as React from 'react';
 import {
   IconCalendar, IconCalendarCheck, IconCash, IconCheck, IconCircleCheck, IconClock, IconCoin, IconHome, IconLayoutGrid, IconPencil, IconPin, IconPlus, IconTrash,
-  IconTruckDelivery, IconUpload, IconUser, IconUserPlus, IconUsers, IconUsersGroup, IconWallet, IconAlertTriangle, IconLock, IconTemplate, IconCalendarEvent, IconUserEdit, IconClockEdit, IconTable, IconList, IconEye, IconRubberStamp,
+  IconTruckDelivery, IconUpload, IconUser, IconUserPlus, IconUsers, IconUsersGroup, IconWallet, IconAlertTriangle, IconLock, IconTemplate, IconCalendarEvent, IconUserEdit, IconClockEdit, IconTable, IconChevronDown, IconList, IconEye, IconRubberStamp,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { getSession } from './data/session';
@@ -241,14 +241,18 @@ function TemplatesSection({ isSuper, api }: { isSuper: boolean; api: ManagerBrid
   );
 }
 
-/** "Who gets what": every tick down the side, the templates side by side (folded until opened). */
+/** "Who gets what": every tick down the side, the templates side by side — a plate of its own in the accent colour, so it
+ * is easy to find (owner, 2026-12-09); a tap opens the table under it. */
 function RightsTable({ list }: { list: PermTemplate[] }) {
   const [folded, setFolded] = React.useState(true);
   const rows = rightsMatrix(list);
   return (
-    <Section className="mt-2" data-testid="rights-table" folded={folded} onFold={() => setFolded(f => !f)}
-      label={<span className="inline-flex items-center gap-1.5"><IconTable className="size-4" />{tr('Who gets what')}</span>}>
-      <div className="overflow-x-auto rounded-lg border border-white/12">
+    <div className="mt-3" data-testid="rights-table" data-folded={folded ? '1' : undefined}>
+      <Plate data-testid="rights-table-open" size="lg" color="var(--accent)" icon={<IconTable />} title={tr('Who gets what')}
+        sub={tr('Every right of every template, side by side')} aria-expanded={!folded}
+        right={<IconChevronDown className={cn('size-5 text-ink-2 transition-transform', !folded && 'rotate-180')} />}
+        onOpen={() => setFolded(f => !f)} />
+      {!folded && <div className="overflow-x-auto rounded-lg border border-white/12">
           <Table className="min-w-[620px] text-[12.5px]">
             <TableHeader>
               <TableRow>
@@ -272,8 +276,8 @@ function RightsTable({ list }: { list: PermTemplate[] }) {
               ))}
             </TableBody>
           </Table>
-        </div>
-    </Section>
+        </div>}
+    </div>
   );
 }
 

@@ -3934,7 +3934,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r;
   });
   // "Who gets what": every tick down the side, the templates side by side.
-  await p.click('#adminRoot [data-testid="rights-table"] button[aria-expanded]');
+  await p.click('#adminRoot [data-testid="rights-table-open"] [role="button"]');
   const rmx = await p.evaluate(async () => {
     await T.until(() => document.querySelectorAll('#adminRoot [data-testid="rights-row"]').length > 0, 3000);
     const rows = [...document.querySelectorAll('#adminRoot [data-testid="rights-row"]')];
