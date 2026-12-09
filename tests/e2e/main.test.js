@@ -4073,7 +4073,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     seen.observe(toastEl, {childList: true, subtree: true, characterData: true});
     const realFetch = window.fetch; let saves = 0;
     window.fetch = async (u, o) => {
-      if (o && typeof o.body === 'string' && o.body.includes('"saveTemplate"') && ++saves === 2)
+      // only the page's own calls (the API dispatcher may pass the request on through fetch again): the second template's fails
+      if (String(u) === String(API_URL) && o && typeof o.body === 'string' && o.body.includes('"saveTemplate"') && ++saves === 2)
         return new Response(JSON.stringify({error: 'Boom'}), {headers: {'Content-Type': 'application/json'}});
       return realFetch(u, o);
     };
