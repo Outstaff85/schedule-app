@@ -5,9 +5,10 @@ pytest.importorskip of one of the training packages (FULL) imports it for real, 
 instead of skipping it — the numeric scanner-training checks (the weighted losses, the turn loss, gen build --focus,
 the ONNX parity...) then always run in CI. Without it (a PC with only the functions' packages) they skip as before.
 
-In CI the tests run on 4 workers (pytest-xdist); the files that use the emulators stay together on one (EMULATOR_FILES)."""
+In CI the tests run on 4 workers (pytest-xdist); the files that may use the emulators stay together on one (_uses_emulator)."""
 import importlib
 import os
+import re
 
 import pytest
 
@@ -32,14 +33,23 @@ if os.environ.get("SCAN_TRAIN_FULL") == "1":
     pytest.importorskip = strict_importorskip
 
 
-# The files that write to the shared emulators (and wipe them): run on one worker, one after another, when the tests
-# run in parallel (CI: pytest -n 4 --dist loadgroup, pytest-xdist); without -n the mark changes nothing.
-EMULATOR_FILES = {"test_ai.py", "test_core.py", "test_hours.py", "test_migrate_docs_inventory.py", "test_portal.py", "test_weather.py"}
+# The files that may reach the shared emulators (and wipe them) run on one worker, one after another, when the tests run
+# in parallel (CI: pytest -n 4 --dist loadgroup, pytest-xdist): any file that imports another test file, the Admin SDK
+# or Firestore, or loads functions/main.py — found by its text, so a new such file is never left out. Without -n the
+# mark changes nothing.
+_EMULATOR_HINT = re.compile(r"^(from|import) test_|firebase_admin|google\.cloud import firestore|FIRESTORE_EMULATOR|functions_main", re.M)
+_emulator_files = {}
+
+
+def _uses_emulator(path):
+    if path not in _emulator_files:
+        _emulator_files[path] = bool(_EMULATOR_HINT.search(path.read_text(encoding="utf-8", errors="replace")))
+    return _emulator_files[path]
 
 
 def pytest_collection_modifyitems(config, items):
     for item in items:
-        if item.path.name in EMULATOR_FILES:
+        if _uses_emulator(item.path):
             item.add_marker(pytest.mark.xdist_group("emulator"))
 
 
