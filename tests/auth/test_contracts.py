@@ -562,3 +562,14 @@ def test_count_signed_counts_and_never_throws():
     contracts.count_signed(db, "t1", "missing")
     contracts.count_signed(db, "t1", "")
     assert db.data[("tenants", "t1", "contractTemplates", "x")]["signedCount"] == 3
+
+
+def test_the_every_page_seal_is_drawn_the_size_of_the_marks():
+    """owner, 2026-12-09: the seal at the bottom right is the size the {{company_signature}} / {{stamp}} marks draw, both 2% smaller."""
+    sig, stamp = _seal_pngs()
+    doc = pymupdf.open(stream=contracts.fill(_pages(2, marks=True), {"given": "Avi"}, seal={"signature": sig, "stamp": stamp, "every_page": True}))
+    sizes = lambda page: [(round(r.width, 1), round(r.height, 1)) for _, r in _infos(page)]
+    first, second = sizes(doc[0]), sizes(doc[1])
+    assert len(first) == 4 and first[:2] == first[2:] == second  # at the marks and at the bottom right: one size
+    plain = pymupdf.open(stream=contracts.fill(_pages(1, marks=True), {"given": "Avi"}, seal={"signature": sig, "stamp": stamp}))
+    assert contracts.SEAL_SHRINK == 0.98 and len(sizes(plain[0])) == 2

@@ -374,11 +374,14 @@ SCALE = 1.15
 # A stamp is fitted into a box this many times wider than tall: a round stamp keeps its square, a wide one (a firm's name
 # and number in a frame) gets the width it needs instead of shrinking into a square (owner, 2026-12-07).
 STAMP_WIDE = 1.6
+# …and every firm's signature and stamp 2% smaller, at the marks and at the bottom right alike (owner, 2026-12-09).
+SEAL_SHRINK = 0.98
 
 
-def _sign_box(rect, rtl):
-    """The box a signature fills above its mark: three lines high (+ GROW, then × SCALE), at least 2.5 times as wide; anchored right in a Hebrew line."""
-    h = (max(rect.height * 3, 30) + GROW) * SCALE
+def _sign_box(rect, rtl, shrink=1.0):
+    """The box a signature fills above its mark: three lines high (+ GROW, then × SCALE, × shrink — the firm's signature
+    SEAL_SHRINK), at least 2.5 times as wide; anchored right in a Hebrew line."""
+    h = (max(rect.height * 3, 30) + GROW) * SCALE * shrink
     w = max(rect.width, h * 2.5)
     return pymupdf.Rect(rect.x1 - w, rect.y1 - h, rect.x1, rect.y1) if rtl else pymupdf.Rect(rect.x0, rect.y1 - h, rect.x0 + w, rect.y1)
 
@@ -387,10 +390,14 @@ def _draw_signature(page, rect, png, rtl, cache=None, key="signer"):
     _put(page, _sign_box(rect, rtl), png, cache if cache is not None else {}, key)
 
 
+def _stamp_side(rect):
+    """A {{stamp}}'s height: 56–110 pt (five times the mark's height), + GROW, × SCALE, × SEAL_SHRINK."""
+    return (min(110.0, max(56.0, rect.height * 5)) + GROW) * SCALE * SEAL_SHRINK
+
+
 def _draw_stamp(page, rect, png, cache):
-    """{{stamp}}: 56–110 pt high (five times the mark's height), + GROW, × SCALE, and up to STAMP_WIDE times as wide,
-    centred on the mark; the stamp keeps its proportion inside."""
-    side = (min(110.0, max(56.0, rect.height * 5)) + GROW) * SCALE
+    """{{stamp}}: _stamp_side high and up to STAMP_WIDE times as wide, centred on the mark; the stamp keeps its proportion inside."""
+    side = _stamp_side(rect)
     half_w = side * STAMP_WIDE / 2
     cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
     _put(page, pymupdf.Rect(cx - half_w, cy - side / 2, cx + half_w, cy + side / 2), png, cache, "stamp")
@@ -411,26 +418,48 @@ def _fit_bottom_right(box, size):
     return pymupdf.Rect(box.x1 - w * k, box.y1 - h * k, box.x1, box.y1)
 
 
-def seal_boxes(page):
+def seal_like(items):
+    """The size the firm's signature and stamp are drawn at by the document's own marks — the first {{company_signature}}
+    and {{stamp}} found ({"signature": (w, h), "stamp": side}) — so the every-page seal is drawn the same size
+    (owner, 2026-12-09: the two seals on a page one size, the marks' smaller one); a mark the document lacks is left out."""
+    like = {}
+    for it in items:
+        r = pymupdf.Rect(it["rect"])
+        if it["mark"] == "company_signature" and "signature" not in like:
+            box = _sign_box(r, it.get("rtl", True), SEAL_SHRINK)
+            like["signature"] = (box.width, box.height)
+        elif it["mark"] == "stamp" and "stamp" not in like:
+            like["stamp"] = _stamp_side(r)
+    return like
+
+
+def seal_boxes(page, like=None):
     """Where the every-page seal goes, in what the reader sees (page.rect: rotation taken into account) →
-    (the firm's signature box, the stamp box): bottom right, 120 × 48 pt and 80 × 80 pt on an A4, each GROW
-    larger and then × SCALE (the signature up and left, the stamp about its centre), the stamp over the signature's right 60 pt;
-    scaled with the page (k = its short side / 595, 0.6–1.6)."""
+    (the firm's signature box, the stamp box), bottom right. Each is the size its mark draws it at in this document
+    (`seal_like`); without such a mark, the size the smallest mark draws (a signature 30 pt + GROW high, 2.5 times as wide;
+    a stamp 56 pt + GROW high), × SCALE × SEAL_SHRINK, scaled with the page (k = its short side / 595, 0.6–1.6).
+    The signature's bottom right 30 pt left of the margin, the stamp centred on its height, over its right part
+    (its right edge 10 pt from the margin; a wide stamp grows to the left)."""
+    like = like or {}
     W, H = page.rect.width, page.rect.height
     k = min(1.6, max(0.6, min(W, H) / 595))
     R, B = W - 28 * k, H - 22 * k
-    g = GROW * k
-    sw, sh = (120 * k + g) * SCALE, (48 * k + g) * SCALE   # the signature box, anchored at its bottom right
-    side = (80 * k + g) * SCALE                            # the stamp's height, about its old centre line
-    cy = B - 30 * k
-    right = R - 10 * k + g / 2                             # its old right edge; a wide stamp grows to the left
+    if "signature" in like:
+        sw, sh = like["signature"]
+    else:
+        sh = (30 + GROW) * SCALE * SEAL_SHRINK * k
+        sw = sh * 2.5
+    side = like.get("stamp") or (56 + GROW) * SCALE * SEAL_SHRINK * k
+    cy = B - sh / 2
+    right = R - 10 * k
     return (pymupdf.Rect(R - 30 * k - sw, B - sh, R - 30 * k, B),
             pymupdf.Rect(right - side * STAMP_WIDE, cy - side / 2, right, cy + side / 2))
 
 
-def _seal_page(page, seal, cache, sizes):
-    """The firm's signature and then its stamp over it, bottom right of the page as the reader sees it."""
-    sig_box, stamp_box = seal_boxes(page)
+def _seal_page(page, seal, cache, sizes, like=None):
+    """The firm's signature and then its stamp over it, bottom right of the page as the reader sees it, each the size
+    its mark draws it at (`like`, `seal_like`)."""
+    sig_box, stamp_box = seal_boxes(page, like)
     for key, box in (("company_signature", sig_box), ("stamp", stamp_box)):
         png = seal.get("signature" if key == "company_signature" else "stamp")
         if not png:
@@ -520,14 +549,15 @@ def fill(template, values, placed=None, signature=None, seal=None, sign_mark="si
         if seal.get("signature"):
             for it in items:
                 if it["mark"] == "company_signature":
-                    _put(page, _sign_box(pymupdf.Rect(it["rect"]), it["rtl"]), seal["signature"], cache, "company_signature")
+                    _put(page, _sign_box(pymupdf.Rect(it["rect"]), it["rtl"], SEAL_SHRINK), seal["signature"], cache, "company_signature")
         if seal.get("stamp"):
             for it in items:
                 if it["mark"] == "stamp":
                     _draw_stamp(page, pymupdf.Rect(it["rect"]), seal["stamp"], cache)
     if seal.get("every_page") and (seal.get("signature") or seal.get("stamp")):
+        like = seal_like([it for pno in sorted(by_page) for it in by_page[pno]])
         for page in doc:
-            _seal_page(page, seal, cache, sizes)
+            _seal_page(page, seal, cache, sizes, like)
     doc.subset_fonts()
     return _save(doc)
 
