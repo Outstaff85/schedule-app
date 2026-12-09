@@ -271,11 +271,11 @@ export function FirmWindow({ api }: { api: ManagerBridge }) {
         <Field label={tr('טלפון')} htmlFor="fPhone"><Input id="fPhone" value={f.phone} onChange={e => set('phone', e.target.value)} /></Field>
         <Field label={tr('Email')} htmlFor="fEmail"><Input id="fEmail" type="email" dir="ltr" maxLength={120} placeholder="office@example.com" value={f.email} onChange={e => set('email', e.target.value)} /></Field>
       </FieldRow>
+      <Field label={tr('עיר')} htmlFor="fCity"><Suggest testId="suggest-fCity" get={suggestCities} onPick={v => set('city', v)}><Input id="fCity" dir="auto" autoComplete="off" value={f.city} onChange={e => set('city', e.target.value)} /></Suggest></Field>
       <FieldRow>
         <Field label={tr('רחוב')} htmlFor="fStreet"><Suggest testId="suggest-fStreet" get={q => suggestStreets(f.city, q)} onPick={v => set('street', v)}><Input id="fStreet" dir="auto" autoComplete="off" value={f.street} onChange={e => set('street', e.target.value)} /></Suggest></Field>
         <Field label={tr('מספר בית')} htmlFor="fStreetNumber"><Input id="fStreetNumber" value={f.streetNumber} onChange={e => set('streetNumber', e.target.value)} /></Field>
       </FieldRow>
-      <Field label={tr('עיר')} htmlFor="fCity"><Suggest testId="suggest-fCity" get={suggestCities} onPick={v => set('city', v)}><Input id="fCity" dir="auto" autoComplete="off" value={f.city} onChange={e => set('city', e.target.value)} /></Suggest></Field>
       {mode !== 'create' && info.tenantId && (
         <div data-testid="firm-seal-section">
           <FormSection className="mb-2 flex items-center gap-1.5 [&_svg]:size-4"><IconRubberStamp />{tr('Signature and stamp')}</FormSection>
