@@ -48,7 +48,7 @@ document.addEventListener('click',(e?: any)=>{
     const m=e.target.closest&&e.target.closest('.overlay.open>.modal');
     if(!m||e.target.closest('input,textarea,select,canvas,.leaflet-container,.no-swipe')) return;
     for(let n=e.target;n&&n!==m.parentElement;n=n.parentElement){ if(n.scrollTop>0) return; }
-    sw={m, x:e.touches[0].clientX, y:e.touches[0].clientY, dy:0, on:false};
+    sw={m, x:e.touches[0].clientX, y:e.touches[0].clientY, t:e.timeStamp, dy:0, on:false};
     // the end of a touch goes to the element it began on, even one drawn again meanwhile (the sheet's data changed):
     // off the page it never reaches the document, and the sheet would stay half way down (owner, 2026-10-31)
     e.target.addEventListener('touchend',end,{once:true}); e.target.addEventListener('touchcancel',end,{once:true});
@@ -56,20 +56,24 @@ document.addEventListener('click',(e?: any)=>{
   document.addEventListener('touchmove',(e?: any)=>{
     if(!sw) return;
     const dx=e.touches[0].clientX-sw.x, dy=e.touches[0].clientY-sw.y;
+    // a finger a little off the vertical still swipes (owner, 2026-12-09: "it does not always go"); a clear sideways
+    // move or one up lets it go
     if(!sw.on){
-      if(dy<0||Math.abs(dx)>Math.abs(dy)){ if(dy<-6||Math.abs(dx)>10) sw=null; return; }
-      if(dy<8) return;
+      if(dy<-10||Math.abs(dx)>24+Math.max(0,dy)){ sw=null; return; }
+      if(dy<10||Math.abs(dx)>dy*1.5) return;
       sw.on=true; sw.m.style.transition='none';
     }
     sw.dy=Math.max(0,dy); sw.m.style.transform='translateY('+sw.dy+'px)';
     if(e.cancelable) e.preventDefault();
   },{passive:false});
-  const end=()=>{
+  const end=(e?: any)=>{
     if(!sw) return;
-    const {m,dy,on}=sw; sw=null; if(!on) return;
+    const {m,dy,on,t}=sw; sw=null; if(!on) return;
     m.style.transition='transform .18s ease';
     const ov=m.parentElement;
-    if(dy>90){
+    // far enough, or a quick flick
+    const ms=Math.max(1,((e&&e.timeStamp)||t)-t);
+    if(dy>60||(dy>24&&dy/ms>0.45)){
       m.style.transform='translateY(100%)';
       setTimeout(()=>{ m.style.transform=''; m.style.transition=''; if(typeof ov.__onUserClose==='function') ov.__onUserClose(); else closeModal(ov.id); },180);
     } else { m.style.transform=''; setTimeout(()=>{ m.style.transition=''; },200); }

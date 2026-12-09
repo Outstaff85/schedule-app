@@ -555,6 +555,16 @@ async function scanner(browser) {
   await p.locator('[data-testid=open-scanner]').tap(); await sleep(500);
   await p.keyboard.press('Escape'); await sleep(400);
   ok(!(await visible(p, '[data-testid=window][data-kind=full]')), 'scanner: Escape closes the full window');
+  // a swipe down from anywhere in the window (not a field, the camera or a drag surface) closes it too — a quick flick as well
+  await p.locator('[data-testid=open-scanner]').tap(); await sleep(500);
+  await p.evaluate(() => {
+    const w = document.querySelector('[data-testid=window][data-kind=full]'), r = w.getBoundingClientRect(), x = r.left + r.width / 2, y0 = r.top + r.height / 2;
+    const t = y => new Touch({ identifier: 7, target: w, clientX: x, clientY: y });
+    const fire = (type, y) => w.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [t(y)], changedTouches: [t(y)] }));
+    fire('touchstart', y0); fire('touchmove', y0 + 20); fire('touchmove', y0 + 50); fire('touchmove', y0 + 90); fire('touchend', y0 + 90);
+  });
+  await sleep(400);
+  ok(!(await visible(p, '[data-testid=window][data-kind=full]')), 'scanner: a swipe down from the middle of the full window closes it');
   ok(errors.length === 0, 'scanner: no script errors ' + JSON.stringify(errors));
   await ctx.close();
 }
