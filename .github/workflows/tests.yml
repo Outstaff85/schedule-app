@@ -1,9 +1,10 @@
 name: Tests
 
-# Every pull request into main (and by hand): the dictionary and icon checks,
-# the build (typecheck, Vite, the old pages copied into dist/), the payroll
-# comparison (tests/payroll), the Accounting comparison (tests/accounting), the scan process comparison and the scanner engine parity (tests/scan), the rules tests, the functions tests and the browser tests on the built dist/
-# (docs/tests.md).
+# Every pull request into main (and by hand): only the parts a change can touch (owner, 2026-12-09; docs/tests.md →
+# What runs) — scripts/ci-changes.sh reads the changed paths: the site (web), the server (fn), the scanner's training
+# (train); a workflow or an unknown path runs everything. The parts run at the same time as separate jobs, on the
+# owner's PC's runners when TESTS_RUNNER names them (each with its own emulator ports — scripts/ci-emulators.sh), their
+# Python, LibreOffice and browsers kept ready there between runs.
 # Nothing is deployed and no secret is used — everything runs on the emulators.
 on:
   pull_request:
@@ -13,37 +14,49 @@ on:
 permissions:
   contents: read
 
-# A new push to the same PR cancels its run still in progress: only the latest commit is
-# tested (every file edit is its own auto-commit, so a burst of pushes would otherwise
-# queue a full run per commit).
+# A new push to the same PR cancels its run still in progress: only the latest commit is tested.
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  TZ: UTC   # GitHub's machines are UTC; the PC's WSL is Asia/Jerusalem, where the client-approval check differed (2026-12-08)
+
 jobs:
-  tests:
-    # pinned: ubuntu-latest became 26.04 (2026-10-21), where Playwright 1.56 installs no Chromium
-    # the owner's PC (a GitHub runner in WSL Ubuntu-24.04, label odinson-pc — docs/tests.md → The runner on the PC) when the
-    # repo variable TESTS_RUNNER names it; GitHub's own machine otherwise (unset it while the PC is off) — 2026-12-08
+  # Which parts this change needs: a run by hand runs everything.
+  changes:
     runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
-    env:
-      TZ: UTC   # GitHub's machines are UTC; the PC's WSL is Asia/Jerusalem, where the client-approval check differed (2026-12-08)
-    timeout-minutes: 60   # ~25 min as a rule; a slow runner's apt-get took 17 min alone (2026-10-22), 36 min (2026-12-08)
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.c.outputs.web }}
+      fn: ${{ steps.c.outputs.fn }}
+      train: ${{ steps.c.outputs.train }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: c
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD | tee /dev/stderr | bash scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
+          else
+            printf 'web=true\nfn=true\ntrain=true\n' >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
 
+  # The site: the dictionaries, icons and tokens, the build and its check, the node comparisons and the scanner's
+  # engine checks (they mirror the training's code too, so a training change runs them).
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.train == 'true'
+    # pinned: ubuntu-latest became 26.04 (2026-10-21), where Playwright 1.56 installs no Chromium
+    runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
 
       - name: Dictionaries, icons and design tokens
         run: |
@@ -57,125 +70,123 @@ jobs:
 
       - name: Build (typecheck, Vite, dist/)
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --prefer-offline
           npm run build
           node tests/build/check.js
 
-      - name: Payroll (old copies vs src/lib/payroll.ts)
-        run: node tests/payroll/compare.test.mjs
-
-      - name: Accounting (the old tab's figures vs src/manager/accounting.ts)
-        run: node tests/accounting/compare.test.mjs
-
-      - name: Scan process (the old reading vs src/scan-process/)
-        run: node tests/scan/compare.test.mjs
-
-      - name: Scanner corners (src/scan/engine/geometry.ts)
-        run: node tests/scan/corners.test.mjs
-
-      - name: Scanner engine parity (the lab's former page, frozen in tests/scan/legacy-lab.js, vs src/scan/engine/)
-        run: node tests/scan/engine.test.mjs
-
-      - name: Scanner engine runtime (src/scan/engine/ ways, watchdog, failures, URLs per surface)
-        run: node tests/scan/runtime.test.mjs
-
-      - name: Scanner scan session (src/scan/engine/ session, live frame, follow, Auto, the shot and its other documents)
-        run: node tests/scan/session.test.mjs
-
-      - name: Scanner picked files and attempts (src/scan/engine/ files on threads, the training attempts)
-        run: node tests/scan/files.test.mjs
-
-      - name: Phone mirror parity (gen/phone.py vs src/scan/engine/ corners, warpRGBA, mrzFind, findNext, faceTurn, smallRGBA)
-        run: node tests/scan/phone_parity.test.mjs
-
-      - name: Passport zone sex rule (mrzmodel.py fields vs src/scan-process/mrz.ts parseMrz)
-        run: node tests/scan/mrz-sex.test.mjs
-
-      - name: Scanner page turn (src/scan/turn.ts - the face's, the model's sure turn, else Haiku's)
-        run: node tests/scan/turn.test.mjs
-
-      - name: Scanner corner editor (src/scan/ui/quad-edit.ts - picking a corner or a side, a side moved along its normal, the grid)
-        run: node tests/scan/quad-edit.test.mjs
-
-      - name: Scanner back (src/scan/ui/back.ts - one history entry per step, a window opened while the last one's step back is under way)
-        run: node tests/scan/back.test.mjs
-
-      # LibreOffice for the Word templates' conversion (services/docx2pdf, docs/contracts.md → Word templates)
-      # its packages kept between runs: the runners' Ubuntu mirror was down to ~40 KB/s (2026-10-22) and
-      # the 60 MB of them took the whole job's time; a kept package is not downloaded again
-      - name: LibreOffice packages kept
-        id: lo-debs
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/lo-debs
-          key: lo-debs-noble-1
-      - name: LibreOffice
-        id: lo
-        timeout-minutes: 28
+      - name: Payroll, Accounting, the scan process, the scanner engine
         run: |
-          mkdir -p ~/lo-debs
-          if ! which soffice; then
-            # an apt mirror that stops answering hung this step for 43 min (2026-12-08): each try is cut at 8 min, 3 tries
-            sudo cp ~/lo-debs/*.deb /var/cache/apt/archives/ 2>/dev/null || true
-            ok=
-            for i in 1 2 3; do
-              if sudo timeout 480 apt-get update -q && sudo timeout 480 apt-get install -y -q --no-install-recommends                    -o Acquire::Retries=3 -o Acquire::http::Timeout=30 libreoffice-writer-nogui fonts-dejavu-core; then ok=1; break; fi
-              echo "LibreOffice install try $i failed — again"; sleep 10
-            done
-            [ -n "$ok" ]
-            cp /var/cache/apt/archives/*.deb ~/lo-debs/ 2>/dev/null || true
-          fi
-          echo "debs=$(ls ~/lo-debs/*.deb 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+          node tests/payroll/compare.test.mjs
+          node tests/accounting/compare.test.mjs
+          node tests/scan/compare.test.mjs
+          node tests/scan/corners.test.mjs
+          node tests/scan/engine.test.mjs
+          node tests/scan/runtime.test.mjs
+          node tests/scan/session.test.mjs
+          node tests/scan/files.test.mjs
+          node tests/scan/phone_parity.test.mjs
+          node tests/scan/mrz-sex.test.mjs
+          node tests/scan/turn.test.mjs
+          node tests/scan/quad-edit.test.mjs
+          node tests/scan/back.test.mjs
 
-      - name: LibreOffice packages kept for the next runs
-        if: steps.lo-debs.outputs.cache-hit != 'true' && steps.lo.outputs.debs != '0'
-        uses: actions/cache/save@v4
+  # The rules, on their own emulator ports.
+  rules:
+    needs: changes
+    if: needs.changes.outputs.fn == 'true'
+    runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          path: ~/lo-debs
-          key: lo-debs-noble-1
-
-      # pip's downloads kept between runs: the scanner's training packages (CPU torch ~200 MB) are not downloaded again
-      - name: Python packages kept
-        uses: actions/cache@v4
+          node-version: '20'
+      - uses: actions/setup-java@v4
         with:
-          path: ~/.cache/pip
-          key: pip-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.txt', 'scripts/scan-train/requirements-synth.txt') }}-scan-train-1
-
-      # keep this list equal to deploy-functions.yml's test venv (it runs tests/auth before deploying)
-      # the lock alone in its own pip call: with hashes, pip refuses anything else in the same call without one
-      - name: Python for the functions
-        run: |
-          python -m venv "$RUNNER_TEMP/testvenv"
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions/requirements.lock
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions-auth/requirements.txt pytest flask opencv-python-headless onnx
-          # the scanner's training checks (tests/auth/test_scan_train_*: the losses, ONNX parity, gen build --focus...):
-          # CPU torch first (PyPI's is the CUDA build), then the rest; albumentations pinned as requirements-synth.txt
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q onnxruntime timm onnx2torch albumentations==2.0.8 albucore==0.0.24
-
+          distribution: 'temurin'
+          java-version: '21'
       - name: Rules tests
         working-directory: tests/rules
         run: |
-          npm install --no-audit --no-fund
-          npm test
+          bash ../../scripts/ci-emulators.sh rules 18080 19099 19199
+          npm install --no-audit --no-fund --prefer-offline
+          npx firebase emulators:exec --config ../../firebase.ci-rules.json --only firestore,storage --project demo-schedule "node --test rules.test.mjs"
 
+  # The functions tests (tests/auth) on their own emulator ports; a training-only change runs its own checks alone.
+  functions:
+    needs: changes
+    if: needs.changes.outputs.fn == 'true' || needs.changes.outputs.train == 'true'
+    runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: LibreOffice
+        if: needs.changes.outputs.fn == 'true'
+        timeout-minutes: 28
+        run: bash scripts/ci-libreoffice.sh
+      - name: Python for the functions (kept on the PC)
+        timeout-minutes: 20
+        run: bash scripts/ci-venv.sh
       - name: Functions tests
         working-directory: tests/rules
         env:
-          PYTHON: ${{ runner.temp }}/testvenv/bin/python
           SCAN_TRAIN_FULL: '1'   # a missing training package fails the scanner-training checks, never skips them (tests/auth/conftest.py)
-        run: npm run test:auth
+        run: |
+          bash ../../scripts/ci-emulators.sh fn 28080 29099 29199
+          npm install --no-audit --no-fund --prefer-offline
+          which_tests="../auth"
+          [ "${{ needs.changes.outputs.fn }}" = true ] || which_tests="$(ls ../auth/test_scan_train_*.py | tr '\n' ' ')"
+          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $which_tests -q"
 
+  # The browser tests on the built dist/ (the usual emulator ports: the app connects to them); a training-only change
+  # runs the phone parity check alone (the lab's resampling against gen/phone.py).
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.fn == 'true' || needs.changes.outputs.train == 'true'
+    runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build (dist/)
+        run: |
+          npm ci --no-audit --no-fund --prefer-offline
+          npm run build
+      - name: LibreOffice
+        if: needs.changes.outputs.web == 'true' || needs.changes.outputs.fn == 'true'
+        timeout-minutes: 28
+        run: bash scripts/ci-libreoffice.sh
+      - name: Python for the functions (kept on the PC)
+        timeout-minutes: 20
+        run: bash scripts/ci-venv.sh
       - name: Browser tests
         # a hang fails the step (its log kept: a run cancelled by the job's timeout keeps no log) — 2026-12-08
         timeout-minutes: 25
         working-directory: tests/e2e
-        env:
-          PYTHON: ${{ runner.temp }}/testvenv/bin/python
         run: |
-          npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
-          npm test
+          npm install --no-audit --no-fund --prefer-offline
+          # the browser kept on the PC; its system packages installed once (~/.playwright-deps)
+          if [ -f ~/.playwright-deps ]; then npx playwright install chromium; else npx playwright install --with-deps chromium && touch ~/.playwright-deps; fi
+          if [ "${{ needs.changes.outputs.web }}" = true ] || [ "${{ needs.changes.outputs.fn }}" = true ]; then npm test; else npm run build && npm run test:phone; fi
 
       - name: Keep the browser screenshots
         if: failure()
@@ -188,6 +199,8 @@ jobs:
   # functions/ built the way a deploy builds it, by Google's buildpacks on the Cloud Functions image (python312 on
   # Ubuntu 22.04), not on this runner: the lock must install there, and the builder must give the golden bytes there.
   functions-image:
+    needs: changes
+    if: needs.changes.outputs.fn == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

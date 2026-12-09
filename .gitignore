@@ -16,3 +16,4 @@ venv/
 .venv/
 .claude/worktrees/
 *.onnx
+firebase.ci-*.json

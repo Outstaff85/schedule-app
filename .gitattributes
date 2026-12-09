@@ -1,0 +1,2 @@
+# shell scripts keep LF on Windows too: WSL runs scripts/runner-start.sh from this checkout
+*.sh text eol=lf
