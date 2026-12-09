@@ -2031,5 +2031,7 @@
   "Signed archive": "Архив подписанного",
   "Documents (contracts, visas…)": "Документы (контракты, визы…)",
   "Signed documents": "Подписанные документы",
-  "Every right of every template, side by side": "Все права всех шаблонов рядом"
+  "Every right of every template, side by side": "Все права всех шаблонов рядом",
+  "{0} templates changed — saved to every login on them, in every firm": "Изменено шаблонов: {0} — сохранится всем логинам на них во всех фирмах",
+  "Undo changes": "Отменить изменения"
 }

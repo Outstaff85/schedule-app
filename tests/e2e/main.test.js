@@ -3944,9 +3944,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return {n: rows.length, shifts: cell('Edit shifts', 'Dispatcher'), sup: cell('Edit shifts', 'Supplier'), ownHr: cell('Only own workers', 'HR with pay'), today: cell('Today', 'Supplier'),
       hrToday: cell('Today', 'HR with pay'), com: cell('Commission', 'HR with pay'), pay: cell('Edit pay', 'Accountant'), payD: cell('Edit pay', 'Dispatcher'),
       // the firm's signature and stamp: off by default on a staff / HR template, never on a supplier's
-      firm: ['Dispatcher', 'Accountant', 'HR with pay', 'Supplier'].map(n => cell("Firm's signature and stamp; client contracts", n)).join('|')};
+      firm: ['Dispatcher', 'Accountant', 'HR with pay', 'Supplier'].map(n => cell("Firm's signature and stamp; client contracts", n)).join('|'),
+      // the owner reads it: no tick boxes (only the super-admin ticks in it)
+      readOnly: !document.querySelector('#adminRoot [data-testid="rights-cell"]')};
   });
-  ok(rmx.n === 21 && rmx.firm === '—|—|—|' &&rmx.shifts === "✓" && rmx.sup === "" && rmx.ownHr === "✓" && rmx.today === "✓" && rmx.hrToday === "" && rmx.com === "✓" && rmx.pay === "✓" && rmx.payD === "—",
+  ok(rmx.n === 21 && rmx.readOnly && rmx.firm === '—|—|—|' &&rmx.shifts === "✓" && rmx.sup === "" && rmx.ownHr === "✓" && rmx.today === "✓" && rmx.hrToday === "" && rmx.com === "✓" && rmx.pay === "✓" && rmx.payD === "—",
     "boss: Who gets what — the flat ticks by template (blank: never for that role) " + JSON.stringify(rmx));
   // A staff login on a template without its edit ticks: the Schedule, Workers, card and punch log only read.
   const vo = await p.evaluate(() => {

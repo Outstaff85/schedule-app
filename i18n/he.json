@@ -2031,5 +2031,7 @@
   "Signed archive": "ארכיון חתום",
   "Documents (contracts, visas…)": "מסמכים (חוזים, ויזות…)",
   "Signed documents": "מסמכים חתומים",
-  "Every right of every template, side by side": "כל ההרשאות של כל התבניות, זו לצד זו"
+  "Every right of every template, side by side": "כל ההרשאות של כל התבניות, זו לצד זו",
+  "{0} templates changed — saved to every login on them, in every firm": "{0} תבניות שונו — יישמרו לכל המשתמשים בהן, בכל החברות",
+  "Undo changes": "בטל שינויים"
 }
