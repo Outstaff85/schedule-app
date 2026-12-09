@@ -2007,5 +2007,6 @@
   "The training loop made better models — waiting for your word": "Цикл обучения сделал модели лучше — ждёт твоего слова",
   "Report deleted": "Отчёт удалён",
   "{0} reports deleted": "Удалено отчётов: {0}",
-  "PR": "PR"
+  "PR": "PR",
+  "Tap to copy": "Нажмите, чтобы скопировать"
 }

@@ -56,6 +56,16 @@ function Kv({ label, children, sub, wide, testid }: { label: string; children: R
   );
 }
 
+/** A value copied on a tap as plain text — no colour, no background, nothing but the characters (owner,
+ * 2026-12-09: the name or the passport number pasted elsewhere); the toast says so. */
+function CopyText({ text, api, testid, className, children }: { text: string; api: ManagerBridge; testid: string; className?: string; children?: React.ReactNode }) {
+  return (
+    <button type="button" data-testid={testid} title={tr('Tap to copy')}
+      className={cn('max-w-full cursor-copy text-left underline decoration-white/25 decoration-dotted underline-offset-4 hover:decoration-white/60', className)}
+      onClick={e => { e.stopPropagation(); api.copyText(String(text).trim()); }}>{children ?? text}</button>
+  );
+}
+
 /** One amber row per scan field the worker lacks; with a saved scan a tap searches it (and saves what it finds). */
 function MissingScanRows({ snap, api }: { snap: CardSnapshot; api: ManagerBridge }) {
   const w = snap.w;
@@ -247,7 +257,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
       }}>
       {/* the middle scrolls; the bottom bar stays at the bottom of the sheet */}
       <div className="min-h-0 shrink overflow-y-auto" data-testid="card-body">
-        <WorkerHeadLine head={snap} right={<StatusSwitch snap={snap} api={api} />} />
+        <WorkerHeadLine head={snap} title={snap.name ? <CopyText text={snap.name} api={api} testid="card-copy-name" className="truncate" /> : undefined} right={<StatusSwitch snap={snap} api={api} />} />
         <div className="mb-2 flex flex-wrap items-center gap-1.5 empty:hidden" data-testid="card-chips">
           <NoticeChipsAll notices={snap.notices} onOpen={() => { api.closeModal('workerCardOverlay'); api.openNotices(w.id); }} />
           <NewBadge createdAt={w.createdAt} />
@@ -266,7 +276,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
         )}
 
         <div className="grid grid-cols-2 gap-2 min-[701px]:gap-2.5" data-testid="card-info">
-          <Kv label={tr('ID / Passport')} testid="id">{docId && <span className="font-mono">{docId}</span>}</Kv>
+          <Kv label={tr('ID / Passport')} testid="id">{docId && <CopyText text={docId} api={api} testid="card-copy-id" className="font-mono" />}</Kv>
           <Kv label={tr('Clients')} testid="clients">{snap.clients.length ? snap.clients.map((o, i) => <React.Fragment key={o.id}>{i > 0 && ', '}<span style={{ color: o.color }}>{o.name}</span></React.Fragment>) : <span className="text-ink-2">{tr('Not assigned to any object')}</span>}</Kv>
           <Kv label={tr('HR')} testid="hr">{snap.hr && (snap.hr.name
             ? <span style={{ color: snap.hr.color }}>{snap.hr.name}</span>
@@ -287,7 +297,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
             {hb && hs && <span className={hsColor[hs[1]]} data-testid="card-hours-status" data-status={hb.status}>{tr(hs[0])}</span>}
           </Kv>
           {/* the facts the mock leaves out stay, in the same pairs, only when the worker has them */}
-          {w.phone && <Kv label={tr('Phone')} testid="phone">{w.phone}</Kv>}
+          {w.phone && <Kv label={tr('Phone')} testid="phone"><CopyText text={String(w.phone)} api={api} testid="card-copy-phone" /></Kv>}
           {snap.contract && <Kv label={tr('Contract')} testid="contract"><span className={snap.contract.overdue ? 'text-bad' : 'text-warn'}>{snap.contract.overdue ? tr('Expired') : tr('Expiring soon')} — {snap.contract.deadline}</span></Kv>}
           {w.otherIncomeType && w.otherIncomeType !== 'none' && OTHER_INCOME_LABELS[w.otherIncomeType] && <Kv label={tr('Other income')} testid="other-income"><span dir={f101Dir()}>{f101(OTHER_INCOME_LABELS[w.otherIncomeType])}</span></Kv>}
           {w.notes && <div className="col-span-2 whitespace-pre-wrap rounded-[14px] bg-white/[.04] px-3 py-2 text-[13px] text-ink-2" data-testid="card-notes">{w.notes}</div>}

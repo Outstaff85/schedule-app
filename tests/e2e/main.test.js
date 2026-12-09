@@ -3185,6 +3185,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const br = bar.getBoundingClientRect(), svr = saved.getBoundingClientRect();
     r.saved = /^Saved: /.test(saved.textContent.trim()) && svr.left < br.left + 8 && edit.getBoundingClientRect().left > svr.right
       && more.getBoundingClientRect().right > br.right - 8 && br.bottom > mr.bottom - 40;
+    // a tap on the name or the ID copies it as plain text (the clipboard's text, nothing else), never opens Edit
+    const got = [], real = navigator.clipboard && navigator.clipboard.writeText;
+    try { Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: t => { got.push(t); return Promise.resolve(); }}}); } catch (e) { got.push('no stub'); }
+    const cn = q('[data-testid="card-copy-name"]'), ci = q('[data-testid="card-copy-id"]');
+    cn && cn.click(); ci && ci.click(); await wait(200);
+    r.copy = !!cn && got[0] === String(w.name).trim() && (!ci || got[1] === ci.textContent.trim());
+    r.copied = got;
     sw.click(); await wait(400);
     r.flipOff = w.status === 'fired';
     const sw2 = document.querySelector('#workerCardModal [data-testid="card-status-switch"]');
@@ -3205,6 +3212,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('#workerCardModal [data-testid="card-docs-add"]');
   wcd.add = await waitFor(p, () => document.getElementById('workerDocOverlay').classList.contains('open') && !!document.querySelector('#workerDocModal [data-testid="doc-upload"]'), 5000);
   await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); }); }); await sleep(300);
+  ok(wcd.copy, 'worker card: a tap on the name or the ID / passport number copies it as plain text ' + JSON.stringify(wcd.copied));
   ok(wcd.topRight && wcd.vacationOn && wcd.pills && wcd.flipOff && wcd.offShown && wcd.flipOn,
     'worker card: one Active ↔ Inactive switch at the top right — a stored vacation shows on and stays, a flip sets Inactive, again Active ' + JSON.stringify(wcd));
   ok(wcd.noMonth && wcd.supplier === 'Supplier —' && wcd.hr === 'HR —' && wcd.address.join('|') === 'Address|Haifa|Herzl 5'
