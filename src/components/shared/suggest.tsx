@@ -5,6 +5,9 @@
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 
+// at most this many drawn at once (a city's whole list is ~1300; typing narrows it)
+const LIMIT = 400;
+
 export function Suggest({ get, onPick, children, className, testId }: {
   get: (q: string) => Promise<string[]>;
   onPick: (v: string) => void;
@@ -26,6 +29,8 @@ export function Suggest({ get, onPick, children, className, testId }: {
     <div className={cn('relative', className)} data-testid={testId}
       onInputCapture={e => { if (isInput(e.target)) ask((e.target as HTMLInputElement).value); }}
       onFocusCapture={e => { if (isInput(e.target)) ask((e.target as HTMLInputElement).value); }}
+      // a tap on the field already focused (the list closed by a pick or Escape) opens it again
+      onPointerDownCapture={e => { if (isInput(e.target) && !open && document.activeElement === e.target) ask((e.target as HTMLInputElement).value); }}
       onBlurCapture={() => { seq.current++; setTimeout(() => setOpen(false), 150); }}
       onKeyDownCapture={e => {
         if (!open || !items.length) return;
@@ -38,7 +43,7 @@ export function Suggest({ get, onPick, children, className, testId }: {
       {open && (
         <ul role="listbox" data-slot="suggest-list"
           className="og-glass-menu absolute inset-x-0 top-full z-50 mt-1 max-h-64 min-w-48 overflow-y-auto p-1">
-          {items.map((v, i) => (
+          {items.slice(0, LIMIT).map((v, i) => (
             <li key={v} role="option" aria-selected={i === at} dir="auto" data-value={v}
               className={cn('cursor-pointer truncate rounded-md px-2.5 py-2 text-sm hover:bg-white/10', i === at && 'bg-white/10')}
               onPointerDown={e => { e.preventDefault(); pick(v); }}>
