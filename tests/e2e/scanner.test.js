@@ -240,20 +240,25 @@ const READS = {
   ok(early.tab && early.window && early.noCamera && early.closed,
     'site: the Workers tab and a new worker window start no scanner models (they start with the scan window menu) ' + JSON.stringify(early));
   await p.evaluate(() => { localStorage.removeItem('scanFeedbackQueue'); window.__scanAsk = true; window.__scanGoing = startNewScan(); });
-  await p.waitForSelector('[data-testid="scanner"][data-mode="site"] [data-testid="scan-status"]', {timeout: 20000});
+  // under the menu the scanner is mounted but not seen (attached, not visible)
+  await p.waitForSelector('[data-testid="scanner"][data-mode="site"] [data-testid="scan-status"]', {state: 'attached', timeout: 20000});
   ok(await p.evaluate(async () => !!(await ManagerScan.hooks()).session()), 'site: the scan window starts the session when it opens');
   // the first step (owner, 2026-12-06): a small menu — the camera or photos / PDF —, the models made ready under it;
   // the camera starts only when it is picked
   const ask = await p.evaluate(async () => {
     const r = {shown: await T.until(() => !!T.q('[data-testid="scan-start"]'), 5000), files: !!T.q('[data-testid="scan-start-files"]')};
+    // the menu alone over the dimmed page (owner, 2026-12-09): the full window not drawn, no swipe band
+    const w = T.q('[data-testid="window"][data-kind="full"]');
+    r.bare = !!w && w.dataset.bare === 'true' && !T.q('[data-testid="window-band"]') && getComputedStyle(w).backgroundColor === 'rgba(0, 0, 0, 0)';
     await T.tick(1500);
     r.noCamera = window.__camAsked.length === 0;
     window.__scanAsk = false; window.__tapStart('[data-testid="scan-start-camera"]');
     r.gone = await T.until(() => !T.q('[data-testid="scan-start"]'), 3000);
     r.camera = await T.until(() => window.__camAsked.length > 0, 5000);
+    r.drawn = !T.q('[data-testid="window"][data-bare]') && !!T.q('[data-testid="window-band"]');
     return r;
   });
-  ok(ask.shown && ask.files && ask.noCamera && ask.gone && ask.camera, 'site: the scan window asks first — the camera or photos / PDF —, no camera until the camera is picked ' + JSON.stringify(ask));
+  ok(ask.shown && ask.files && ask.bare && ask.noCamera && ask.gone && ask.camera && ask.drawn, 'site: the scan window asks first — the camera or photos / PDF —, no camera until the camera is picked ' + JSON.stringify(ask));
   const siteStart = await startCamera(p, true);
   // the green frame on the canvas while the document is held still — read during the hold: after the shot the live frame
   // goes on by itself (template 6, no Next) and is looking again, so the canvas is no longer the shot's green frame
