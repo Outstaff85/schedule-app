@@ -3185,7 +3185,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const br = bar.getBoundingClientRect(), svr = saved.getBoundingClientRect();
     r.saved = /^Saved: /.test(saved.textContent.trim()) && svr.left < br.left + 8 && edit.getBoundingClientRect().left > svr.right
       && more.getBoundingClientRect().right > br.right - 8 && br.bottom > mr.bottom - 40;
-    // a tap on the name or the ID copies it as plain text (the clipboard's text, nothing else), never opens Edit
+    // a tap on the name or on a fact's box (the ID) copies it as plain text (the clipboard's text, nothing else), never opens Edit
     const got = [], real = navigator.clipboard && navigator.clipboard.writeText;
     try { Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: t => { got.push(t); return Promise.resolve(); }}}); } catch (e) { got.push('no stub'); }
     const cn = q('[data-testid="card-copy-name"]'), ci = q('[data-testid="card-copy-id"]');
