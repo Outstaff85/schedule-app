@@ -806,7 +806,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       B.commitEdit = keep.commit; B.saveSignature = keep.sig; window.alert = keep.alert; window.autoUploadWithRetry = keep.upload;
       window.__aiRescannedWorkerId = null; window.__aiRescanWorkerId = null;
       document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
-      for (const id of ['wa4n', 'wa4a', 'wa4b', 'wa4p', 'wa4s']) { const i = idx(id); if (i >= 0) workers.splice(i, 1); }
+      // removed on the server (a save never deletes a worker: Delete worker is the server's)
+      await ManagerBridge.deleteWorkers(['wa4n', 'wa4a', 'wa4b', 'wa4p', 'wa4s'].filter(id => idx(id) >= 0));
       await gsSave(getDataObj());
     }
     r.alerts = alerts; r.uploads = uploads;
@@ -4727,10 +4728,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ctx = await newCtx(); p = await page(ctx);
   const punchReplies = [];
   // The punch function's replies; `punchTweak` / `monthTweak` (when set) rewrite a `load` / `myMonth` reply on its way to the page.
-  let punchTweak = null, monthTweak = null;
+  // `saveHang` (when set) holds every savePunch unanswered and unsent (a network that hangs) until it resolves;
+  // `loadDelay` holds a `load` reply that many ms.
+  let punchTweak = null, monthTweak = null, saveHang = null, loadDelay = 0;
   await p.route(/cloudfunctions\.net\/punch$/, async r => {
     if (r.request().method() === 'OPTIONS') return r.fallback();
     const body = r.request().postData() || '{}', action = JSON.parse(body).action;
+    if (saveHang && action === 'savePunch') { await saveHang; return r.abort().catch(() => {}); }
+    if (loadDelay && action === 'load') await sleep(loadDelay);
     const res = await fetch('http://127.0.0.1:5055/punch', {method: 'POST', body});
     let text = await res.text();
     punchReplies.push({action, text});
@@ -4878,6 +4883,58 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   lt.log = await p.evaluate(ids => { const l = JSON.parse(localStorage.getItem('punchLog') || '[]').map(e => String(e.id)); return {late: l.includes(ids.late), bad: l.includes(ids.bad)}; }, lq);
   ok(lt.flushed && lt.err && lt.synced1 && lt.noSynced2 && lt.stored && lt.log.late && !lt.log.bad,
     'punch: a punch sent 5 days late is stored and stays on the phone; a refused one is an error toast and leaves the history; Synced counts only the stored ' + JSON.stringify(lt));
+  // The punch id is unique in the firm (two workers punching in the same millisecond must not share one document):
+  // the ms time × 1000 plus a random part, still a safe integer in time order.
+  const pidOk = await p.evaluate(() => { const log = JSON.parse(localStorage.getItem('punchLog') || '[]'), e = log.filter(x => typeof x.id === 'number').pop();
+    return {id: e && e.id, ok: !!e && Number.isSafeInteger(e.id) && e.id > 1e15 && Math.abs(Math.floor(e.id / 1000) - new Date(e.ts).getTime()) < 60e3}; });
+  ok(pidOk.ok, 'punch: a new punch id is the ms time × 1000 plus a random part (unique in the firm) ' + JSON.stringify(pidOk));
+  // A manager deletes a punch made on this phone: the next myMonth reply takes it out of the phone's own history too,
+  // so it no longer decides the button (here: the last OUT deleted → the IN before it is the last → Punch out).
+  const lastOut = await p.evaluate(() => { const log = JSON.parse(localStorage.getItem('punchLog') || '[]').filter(e => e.workerId === 'w1');
+    const last = log.reduce((a, b) => (new Date(b.ts) > new Date(a.ts) ? b : a)); return {id: last.id, type: last.type, state: document.getElementById('bigPunchBtn').dataset.state}; });
+  await fetch('http://127.0.0.1:5055/deletePunch', {method: 'POST', body: JSON.stringify({id: lastOut.id})});
+  await p.click('[data-testid="tile-hours"]');
+  const del = {out: await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'out', 8000)};
+  await p.keyboard.press('Escape'); await sleep(400);
+  del.gone = await p.evaluate(id => !JSON.parse(localStorage.getItem('punchLog') || '[]').some(e => String(e.id) === String(id)), lastOut.id);
+  ok(lastOut.type === 'out' && lastOut.state === 'in' && del.out && del.gone,
+    "punch: a punch a manager deleted leaves the phone's own history at the next myMonth reply, and the button follows (Punch out) " + JSON.stringify({lastOut, del}));
+  // A punch on a network that hangs: it is in the queue before the server answers, so a page closed (reloaded) before
+  // the reply loses nothing — the next open sends it; the badge doesn't show while the punch is on its way.
+  let releaseHang; saveHang = new Promise(res => { releaseHang = res; });
+  await sleep(4200); // the double-tap guard
+  await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'out' && !document.getElementById('bigPunchBtn').disabled, 10000);
+  const hbb = await (await p.$('#bigPunchBtn')).boundingBox();
+  await p.mouse.move(hbb.x + hbb.width / 2, hbb.y + hbb.height / 2); await p.mouse.down(); await sleep(1300); await p.mouse.up();
+  const hang = {result: await waitFor(p, () => /Punched out at/.test(document.getElementById('punchResult').textContent), 5000)};
+  await sleep(500);
+  hang.inFlight = await p.evaluate(() => ({q: JSON.parse(localStorage.getItem('punchQueue') || '[]').map(e => e.type + ':' + e.id), badge: !!document.getElementById('offlineBadge')}));
+  const hangId = (hang.inFlight.q[0] || '').split(':')[1];
+  hang.notSent = !(await srv('/punches')).ids.includes(hangId);
+  saveHang = null; // the next open's sends go through; the held one is dropped with the page
+  await p.reload().catch(() => {});
+  releaseHang();
+  await waitFor(p, punchReady, 15000);
+  hang.flushed = await waitFor(p, () => JSON.parse(localStorage.getItem('punchQueue') || '[]').length === 0, 15000);
+  hang.stored = await (async () => { for (let i = 0; i < 20; i++) { if ((await srv('/punches')).ids.includes(hangId)) return true; await sleep(250); } return false; })();
+  hang.state = await p.evaluate(() => document.getElementById('bigPunchBtn').dataset.state);
+  ok(hang.result && hang.inFlight.q.length === 1 && /^out:/.test(hang.inFlight.q[0]) && !hang.inFlight.badge && hang.notSent && hang.flushed && hang.stored && hang.state === 'in',
+    'punch: a punch whose request hangs is queued before the reply; reloaded, the page sends it and it is stored ' + JSON.stringify(hang));
+  // A site without a geofence: the punch carries no distance — not a stale one from an earlier GPS reading of the same visit
+  // (the cached site with its geofence reads the GPS first, then the fresh load has the site without coordinates).
+  punchTweak = j => { (j.clients || []).forEach(c => { c.lat = null; c.lng = null; }); };
+  loadDelay = 2500;
+  await p.reload(); await waitFor(p, punchReady, 15000);
+  const ng = {skipped: await waitFor(p, () => /Location check skipped/.test(document.body.innerText), 15000)};
+  loadDelay = 0;
+  const nbb = await (await p.$('#bigPunchBtn')).boundingBox();
+  await p.mouse.move(nbb.x + nbb.width / 2, nbb.y + nbb.height / 2); await p.mouse.down(); await sleep(1300); await p.mouse.up();
+  ng.result = await waitFor(p, () => /Punched (in|out) at/.test(document.getElementById('punchResult').textContent), 5000);
+  ng.entry = await p.evaluate(() => { const e = JSON.parse(localStorage.getItem('punchLog') || '[]').pop(); return e && {dist: e.dist, lat: e.lat, geoSkipped: e.geoSkipped}; });
+  punchTweak = null;
+  ok(ng.skipped && ng.result && ng.entry && ng.entry.dist === null && ng.entry.lat === null && ng.entry.geoSkipped === true,
+    'punch: a punch on a site without a geofence has no distance (dist null), never an earlier reading\'s ' + JSON.stringify(ng));
+  await sleep(1500);
   await srv('/revoke');
   await p.goto(BASE + 'worker-punch.html?t=tok-avi');
   ok(await waitFor(p, () => /Invalid Link/.test(document.body.innerText)), 'punch: a regenerated link is revoked even from the cache');

@@ -62,6 +62,12 @@ after(async () => { await env.cleanup(); });
 
 beforeEach(async () => {
   await env.clearFirestore();
+  // a worker's file is written once (storage.rules): each test starts with none (env.clearStorage() clears only the
+  // bucket's top level, so every folder is walked)
+  await env.withSecurityRulesDisabled(async ctx => {
+    const wipe = async r => { const { items, prefixes } = await listAll(r); await Promise.all([...items.map(i => deleteObject(i)), ...prefixes.map(wipe)]); };
+    await wipe(ref(ctx.storage()));
+  });
   await env.withSecurityRulesDisabled(async ctx => {
     const d = ctx.firestore();
     for (const t of [A, B]) {
@@ -293,7 +299,7 @@ test('hr own-workers: reads and writes only workers with its hrId, never reassig
   await assertFails(setDoc(doc(h, 'tenants', A, 'workers', 'n2'), { name: 'New' }));
   await assertFails(setDoc(doc(h, 'tenants', A, 'workers', 'n3'), { name: 'New', hrId: 'u-other' }));
   await assertFails(deleteDoc(doc(h, 'tenants', A, 'workers', 'w3')));
-  await assertSucceeds(deleteDoc(doc(h, 'tenants', A, 'workers', 'w2')));
+  await assertFails(deleteDoc(doc(h, 'tenants', A, 'workers', 'w2')));     // its own too: Delete worker is the server's
   // Another firm: nothing, even a worker carrying the same uid.
   await assertFails(getDoc(doc(h, 'tenants', B, 'workers', 'w2')));
   await assertFails(setDoc(doc(h, 'tenants', B, 'workers', 'n4'), { name: 'x', hrId: 'u-hrOwn' }));
@@ -382,7 +388,7 @@ test('hr without own-workers: sees the whole firm like staff, still never reassi
   await assertSucceeds(setDoc(doc(h, 'tenants', A, 'workers', 'n1'), { name: 'New' }));
   await assertSucceeds(setDoc(doc(h, 'tenants', A, 'workers', 'n2'), { name: 'New', hrId: 'u-hrAll' }));
   await assertFails(setDoc(doc(h, 'tenants', A, 'workers', 'n3'), { name: 'New', hrId: 'u-other' }));
-  await assertSucceeds(deleteDoc(doc(h, 'tenants', A, 'workers', 'w1')));
+  await assertFails(deleteDoc(doc(h, 'tenants', A, 'workers', 'w1')));      // Delete worker is the server's
   await assertFails(updateDoc(doc(h, 'tenants', A, 'pendingHours', 'b1'), { status: 'approved' }));
 });
 
@@ -603,6 +609,35 @@ test('storage: hr uploads with the workers section; an own-workers hr reads only
   await assertFails(getBytes(ref(st('hrOwn'), pDoc)));
   await assertFails(uploadString(ref(st('hrOwnB'), pA), 'evil'));
   await assertFails(deleteObject(ref(st('hrAll'), pA)));
+});
+
+test('storage: a stored worker file (pages, signature, docs) is never replaced from a browser — a new path is', async () => {
+  const W = 'tenants/' + A + '/workers/w2/';
+  const mine = { customMetadata: { hrId: 'u-hrOwn' } };
+  // what is already there: a scanned page, the signature the server kept at a signing, a document
+  await env.withSecurityRulesDisabled(async ctx => {
+    for (const kind of ['pages/1-0-id_front.jpg', 'signature/1-signature.png', 'docs/1-visa.jpg'])
+      await uploadString(ref(ctx.storage(), W + kind), 'stored', 'raw', mine);
+  });
+  for (const kind of ['pages/1-0-id_front.jpg', 'signature/1-signature.png', 'docs/1-visa.jpg']) {
+    for (const name of ['ownerA', 'superadmin', 'staffWorkers', 'staffAll', 'hrAll'])
+      await assertFails(uploadString(ref(st(name), W + kind), 'evil'));
+    await assertFails(uploadString(ref(st('hrOwn'), W + kind), 'evil', 'raw', mine));   // its own stamped file too
+  }
+  // a new path of each kind still uploads (uploadWorkerFile: <kind>/<time>-<name>)
+  for (const kind of ['pages/2-0-id_front.jpg', 'signature/2-signature.png', 'docs/2-visa.jpg']) {
+    await assertSucceeds(uploadString(ref(st('staffWorkers'), W + kind.replace('2-', '3-')), 'x'));
+    await assertSucceeds(uploadString(ref(st('hrOwn'), W + kind), 'x', 'raw', mine));
+  }
+});
+
+test("workers: no browser deletes a worker — Delete worker is the server's (it archives what was signed by hand first)", async () => {
+  for (const name of ['ownerA', 'superadmin', 'staffAll', 'staffWorkers', 'staffEdAll', 'flatWorkers', 'hrAll', 'hrOwn', 'hrOwnPay'])
+    for (const id of ['w1', 'w2'])
+      await assertFails(deleteDoc(doc(db(name), 'tenants', A, 'workers', id)));
+  // the rest of a worker's record is still written as before
+  await assertSucceeds(updateDoc(doc(db('ownerA'), 'tenants', A, 'workers', 'w1'), { phone: '050' }));
+  await assertSucceeds(updateDoc(doc(db('hrOwn'), 'tenants', A, 'workers', 'w2'), { phone: '050' }));
 });
 
 test('notifReads: a manager-side login reads and writes only its own read list', async () => {

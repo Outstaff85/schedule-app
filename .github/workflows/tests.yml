@@ -35,6 +35,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # the mapping of paths to parts and the emulator jobs' locks checked first (tests/ci/check.sh)
+      - name: The CI's own checks
+        run: bash tests/ci/check.sh
       - id: c
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
@@ -96,7 +99,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.fn == 'true'
     runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 35   # may wait for another run's rules tests on the PC (the lock below)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -112,16 +115,21 @@ jobs:
           # the Storage emulator keeps its files under $TMPDIR/firebase: each job its own, since the PC's runners share
           # one /tmp and an emulator stopping in another job deleted this one's uploads (ENOENT, 2026-12-09)
           export TMPDIR="$RUNNER_TEMP/tmp"; mkdir -p "$TMPDIR"
-          bash ../../scripts/ci-emulators.sh rules 18080 19099 19199
           npm install --no-audit --no-fund --prefer-offline
-          npx firebase emulators:exec --config ../../firebase.ci-rules.json --only firestore,storage --project demo-schedule "node --test rules.test.mjs"
+          # one rules run at a time on a machine: two runs (two PRs, a PR and a run by hand) on the PC's runners would
+          # share these ports — the lock is held by this shell only (fd 9 closed for the commands), till the step ends
+          exec 9>"$HOME/.ci-rules.lock"; flock 9
+          {
+            bash ../../scripts/ci-emulators.sh rules 18080 19099 19199
+            npx firebase emulators:exec --config ../../firebase.ci-rules.json --only firestore,storage --project demo-schedule "node --test rules.test.mjs"
+          } 9>&-
 
   # The functions tests (tests/auth) on their own emulator ports; a training-only change runs its own checks alone.
   functions:
     needs: changes
     if: needs.changes.outputs.fn == 'true' || needs.changes.outputs.train == 'true'
     runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 40
+    timeout-minutes: 70   # may wait for another run's functions tests on the PC (the lock below)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -146,14 +154,19 @@ jobs:
         env:
           SCAN_TRAIN_FULL: '1'   # a missing training package fails the scanner-training checks, never skips them (tests/auth/conftest.py)
         run: |
-          bash ../../scripts/ci-emulators.sh fn 28080 29099 29199
+          # each job its own temporary files (the PC's runners share one /tmp)
+          export TMPDIR="$RUNNER_TEMP/tmp"; mkdir -p "$TMPDIR"
           npm install --no-audit --no-fund --prefer-offline
+          # one functions run at a time on a machine: two runs on the PC's runners would share these ports — the lock is
+          # held by this shell only (fd 9 closed for the commands), till the step ends
+          exec 9>"$HOME/.ci-fn.lock"; flock 9
+          bash ../../scripts/ci-emulators.sh fn 28080 29099 29199 9>&-
           # the scanner-training checks (no emulator, no server code, the heaviest) on 4 workers (pytest-xdist); every other
           # file may reach the shared emulators, so they run after, in one process, as always
           train_tests="$(echo ../auth/test_scan_train_*.py)"
           other="true"
           if [ "${{ needs.changes.outputs.fn }}" = true ]; then other="$PYTHON -m pytest $(ls ../auth/test_*.py | grep -v /test_scan_train_ | tr -s '[:space:]' ' ') -q"; fi
-          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $train_tests -q -n 4 && $other"
+          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $train_tests -q -n 4 && $other" 9>&-
 
   # The browser tests on the built dist/ (the usual emulator ports: the app connects to them); a training-only change
   # runs the phone parity check alone (the lab's resampling against gen/phone.py).
@@ -161,7 +174,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.web == 'true' || needs.changes.outputs.fn == 'true' || needs.changes.outputs.train == 'true'
     runs-on: ${{ vars.TESTS_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: 75   # may wait for another run's browser tests on the PC (the lock below)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -186,17 +199,29 @@ jobs:
         timeout-minutes: 20
         run: bash scripts/ci-venv.sh
       - name: Browser tests
-        # a hang fails the step (its log kept: a run cancelled by the job's timeout keeps no log) — 2026-12-08
-        timeout-minutes: 25
+        # a hang fails the tests by `timeout` (25 min, its log kept: a run cancelled by the job's timeout keeps no log —
+        # 2026-12-08); the step's own limit adds the wait for the lock below
+        timeout-minutes: 55
         working-directory: tests/e2e
         run: |
           # the Storage emulator keeps its files under $TMPDIR/firebase: each job its own, since the PC's runners share
           # one /tmp and an emulator stopping in another job deleted this one's uploads (ENOENT, 2026-12-09)
           export TMPDIR="$RUNNER_TEMP/tmp"; mkdir -p "$TMPDIR"
-          npm install --no-audit --no-fund --prefer-offline
-          # the browser kept on the PC; its system packages installed once (~/.playwright-deps)
-          if [ -f ~/.playwright-deps ]; then npx playwright install chromium; else npx playwright install --with-deps chromium && touch ~/.playwright-deps; fi
-          if [ "${{ needs.changes.outputs.web }}" = true ] || [ "${{ needs.changes.outputs.fn }}" = true ]; then npm test; else npm run build && npm run test:phone; fi
+          # the committed lock pins firebase-tools (the version tests/rules has) and everything else
+          npm ci --no-audit --no-fund --prefer-offline
+          # one browser-test run at a time on a machine: the fixed ports (the emulators 8080 / 9099 / 9199 / 4400 / 4500 /
+          # 9150, the site 8765, the functions 5055, /next 8766) would clash between two runs (two PRs, a PR and a run by
+          # hand) on the PC's runners — the lock is held by this shell only (fd 9 closed for the commands), till the step ends
+          exec 9>"$HOME/.ci-e2e.lock"; flock 9
+          {
+            # the browser kept on the PC; its system packages installed once (~/.playwright-deps)
+            if [ -f ~/.playwright-deps ]; then npx playwright install chromium; else npx playwright install --with-deps chromium && touch ~/.playwright-deps; fi
+            if [ "${{ needs.changes.outputs.web }}" = true ] || [ "${{ needs.changes.outputs.fn }}" = true ]; then
+              timeout -k 1m 25m npm test
+            else
+              timeout -k 1m 25m bash -c 'npm run build && npm run test:phone'
+            fi
+          } 9>&-
 
       - name: Keep the browser screenshots
         if: failure()
