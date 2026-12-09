@@ -161,6 +161,18 @@ const loopOf = (r: any): LoopReport | null => (r && typeof r === 'object' && typ
 export async function deleteLoopReports(ids: string[]): Promise<number> {
   return Number((await post(SCAN_FEEDBACK_FN_URL, { action: 'deleteLoop', ids })).deleted || 0);
 }
+/** Admin → Archive → Storage used (a super-admin; scan_feedback `usage`, functions/usage.py): the project's Firebase
+ * Storage by its top folder and the Hugging Face bucket and models' repo, in bytes; a place out of reach has `error`. */
+export type UsagePart = { bytes: number; files?: number } | { error: string };
+export type StorageUsage = {
+  firebase: { bytes: number; files: number; parts: Record<string, { bytes: number; files: number }>; kinds?: Record<string, { bytes: number; files: number }> };
+  hf: { bucket: UsagePart; models: UsagePart };
+  total: number;
+};
+export async function storageUsage(): Promise<StorageUsage> {
+  const j = await post(SCAN_FEEDBACK_FN_URL, { action: 'usage' });
+  return { firebase: j.firebase, hf: j.hf, total: Number(j.total || 0) };
+}
 export async function trainingStats(): Promise<TrainingStats | null> {
   try {
     const j = await post(SCAN_FEEDBACK_FN_URL, { action: 'stats' });

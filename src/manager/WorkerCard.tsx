@@ -9,10 +9,11 @@
 // closes the overlay (backdrop, swipe, back to the card from a window opened
 // from it — `__reopen`).
 import * as React from 'react';
+import { MoreButton } from '@/components/shared/more-button';
 import { f101, f101Dir } from './worker-labels';
 import {
-  IconAlertTriangle, IconCash, IconChevronDown, IconDotsVertical, IconDownload, IconFile, IconFileCertificate,
-  IconFileDownload, IconFileExport, IconFileUpload, IconIdBadge2, IconLink, IconLoader2, IconPencil, IconPlus, IconScan, IconSearch, IconSend, IconSignature,
+  IconAlertTriangle, IconCash, IconChevronDown, IconDownload, IconFile, IconFileCertificate,
+  IconFileDownload, IconFileExport, IconFileUpload, IconIdBadge2, IconLink, IconShieldCheck, IconLoader2, IconPencil, IconPlus, IconScan, IconSearch, IconSend, IconSignature,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -70,11 +71,12 @@ function Kv({ label, children, sub, wide, testid }: { label: string; children: R
 }
 
 /** A value copied on a tap as plain text — no colour, no background, nothing but the characters (owner,
- * 2026-12-09: the name or the passport number pasted elsewhere); the toast says so. */
+ * 2026-12-09: the name or the passport number pasted elsewhere); the toast says so. Under it a solid line that
+ * narrows to a point and fades out at its right end (owner, 2026-12-09), brighter under the mouse. */
 function CopyText({ text, api, testid, className, children }: { text: string; api: ManagerBridge; testid: string; className?: string; children?: React.ReactNode }) {
   return (
     <button type="button" data-testid={testid} title={tr('Tap to copy')}
-      className={cn('max-w-full cursor-pointer text-left underline decoration-white/25 decoration-dotted underline-offset-4 hover:decoration-white/60', className)}
+      className={cn("relative max-w-full cursor-pointer pb-1 text-left after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[linear-gradient(to_right,rgba(var(--tint),.45),rgba(var(--tint),.3)_55%,transparent)] after:opacity-70 after:transition-opacity after:[clip-path:polygon(0_0,100%_50%,0_100%)] after:content-[''] hover:after:opacity-100", className)}
       onClick={e => { e.stopPropagation(); api.copyText(String(text).trim()); }}>{children ?? text}</button>
   );
 }
@@ -163,7 +165,7 @@ function DocsBox({ snap, api }: { snap: CardSnapshot; api: ManagerBridge }) {
     const cd = d.type === 'contract' ? contractDocDate(w, d) : null;
     const exText = d.type === 'contract' ? (d.signed && cd ? tr('Signed {0}', { 0: cd.toLocaleDateString('en-GB') }) : cd ? tr('Contract date {0}', { 0: cd.toLocaleDateString('en-GB') }) : '')
       : d.expiry ? (x && x.level === 'error' ? tr('Expired {0}', { 0: fmtDMY(d.expiry) }) : tr('Expires {0}', { 0: fmtDMY(d.expiry) })) : tr('No expiry date');
-    const Icon = d.type === 'contract' ? IconFileCertificate : d.type === 'other' ? IconFile : IconIdBadge2;
+    const Icon = d.type === 'contract' ? IconFileCertificate : d.type === 'insurance' ? IconShieldCheck : d.type === 'other' ? IconFile : IconIdBadge2;
     return (
       <Plate key={d.id} plain data-testid="worker-doc" data-doc={d.id} className="border-t border-white/10 first:border-t-0" size="sm" color={c} icon={<Icon />}
         title={tr(WORKER_DOC_TYPES[d.type] || 'Document')}
@@ -270,10 +272,10 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
       }}>
       {/* the middle scrolls; the bottom bar stays at the bottom of the sheet */}
       <div className="min-h-0 shrink overflow-y-auto" data-testid="card-body">
-        <WorkerHeadLine head={snap} title={snap.name ? <CopyText text={snap.name} api={api} testid="card-copy-name" className="truncate" /> : undefined} right={<StatusSwitch snap={snap} api={api} />} />
+        <WorkerHeadLine head={snap} title={snap.name ? <CopyText text={snap.name} api={api} testid="card-copy-name" className="truncate" /> : undefined} right={<StatusSwitch snap={snap} api={api} />}
+          corner={<NewBadge createdAt={w.createdAt} />} />
         <div className="mb-2 flex flex-wrap items-center gap-1.5 empty:hidden" data-testid="card-chips">
           <NoticeChipsAll notices={snap.notices} onOpen={() => { api.closeModal('workerCardOverlay'); api.openNotices(w.id); }} />
-          <NewBadge createdAt={w.createdAt} />
           <SignChip req={req} signDate={w.signDate as string | undefined} may={can} api={api} />
           {!!w.movedToOtherFirm && <Badge variant="warn" data-testid="card-moved">{tr('Moved to another firm')}</Badge>}
         </div>
@@ -330,7 +332,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
           {more.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="icon" aria-label={tr('More')} data-testid="card-more"><IconDotsVertical className="size-[18px]" /></Button>
+                <MoreButton data-testid="card-more" />
               </DropdownMenuTrigger>
               {/* its items open other windows: the focus does not go back to ⋮ in the card behind them once the menu
                   has closed — it closed a date picker opened meanwhile in a window opened from the card (a focus outside it) */}

@@ -130,15 +130,22 @@ export function templateBody(f: TemplateForm): Record<string, unknown> {
 }
 
 /** One line of the rights table: a tick and, per template, whether it gives it (null: never for that role). */
-export type MatrixRow = { group: string; label: string; cells: (boolean | null)[] };
+/** A tick of the rights table changed on a template's form (a super-admin edits the table): a right on / off, or an
+ * HR's Only own workers (a supplier's and a client's stays on). → the form, unchanged when the role cannot have it. */
+export function toggleRight(f: TemplateForm, key: string): TemplateForm {
+  if (key === 'ownOnly') return f.role === 'hr' ? { ...f, ownOnly: !f.ownOnly } : f;
+  if (!RIGHT_CAPS[f.role]?.includes(key)) return f;
+  return { ...f, rights: f.rights.includes(key) ? f.rights.filter(x => x !== key) : [...f.rights, key] };
+}
+export type MatrixRow = { group: string; key: string; label: string; cells: (boolean | null)[] };
 
 /** "Who gets what": every tick down the side, the templates side by side (labels untranslated; the table translates them). */
 export function rightsMatrix(list: PermTemplate[]): MatrixRow[] {
   const rows: MatrixRow[] = [];
-  const add = (group: string, keys: string[]) => keys.forEach(k => rows.push({ group, label: RIGHT_LABELS[k], cells: list.map(t => (RIGHT_CAPS[t.role]?.includes(k) ? rightsOf(t).includes(k) : null)) }));
+  const add = (group: string, keys: string[]) => keys.forEach(k => rows.push({ group, key: k, label: RIGHT_LABELS[k], cells: list.map(t => (RIGHT_CAPS[t.role]?.includes(k) ? rightsOf(t).includes(k) : null)) }));
   add('Tabs', RIGHT_TABS);
   add('Actions', RIGHT_ACTIONS);
   add('Shown', RIGHT_SHOWN);
-  rows.push({ group: 'Whose workers', label: 'Only own workers', cells: list.map(t => (t.role === 'staff' ? null : ownOf(t))) });
+  rows.push({ group: 'Whose workers', key: 'ownOnly', label: 'Only own workers', cells: list.map(t => (t.role === 'staff' ? null : ownOf(t))) });
   return rows;
 }

@@ -72,7 +72,7 @@ export const SEX_LABELS: Record<string, string> = { M: 'זכר', F: 'נקבה' }
 export const JOB_TYPES: Record<string, string> = { cleaning: 'Cleaning', labourer: 'General labourer', driver: 'Driver' };
 export const JOB_LABELS: Record<string, string> = { cleaning: 'ניקיון', labourer: 'פועל כללי', driver: 'נהג' };
 export const SPOUSE_INCOME_LABELS: Record<string, string> = { none: 'אין לבן/בת הזוג כל הכנסה', work: 'יש הכנסה: עבודה/קצבה/עסק', other: 'יש הכנסה: הכנסה אחרת' };
-export const WORKER_DOC_TYPES: Record<string, string> = { contract: 'Contract', visa: 'Visa', work_permit: 'Work permit', other: 'Other' };
+export const WORKER_DOC_TYPES: Record<string, string> = { contract: 'Contract', visa: 'Visa', work_permit: 'Work permit', insurance: 'Insurance', other: 'Other' };
 export const DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const DAYS_HE = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
 

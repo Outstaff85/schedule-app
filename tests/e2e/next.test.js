@@ -639,7 +639,7 @@ async function theme(browser) {
       await p.waitForSelector('[data-testid=window] [data-testid=theme-switch]');
       ok(await p.locator('[data-testid=window] [data-testid=theme-system]').count() === 0, `theme ${w}: the switch has no System choice`);
       await p.click('[data-testid=window] [data-testid=theme-dark]'); // the earlier checks left it light
-      await p.click('[data-testid=window] [data-testid=theme-toggle]');
+      await p.click('[data-testid=window] [data-testid=theme-light]');
       await p.keyboard.press('Escape');
     } else {
       // the account menu carries the switch
@@ -647,8 +647,8 @@ async function theme(browser) {
       await p.waitForSelector('[data-testid=account-menu] [data-testid=account-theme]');
       ok(await p.locator('[data-testid=account-menu] [data-testid=theme-system]').count() === 0, `theme ${w}: the switch has no System choice`);
       await p.click('[data-testid=account-menu] [data-testid=theme-dark]'); // the earlier checks left it light
-      ok(await p.getAttribute('[data-testid=account-menu] [data-testid=theme-toggle]', 'data-state') === 'checked', `theme ${w}: on Dark the switch stands on`);
-      await p.click('[data-testid=account-menu] [data-testid=theme-toggle]');
+      ok(await p.getAttribute('[data-testid=account-menu] [data-testid=theme-toggle]', 'data-state') === 'unchecked', `theme ${w}: on Dark the knob stands at the left (the moon)`);
+      await p.click('[data-testid=account-menu] [data-testid=theme-light]');
       ok(await visible(p, '[data-testid=account-menu]'), `theme ${w}: switching the theme leaves the account menu open`);
       await p.keyboard.press('Escape');
     }
@@ -660,7 +660,8 @@ async function theme(browser) {
     await sleep(100);
     ok(await stored() === 'system' && await look() === 'dark', `theme ${w}: a kept System on a dark device is dark ` + JSON.stringify([await stored(), await look()]));
     await p.emulateMedia({ colorScheme: 'light' });
-    await sleep(100);
+    // the media change reaches the page's listener on its own time: waited for, up to 3 s (100 ms was sometimes short)
+    await p.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 }).catch(() => {});
     ok(await look() === 'light', `theme ${w}: a kept System follows the device turning light`);
     // and back to Dark
     await p.click('[data-testid=demo-theme] [data-testid=theme-switch] [data-testid=theme-dark]');

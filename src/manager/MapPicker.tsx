@@ -9,7 +9,7 @@ import * as React from 'react';
 import { IconCheck, IconCurrentLocation } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { showToast } from './toast';
-import { MAP_DEFAULT_CENTER, loadGoogleMaps } from './maps';
+import { MAP_DEFAULT_CENTER, MAP_ID, loadGoogleMaps } from './maps';
 import { clientRadius } from './clients';
 
 export type MapPlace = { lat: number; lng: number; radius: number; mapsUrl: string };
@@ -37,7 +37,7 @@ export function MapPicker({ props }: { props: MapPickProps }) {
   const place = React.useCallback((lat: number, lng: number, recenter: boolean) => {
     setPos({ lat, lng });
     const p = { lat, lng }, { map, marker, circle } = g.current;
-    if (marker) { marker.setPosition(p); marker.setVisible(true); }
+    if (marker) { marker.position = p; marker.map = map; }
     if (circle) { circle.setCenter(p); circle.setRadius(radius()); circle.setVisible(true); }
     if (recenter && map) { map.setCenter(p); map.setZoom(17); }
   }, []);
@@ -53,18 +53,19 @@ export function MapPicker({ props }: { props: MapPickProps }) {
       if (gone || !mapEl.current) return;
       const google = (window as any).google;
       const { Map, Circle } = await google.maps.importLibrary('maps');
-      const { Marker } = await google.maps.importLibrary('marker');
+      const { AdvancedMarkerElement } = await google.maps.importLibrary('marker');
       if (gone || !mapEl.current) return;
       const map = new Map(mapEl.current, {
         center: hasPos ? { lat, lng } : MAP_DEFAULT_CENTER, zoom: hasPos ? 17 : 12,
         mapTypeControl: false, streetViewControl: false, fullscreenControl: false, clickableIcons: false, gestureHandling: 'greedy',
+        mapId: MAP_ID,
       });
-      // Classic Marker (not AdvancedMarkerElement) — the advanced one requires a
-      // Cloud-configured Map ID; this keeps setup to just the API key.
-      const marker = new Marker({ map, draggable: true, visible: false });
+      // AdvancedMarkerElement (google.maps.Marker is deprecated) — it needs the map's Map ID (MAP_ID, maps.ts); shown
+      // only once a place is set (its map given in place())
+      const marker = new AdvancedMarkerElement({ gmpDraggable: true });
       const circle = new Circle({ map, visible: false, strokeColor: '#4f8cff', strokeWeight: 2, fillColor: '#4f8cff', fillOpacity: 0.15, clickable: false });
       g.current = { map, marker, circle };
-      marker.addListener('dragend', (e: any) => place(e.latLng.lat(), e.latLng.lng(), false));
+      marker.addListener('dragend', () => { const q = marker.position; if (q) place(typeof q.lat === 'function' ? q.lat() : q.lat, typeof q.lng === 'function' ? q.lng() : q.lng, false); });
       map.addListener('click', (e: any) => place(e.latLng.lat(), e.latLng.lng(), false));
       if (hasPos) place(lat, lng, false);
       else if (addr) {

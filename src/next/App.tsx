@@ -65,6 +65,7 @@ import { suggestCities, suggestStreets } from '@/lib/addresses';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { DataTable, type DataColumn } from '@/components/ui/data-table';
 import { ChartContainer, ChartTooltip, ChartTooltipContent, Recharts, type ChartConfig } from '@/components/ui/chart';
+import { MoreButton } from '@/components/shared/more-button';
 import { NewBadge } from '@/components/shared/new-badge';
 import { ScannerDemo } from './scanner-demo';
 import { FieldRow, Form, FormControl, FormField, FormItem, FormLabel, FormMessage, FormSection } from '@/components/ui/form';
@@ -352,6 +353,13 @@ function Lists() {
         <Plate title={tr('Visa expired')} sub="Mikhail Orlov" color="var(--red)" icon={<IconAlertTriangle />} />
         <Plate title="Odinson" sub={tr('Firm')} color="var(--accent)" icon={<IconBuilding />} right={<Badge variant="ok">{tr('Active')}</Badge>} />
         <Plate title="Noa Katz" sub={tr('Added today')} chips={<NewBadge createdAt={Date.now()} />} />
+        {/* the one ⋮ of the site outside a plate too (a window's head, the worker card's bar) */}
+        <div className="flex justify-end">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><MoreButton data-testid="gallery-more" /></DropdownMenuTrigger>
+            <DropdownMenuContent align="end"><DropdownMenuItem>{tr('Edit')}</DropdownMenuItem></DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </Demo>
 
       <Demo id="empty" title={tr('Empty, Skeleton')}>

@@ -24,6 +24,8 @@ import { printHash } from './logic/contract-values';
 // A notice's Sign (D4): the worker card opens with this window.
 let pending: string | null = null;
 export function askSign(workerId: string): void { pending = workerId; }
+/** Whether a Sign for this worker still waits for its card. */
+export function signPending(workerId: string): boolean { return !!workerId && pending === workerId; }
 export function takeSign(workerId: string): boolean { if (pending !== workerId) return false; pending = null; return true; }
 
 const ymdToDmy = (s: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
@@ -39,7 +41,8 @@ export function SignWindow({ workerId, api, onClose }: { workerId: string; api: 
   const [ctx, setCtx] = React.useState<SignContext | null>(null);
   const [list, setList] = React.useState<ContractTemplate[] | null>(null);
   const [tid, setTid] = React.useState('');
-  const [date, setDate] = React.useState('');
+  // today by default (owner, 2026-12-09); cleared, the documents take the day they are signed
+  const [date, setDate] = React.useState(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); });
   const [err, setErr] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [sent, setSent] = React.useState<SignRequest | null>(null);
@@ -65,7 +68,7 @@ export function SignWindow({ workerId, api, onClose }: { workerId: string; api: 
     setBusy(true); setErr('');
     try {
       const r = await signCall<{ id: string; request: SignRequest }>({ action: 'send', workerId, templateId: tid, way,
-        values: ctx.values, form101: ctx.form101, ...(date ? { signDate: ymdToDmy(date) } : {}),
+        values: ctx.values, form101: ctx.form101, ...(date && ctx.canSetDate ? { signDate: ymdToDmy(date) } : {}),
         printHash: printHash(ctx.form101, ctx.values, list?.find(t => t.id === tid)?.marks || null, ctx.canSeePay), printPay: ctx.canSeePay });
       rememberRequest({ ...r.request, id: r.id });
       if (way === 'remote') { setSent({ ...r.request, id: r.id }); return; }
@@ -110,7 +113,7 @@ export function SignWindow({ workerId, api, onClose }: { workerId: string; api: 
             </div>
             <div className="grid min-w-0 gap-1.5">
               <Label>{tr('Signing date')}</Label>
-              {ctx.canSetDate ? <DatePicker value={date} onChange={v => setDate(v || '')} placeholder={tr('The day of signing')} id="signDate" />
+              {ctx.canSetDate ? <DatePicker value={date} onChange={v => setDate(v || '')} placeholder={tr('The day of signing')} clearLabel={tr('The day of signing')} id="signDate" />
                 : <p className="py-2 text-sm text-ink-2" data-testid="sign-date-fixed">{tr('The day of signing')}</p>}
             </div>
           </FieldRow>

@@ -586,21 +586,23 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         r.menuGlass = /gradient/.test(cs.backgroundImage) && cs.borderTopColor === rgb(root.getPropertyValue('--glass-edge').trim());
         r.tail = !!tail && getComputedStyle(tail).fill === rgb(root.getPropertyValue('--plate-top').trim()) && getComputedStyle(tail).fill !== 'rgb(0, 0, 0)' && getComputedStyle(edge).stroke === cs.borderTopColor;
         const mb = m.getBoundingClientRect();
-        r.fits = [...sw().querySelectorAll('button[data-theme-v]')].every(b => { const bb = b.getBoundingClientRect(), s = b.querySelector('span'); return bb.left >= mb.left && bb.right <= mb.right && s.scrollWidth <= s.clientWidth + 1; }); }
+        r.fits = [...sw().querySelectorAll('button[data-theme-v]')].every(b => { const bb = b.getBoundingClientRect(); return bb.left >= mb.left && bb.right <= mb.right; });
+        // no words beside it (owner, 2026-12-09): the moon and the sun inside the switch, no Theme label
+        r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=account-theme]').innerText); }
       sw().querySelector('[data-testid=theme-light]').click(); await wait(100);
       r.light = document.documentElement.dataset.theme; r.saved = localStorage.getItem('uiTheme');
-      r.on = (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid?.slice(6); r.toggle = sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'unchecked'; // on = Dark, off once Light is picked
+      r.on = (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid?.slice(6); r.toggle = sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'checked'; // the knob at the right once Light is picked
       r.open = !!document.querySelector('[data-testid=account-menu]');
       r.ground = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
       document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200);
       return r;
     });
     ok(th.def === 'dark' && th.items === 'dark/Dark,light/Light' && th.toggle && th.light === 'light' && th.saved === 'light' && th.on === 'light' && th.open && th.ground === '#eef1f7', 'theme: Dark by default; the account menu\'s one switch (Dark / Light) turns the light theme on, on this device ' + JSON.stringify(th));
-    ok(th.menuGlass && th.tail && th.fits, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), Dark and Light fit its width ' + JSON.stringify(th));
+    ok(th.menuGlass && th.tail && th.fits && th.noWords, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), Dark and Light fit its width ' + JSON.stringify(th));
     await sleep(1500);
     const c3 = await newCtx(); const p3 = await page(c3);
     await p3.goto(BASE + 'schedule-manager.html'); await p3.waitForSelector('#loginScreen', {state:'visible'});
-    const before = await p3.evaluate(() => ({look: document.documentElement.dataset.theme, sw: document.querySelectorAll('#loginTheme [data-theme-v]').length, on: (document.querySelector('#loginTheme button.on') || {}).dataset?.themeV}));
+    const before = await p3.evaluate(() => ({look: document.documentElement.dataset.theme, sw: document.querySelectorAll('#loginTheme [data-theme-v]').length, on: (document.querySelector('#loginTheme [data-theme-v][data-state=on]') || {}).dataset?.themeV}));
     await p3.fill('#loginUsername', 'owner1'); await p3.fill('#loginPassword', 'owner-pass-1'); await p3.click('#loginBtn');
     const back = await waitFor(p3, () => !!document.querySelector('header [data-testid=lang-btn]') && document.documentElement.dataset.theme === 'light' && localStorage.getItem('uiTheme') === 'light', 15000);
     await p3.screenshot({path: SP + '/theme-light-manager.png'});
@@ -1681,7 +1683,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     && ct2.date === ctToday && ct2.type === 'Contract' && ct2.onTop && ct2.picked === ct2.pickedWant,
     'contract term: counted from the latest contract (Add document\'s Contract date, today by default; a signed one\'s signing day; an old one\'s upload), else the start date — '
     + 'a new contract ends the overdue warning, 11.5 months into a 12-month term warns, the option off never warns; the window opens with today again ' + JSON.stringify({ct0, ct1, ct2, ct3, ctToday}));
-  // A worker whose only missing document is the signature: its notice's action opens the worker window (the signature pad), not the camera.
+  // A worker whose only missing document is the signature: its notice's action opens the worker card with Documents to sign, not the camera.
   const so = await p.evaluate(async () => {
     const w = workers[1], keep = JSON.stringify(w);
     // from data (documents plan N4): the ID card and its ספח stored, no signature
@@ -3259,8 +3261,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); }
     return r;
   });
-  ok(ed.worker.join() === 'person,address,work,documents,contract,form101,signature,access' && /Dana/.test(ed.personSum) && ed.sexSeg && ed.sexVal === 'F' && ed.toggles && ed.closedHidden && ed.noSave,
-    'editors: the worker editor is section plates (Person · Address · Work · Documents · Contract · Form 101 · Signatures · Access), summaries, segmented choices, closed sections keep their fields, no Save ' + JSON.stringify(ed));
+  ok(ed.worker.join() === 'person,address,work,documents,contract,form101,access' && /Dana/.test(ed.personSum) && ed.sexSeg && ed.sexVal === 'F' && ed.toggles && ed.closedHidden && ed.noSave,
+    'editors: the worker editor is section plates (Person · Address · General · Documents · Contract · Form 101 · Access; signing is Documents to sign), summaries, segmented choices, closed sections keep their fields, no Save ' + JSON.stringify(ed));
   ok(ed.client.join() === 'client,place,rates,contract' && ed.supplier.join() === 'supplier*' && ed.supSave && /f5a623|--warn/.test(ed.supNameAmber) && ed.user[0] === 'person*' && ed.user.map(x => x.replace('*', '')).join() === 'person,sections' && ed.supplierEdit === 'supplier,commission,workers' && ed.noRole,
     'editors: client, supplier (one Save, an empty name amber) and user form as section plates ' + JSON.stringify(ed));
   // Redesign gaps: client billing by the day; the supplier editor's payable commission and editable portal ticks (saved at once).
@@ -3932,19 +3934,22 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r;
   });
   // "Who gets what": every tick down the side, the templates side by side.
-  await p.click('#adminRoot [data-testid="rights-table"] button[aria-expanded]');
+  await p.click('#adminRoot [data-testid="rights-table-open"] [role="button"]');
   const rmx = await p.evaluate(async () => {
     await T.until(() => document.querySelectorAll('#adminRoot [data-testid="rights-row"]').length > 0, 3000);
     const rows = [...document.querySelectorAll('#adminRoot [data-testid="rights-row"]')];
     const head = [...document.querySelectorAll('#adminRoot [data-testid="rights-table"] thead th')].map(x => x.textContent.trim());
     const row = l => rows.find(x => x.dataset.label === l), col = n => head.findIndex(h => h.includes(n));
-    const cell = (l, n) => row(l).children[col(n)].textContent.trim();
+    // a super-admin's cells are tick boxes (checked: ✓, unchecked: —); an owner's are the marks themselves
+    const cell = (l, n) => { const c = row(l).children[col(n)], b = c.querySelector('[data-testid="rights-cell"]'); return b ? (b.getAttribute('data-state') === 'checked' ? '✓' : '—') : c.textContent.trim(); };
     return {n: rows.length, shifts: cell('Edit shifts', 'Dispatcher'), sup: cell('Edit shifts', 'Supplier'), ownHr: cell('Only own workers', 'HR with pay'), today: cell('Today', 'Supplier'),
       hrToday: cell('Today', 'HR with pay'), com: cell('Commission', 'HR with pay'), pay: cell('Edit pay', 'Accountant'), payD: cell('Edit pay', 'Dispatcher'),
       // the firm's signature and stamp: off by default on a staff / HR template, never on a supplier's
-      firm: ['Dispatcher', 'Accountant', 'HR with pay', 'Supplier'].map(n => cell("Firm's signature and stamp; client contracts", n)).join('|')};
+      firm: ['Dispatcher', 'Accountant', 'HR with pay', 'Supplier'].map(n => cell("Firm's signature and stamp; client contracts", n)).join('|'),
+      // the super-admin ticks in it: a tick box in each cell the role may have
+      boxes: document.querySelectorAll('#adminRoot [data-testid="rights-cell"]').length > 0};
   });
-  ok(rmx.n === 21 && rmx.firm === '—|—|—|' &&rmx.shifts === "✓" && rmx.sup === "" && rmx.ownHr === "✓" && rmx.today === "✓" && rmx.hrToday === "" && rmx.com === "✓" && rmx.pay === "✓" && rmx.payD === "—",
+  ok(rmx.n === 21 && rmx.boxes && rmx.firm === '—|—|—|' &&rmx.shifts === "✓" && rmx.sup === "" && rmx.ownHr === "✓" && rmx.today === "✓" && rmx.hrToday === "" && rmx.com === "✓" && rmx.pay === "✓" && rmx.payD === "—",
     "boss: Who gets what — the flat ticks by template (blank: never for that role) " + JSON.stringify(rmx));
   // A staff login on a template without its edit ticks: the Schedule, Workers, card and punch log only read.
   const vo = await p.evaluate(() => {

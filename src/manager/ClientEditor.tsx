@@ -11,8 +11,9 @@
 // it (the page's overlay → saveClient auto); the Save button too. Billing never
 // changes a worker's pay.
 import * as React from 'react';
+import { MoreButton } from '@/components/shared/more-button';
 import {
-  IconBuilding, IconCircleCheck, IconCoin, IconDeviceFloppy, IconCheck, IconClock, IconDotsVertical, IconFileText, IconMap2, IconMapPin, IconTrash,
+  IconBuilding, IconCircleCheck, IconCoin, IconDeviceFloppy, IconCheck, IconClock, IconFileText, IconMap2, IconMapPin, IconTrash,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -89,7 +90,7 @@ export function EditorHead({ color, name, sub, menu }: { color: string; name: st
       {menu && menu.length > 0 && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="icon" title={tr('More')} aria-label={tr('More')} data-testid="editor-menu"><IconDotsVertical className="size-[18px]" /></Button>
+            <MoreButton data-testid="editor-menu" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {menu.map(m => <DropdownMenuItem key={m.label} destructive={m.danger} onSelect={m.run}>{m.icon}{m.label}</DropdownMenuItem>)}
@@ -215,7 +216,7 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
         </AccordionItem>
 
         <AccordionItem value="place" data-sec="place" color={placeSet ? 'var(--ok)' : joinAddress(f) ? 'var(--warn)' : 'var(--neutral)'}>
-          <AccordionTrigger icon={<IconMapPin />} summary={sum([joinAddress(f), f.object, placeSet ? tr('{0} m', { 0: radius }) : ''])}>{tr('Place')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconMapPin />} summary={sum([joinAddress(f), f.object, placeSet ? tr('{0} m', { 0: radius }) : ''])}>{tr('Address')}</AccordionTrigger>
           <AccordionContent forceMount hidden={!open.includes('place')} className="grid gap-2.5">
             {/* the address in three fields with the official list's suggestions (owner, 2026-12-08); saved joined in address too */}
             <Field label={tr('City (optional)')} htmlFor="cCity">
@@ -270,21 +271,21 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
               <ToggleGroupItem value="hour" data-unit="hour" className="flex-1">{tr('By the hour')}</ToggleGroupItem>
               <ToggleGroupItem value="day" data-unit="day" className="flex-1">{tr('By the day')}</ToggleGroupItem>
             </ToggleGroup>
-            {daily && (
-              <Field label={tr('Client pays per day')} htmlFor="cBillDaily">
-                <RateInput id="cBillDaily" unit={tr('₪/day')} step={1} placeholder="—" value={bill.dailyBillRate ?? ''}
-                  onChange={e => { const n = rateNum(e.target.value); setBill(b => ({ ...b, dailyBillRate: n })); }} />
-              </Field>
-            )}
+            {/* the client's rate and the worker's on one line, the client's first (owner, 2026-12-09) */}
             <FieldRow>
-              <Field label={tr('Worker pay')} htmlFor="cDefRate">
-                <RateInput id="cDefRate" unit={tr('₪/hour')} step={0.5} placeholder="—" value={f.defRate} disabled={!info.canPay} readOnly={!info.canPay} onChange={e => set('defRate', e.target.value)} />
-              </Field>
-              {!daily && (
+              {daily ? (
+                <Field label={tr('Client pays per day')} htmlFor="cBillDaily">
+                  <RateInput id="cBillDaily" unit={tr('₪/day')} step={1} placeholder="—" value={bill.dailyBillRate ?? ''}
+                    onChange={e => { const n = rateNum(e.target.value); setBill(b => ({ ...b, dailyBillRate: n })); }} />
+                </Field>
+              ) : (
                 <Field label={tr('Client pays')} htmlFor="cBillMain">
                   <RateInput id="cBillMain" unit={tr('₪/hour')} step={0.5} placeholder="—" value={main ?? ''} onChange={e => { const v = e.target.value; setBill(b => setBillMain(b, v)); }} />
                 </Field>
               )}
+              <Field label={tr('Worker pay')} htmlFor="cDefRate">
+                <RateInput id="cDefRate" unit={tr('₪/hour')} step={0.5} placeholder="—" value={f.defRate} disabled={!info.canPay} readOnly={!info.canPay} onChange={e => set('defRate', e.target.value)} />
+              </Field>
             </FieldRow>
             {!daily && (
               <div id="cHourlyBill" className="grid gap-2.5">

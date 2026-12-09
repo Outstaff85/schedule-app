@@ -1,6 +1,7 @@
 // shadcn/ui Accordion as the editor's section plates (og.css .og-sec, docs/
 // design/system/Editors.md): a plate with a coloured bar, a tinted icon, the
 // title and summary, a badge, the chevron; the flowing line across an open head.
+// Its head lights up a little under the mouse, as every plate (owner, 2026-12-09).
 import * as React from 'react';
 import { Accordion as AccordionPrimitive } from 'radix-ui';
 import { IconChevronDown } from '@tabler/icons-react';
@@ -28,7 +29,7 @@ function AccordionTrigger({ className, children, icon, summary, badge, ...props 
       <AccordionPrimitive.Trigger
         data-slot="accordion-trigger"
         className={cn(
-          'group relative flex flex-1 items-center gap-2.5 py-3 pl-4 pr-3 text-left outline-none focus-visible:outline-2 focus-visible:outline-[var(--uline-2)]',
+          'group relative flex flex-1 cursor-pointer items-center gap-2.5 py-3 pl-4 pr-3 text-left outline-none transition-colors hover:bg-[rgba(var(--tint),.06)] focus-visible:outline-2 focus-visible:outline-[var(--uline-2)]',
           "data-[state=open]:after:absolute data-[state=open]:after:left-4 data-[state=open]:after:right-3 data-[state=open]:after:bottom-0 data-[state=open]:after:h-0.5 data-[state=open]:after:rounded-sm data-[state=open]:after:bg-[image:var(--uline)] data-[state=open]:after:bg-[length:300%_100%] data-[state=open]:after:opacity-70 data-[state=open]:after:content-[''] data-[state=open]:after:animate-[og-flow_2.4s_linear_infinite]",
           className,
         )}

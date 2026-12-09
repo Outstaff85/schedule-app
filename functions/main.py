@@ -330,8 +330,8 @@ def _scan_add(payload, claims, db, stats_ref, storage):
     memory=options.MemoryOption.MB_512,
     cpu=1,
     concurrency=20,
-    timeout_sec=60,
-    secrets=[HF_DATA_TOKEN],  # writes to the private training-data bucket (datastore.py); never needs to read it
+    timeout_sec=120,
+    secrets=[HF_DATA_TOKEN],  # writes to the private training-data bucket (datastore.py); reads only its size (usage.py)
 )
 def scan_feedback(req: https_fn.Request) -> https_fn.Response:
     """The scanner's training examples (feedback.py; docs/scan-plan.md → S6).
@@ -384,6 +384,11 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
                 tx.set(ref, doc)
                 return n
             return _json({"ok": True, "deleted": drop(db.transaction())})
+        if payload.get("action") == "usage":  # Admin → Archive → Storage used: Firebase Storage and Hugging Face, in bytes
+            if claims.get("role") != "superadmin":
+                return _json({"error": "Only the super-admin sees the storage used"}, 403)
+            import usage
+            return _json(usage.usage(storage.bucket()))
         if payload.get("action") == "stats":
             if claims.get("role") != "superadmin":
                 return _json({"error": "Only the super-admin sees the scanner's training"}, 403)

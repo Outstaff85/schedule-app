@@ -9,7 +9,10 @@
 // computer alike — no backdrop to tap (nothing is outside it; a plain ground under
 // it only locks the page's scroll), closed by a swipe down from its top band or
 // Escape; still no ✕ and no Cancel. The title is for screen readers only; the
-// content draws its own bars.
+// content draws its own bars. `bare` (the scanner's first menu, owner 2026-12-09): the
+// full window not drawn — the page shows dimmed through it, no band — so only what
+// the content floats over it (a small card) is seen; the content closes on a tap
+// outside its card itself.
 import * as React from 'react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { cn } from '@/lib/utils';
@@ -24,8 +27,9 @@ const FLICK = 0.45;
  * (touch-none: the corner editor) or a .no-swipe / data-no-swipe part. */
 const NO_SWIPE = 'input,textarea,select,canvas,video,.no-swipe,[data-no-swipe],.touch-none:not([data-testid="window-band"])';
 
-function FullWindow({ open, onOpenChange, title, description, footer, children, className }: {
+function FullWindow({ open, onOpenChange, title, description, footer, children, className, bare }: {
   open: boolean;
+  bare?: boolean;
   onOpenChange: (open: boolean) => void;
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -93,23 +97,24 @@ function FullWindow({ open, onOpenChange, title, description, footer, children, 
       <DialogPrimitive.Portal>
         {/* the ground under it: Radix locks the page's scroll through its overlay (the page behind does not
             scroll, nor bounce on iOS); a tap on it closes nothing (onPointerDownOutside below) */}
-        <DialogPrimitive.Overlay data-slot="window-full-ground" className="fixed inset-0 z-50 bg-background" />
+        <DialogPrimitive.Overlay data-slot="window-full-ground" className={cn('fixed inset-0 z-50', bare ? 'bg-black/55' : 'bg-background')} />
         <DialogPrimitive.Content
           ref={setEl}
           data-slot="window-full"
           data-testid="window"
           data-kind="full"
+          data-bare={bare || undefined}
           // nothing is outside a full window: a tap on what floats over it (the Undo snack, a toast) is not a close
           onPointerDownOutside={e => e.preventDefault()}
           onInteractOutside={e => e.preventDefault()}
-          className={cn('fixed inset-0 z-50 flex flex-col overflow-hidden bg-background text-ink outline-none', className)}
+          className={cn('fixed inset-0 z-50 flex flex-col overflow-hidden text-ink outline-none', bare ? 'bg-transparent' : 'bg-background', className)}
           style={drag ? { transform: `translateY(${drag}px)` } : undefined}
         >
           <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">{description || title}</DialogPrimitive.Description>
           {children}
           {footer && <div className="flex gap-2 p-4 [&>*]:flex-1">{footer}</div>}
-          <div
+          {!bare && <div
             data-testid="window-band"
             aria-hidden
             onPointerDown={down}
@@ -119,14 +124,14 @@ function FullWindow({ open, onOpenChange, title, description, footer, children, 
             className="absolute inset-x-0 top-0 z-10 flex h-[calc(30px+env(safe-area-inset-top,0px))] touch-none items-end justify-center"
           >
             <div className="mb-1.5 h-1 w-10 rounded-sm bg-white/40" />
-          </div>
+          </div>}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );
 }
 
-export function Window({ open, onOpenChange, title, description, footer, children, className, wide, full }: {
+export function Window({ open, onOpenChange, title, description, footer, children, className, wide, full, bare }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: React.ReactNode;
@@ -138,9 +143,11 @@ export function Window({ open, onOpenChange, title, description, footer, childre
   wide?: boolean;
   /** the whole screen, on a phone and a computer (the scanner) */
   full?: boolean;
+  /** with `full`: the full window not drawn, only its content over the dimmed page (the scanner's first menu) */
+  bare?: boolean;
 }) {
   const phone = useIsPhone();
-  if (full) return <FullWindow open={open} onOpenChange={onOpenChange} title={title} description={description} footer={footer} className={className}>{children}</FullWindow>;
+  if (full) return <FullWindow open={open} onOpenChange={onOpenChange} bare={bare} title={title} description={description} footer={footer} className={className}>{children}</FullWindow>;
   if (phone) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange} closeThreshold={0.15}>

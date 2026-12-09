@@ -15,8 +15,8 @@ import { f101, f101Dir, f101Hebrew, f101Opts } from './worker-labels';
 import { useForm, useWatch } from 'react-hook-form';
 import {
   IconAlertCircle, IconAlertTriangle, IconBriefcase, IconCalendar, IconCheck, IconChevronDown, IconChevronUp, IconClipboardText, IconDeviceFloppy,
-  IconFileCertificate, IconFileText, IconFiles, IconHeart, IconHome, IconId, IconIdBadge2, IconKey, IconLink, IconLoader2, IconMapPin,
-  IconMoodKid, IconPlus, IconRefresh, IconScan, IconSignature, IconTrash, IconTruckDelivery, IconUpload, IconUser, IconUserShield, IconUsers, IconX,
+  IconFileCertificate, IconFileText, IconFiles, IconHeart, IconHome, IconId, IconIdBadge2, IconShieldCheck, IconKey, IconLink, IconLoader2, IconMapPin,
+  IconMoodKid, IconPlus, IconRefresh, IconScan, IconTrash, IconTruckDelivery, IconUpload, IconUser, IconUserShield, IconUsers, IconX,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -32,7 +32,7 @@ import { DateInput, DatePicker } from '@/components/ui/date-picker';
 import { Combobox } from '@/components/ui/combobox';
 import { FieldRow } from '@/components/ui/form';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
-import { SignaturePad, type SignaturePadHandle } from '@/components/shared/signature-pad';
+import { askSign, signPending } from './SignWindow';
 import { PagedList } from '@/components/shared/paged-list';
 import type { Child, DayShift, EditorInfo, ManagerBridge, ScanHit, WorkerRecord } from './bridge';
 import { NoticeChipsAll, initials } from './worker-head';
@@ -43,7 +43,7 @@ import {
   WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,
 } from './worker';
 import { ContractSection } from './WorkerContract';
-import { contractDocDate, currentContractDoc, form101Signature, hasForm101 } from './logic/workers';
+import { contractDocDate, currentContractDoc, hasForm101 } from './logic/workers';
 import { saveWorker, type EditorState } from './worker-save';
 
 /** A scan field's mark: empty and searchable, searching, not found, "check" (two reads differ), found (green for a moment). */
@@ -138,9 +138,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const [kidsOpen, setKidsOpen] = React.useState(false);
   const [marks, setMarks] = React.useState<Record<string, Mark>>({});
   const [progress, setProgress] = React.useState<{ label: string; pct: number } | null>(null);
-  const [draftSig, setDraftSig] = React.useState<string | null>(null);
   const [token, setToken] = React.useState(w.token || '');
-  const sig = React.useRef<SignaturePadHandle>(null);
   const [open, setOpen] = React.useState<string[]>(() => (w.__scanCheck?.length || !editing ? ['person'] : []));
   const hasScan = info.hasScan;
   // A closed section keeps its fields in the page (hidden), so every save and search reads them all.
@@ -321,12 +319,12 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
 
   // ── the handle the page drives (saveWorker, the rescan draft, the second pass after a scan, the upload progress) ──
   const state = (): EditorState => ({
-    values: form.getValues(), clientIds, children, roster: rosterOpen ? roster : null, sig: sig.current?.image() || null,
+    values: form.getValues(), clientIds, children, roster: rosterOpen ? roster : null, sig: null,
   });
   const handle: EditorHandle = {
     seq: props.seq,
     save: opts => saveWorker(api, { w, editId, docType, state: state(), auto: !!opts.auto, focusName: () => document.getElementById('wGiven')?.focus(), progress: (label, pct) => setProgress({ label, pct }) }),
-    draft: () => ({ vals: form.getValues(), children: children.map(c => ({ ...c })), clientIds: [...clientIds], sig: sig.current?.image() || null }),
+    draft: () => ({ vals: form.getValues(), children: children.map(c => ({ ...c })), clientIds: [...clientIds], sig: null }),
     applyDraft: d => {
       for (const [k, val] of Object.entries(d.vals)) {
         if (typeof val === 'boolean') { form.setValue(k as FormKey, val as never); continue; }
@@ -334,7 +332,6 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
       }
       if (d.children.length) setChildren(d.children);
       if (d.clientIds.length) setClientIds(d.clientIds.filter(id => info.clients.some(c => c.id === id)));
-      if (d.sig) setDraftSig(d.sig);
       window.setTimeout(markMissing, 0);
     },
     findMissing: async () => {
@@ -381,11 +378,19 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const idColor = info.docExpiryLevel === 'error' ? 'var(--bad)' : info.docIdMissing.length || info.docExpiryLevel === 'warn' ? 'var(--warn)' : 'var(--ok)';
   const idUpload = !!(info.docIdMissing.length || info.docExpiryText);
   // the Form 101 line, from data (documents plan N4: it is built on request, never stored unsigned): nothing of it stored
-  // yet, or the signature missing (drawn in this window's Signatures section — Sign opens it)
+  // yet, or the signature missing — Sign saves this window and opens Documents to sign over the worker card, the one
+  // way documents are signed (owner, 2026-12-09: no signature pad of the window's own)
   const sigMissing = info.docF101Missing.length > 0 && hasForm101(live);
-  const openForm101 = () => { setOpen(o => (o.includes('signature') ? o : [...o, 'signature'])); requestAnimationFrame(() => document.querySelector('#workerModal [data-sec="signature"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
-  // the worker has no saved Form 101 inputs yet, or its signature is missing
-  const sigNeeded = !hasForm101(w) || form101Signature(w) === false;
+  const signNow = async () => {
+    const id = w.id, ov = document.getElementById('workerOverlay') as (HTMLElement & { __onUserClose?: () => unknown }) | null;
+    askSign(id);
+    await ov?.__onUserClose?.();
+    window.setTimeout(() => {
+      if (!signPending(id)) return;                     // the card it went back to took it
+      if (ov?.classList.contains('open')) { askSign(''); return; }  // not saved: the window stays, nothing signed
+      api.openCard(id);
+    }, 60);
+  };
 
   return (
     <div data-testid="worker-editor" data-edit={editId || ''} className="grid gap-2">
@@ -448,7 +453,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         </AccordionItem>
 
         <AccordionItem value="work" data-sec="work" color={colorOf([], workVals)}>
-          <AccordionTrigger icon={<IconBriefcase />} summary={summary(workVals)}>{tr('Work')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconBriefcase />} summary={summary(workVals)}>{tr('General')}</AccordionTrigger>
           <AccordionContent {...body('work')} className="grid gap-2.5">
             <Field label={<><IconUsers className="size-3.5" />{tr('Clients')} {clientIds.length > 0 && <span className="text-ink-3">({clientIds.length})</span>}</>}>
               {clientIds.length > 0 && (
@@ -540,9 +545,9 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
                 act={idUpload ? <Button size="sm" data-testid="editor-doc-upload" onClick={() => api.rescan()}>{tr('Upload')}</Button> : null} />
               <DocLine color={info.docF101Missing.length ? 'var(--warn)' : 'var(--ok)'} icon={<IconFileText />} title={tr('Form 101')} doc="form101"
                 sub={!hasForm101(live) ? tr('Not saved yet') : sigMissing ? tr('Saved — signature missing') : tr('Saved')}
-                act={sigMissing ? <Button size="sm" data-testid="editor-doc-sign" onClick={openForm101}>{tr('Sign')}</Button> : null} />
+                act={sigMissing ? <Button size="sm" data-testid="editor-doc-sign" onClick={() => void signNow()}>{tr('Sign')}</Button> : null} />
               <PagedList items={docs} render={d => { const x = info.docExpiry[String(d.id)], cd = d.type === 'contract' ? contractDocDate(live, d) : null;
-                return <DocLine key={d.id} className="mb-1.5" doc={String(d.id)} color={x ? (x.level === 'error' ? 'var(--bad)' : 'var(--warn)') : 'var(--ok)'} icon={d.type === 'contract' ? <IconFileCertificate /> : <IconIdBadge2 />}
+                return <DocLine key={d.id} className="mb-1.5" doc={String(d.id)} color={x ? (x.level === 'error' ? 'var(--bad)' : 'var(--warn)') : 'var(--ok)'} icon={d.type === 'contract' ? <IconFileCertificate /> : d.type === 'insurance' ? <IconShieldCheck /> : <IconIdBadge2 />}
                   title={tr(WORKER_DOC_TYPES[d.type] || 'Document')} sub={x ? x.text : d.type === 'contract' ? (cd ? tr('Contract date {0}', { 0: cd.toLocaleDateString('en-GB') }) : d.name || '')
                     : d.expiry ? tr('Expires {0}', { 0: fmtDMY(d.expiry) }) : d.name || ''}
                   act={x ? <Button size="sm" data-testid="editor-doc-renew" onClick={() => api.openDocUpload(w.id, d.type, true)}>{tr('Renew')}</Button> : null} />; }} />
@@ -601,17 +606,6 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               })}
               <Button size="sm" className="justify-self-start" dir={f101Dir()} data-testid="editor-add-child" onClick={() => setChildren([...children, { name: '', idNo: '', dob: '' }])}><IconPlus className="size-4" />{tr('הוסף ילד/ה')}</Button>
             </div>
-          </AccordionContent>
-        </AccordionItem>
-
-        {/* the worker's signature in its own section (owner, 2026-12-09: out of Form 101's) — Sign on the Documents line opens it */}
-        <AccordionItem value="signature" data-sec="signature" color={!editing ? 'var(--neutral)' : sigNeeded ? 'var(--warn)' : 'var(--ok)'}>
-          <AccordionTrigger icon={<IconSignature />} summary={editing ? (sigNeeded ? tr('Not signed yet') : tr('Signed')) : undefined}
-            badge={editing && sigNeeded ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Signatures')}</AccordionTrigger>
-          <AccordionContent {...body('signature')} className="grid gap-2.5">
-            <Field label={tr('חתימה')}>
-              <SignaturePad ref={sig} initial={draftSig} className="max-w-[420px]" />
-            </Field>
           </AccordionContent>
         </AccordionItem>
 

@@ -27,11 +27,13 @@ export function TiIcon({ name, className }: { name: string; className?: string }
 
 export const initials = (n: string) => String(n || '?').trim().split(/\s+/).map(x => x.charAt(0)).join('').slice(0, 2).toUpperCase();
 
-export function WorkerHeadLine({ head, title, right }: { head: Head; title?: React.ReactNode; right?: React.ReactNode }) {
+/** `corner`: a small badge on the avatar's top right, as the bell's count, with its bump (the NEW badge — owner, 2026-12-09). */
+export function WorkerHeadLine({ head, title, right, corner }: { head: Head; title?: React.ReactNode; right?: React.ReactNode; corner?: React.ReactNode }) {
   return (
     <div className="mb-2.5 flex items-center gap-3" data-testid="worker-head" style={{ ['--c' as string]: head.color }}>
-      <div className="grid size-11 shrink-0 place-items-center rounded-full text-base font-bold text-ink" style={{ background: 'color-mix(in srgb, var(--c) 34%, rgba(var(--tint),.06))', boxShadow: 'inset 0 0 0 2px var(--c)' }}>
+      <div className="relative grid size-11 shrink-0 place-items-center rounded-full text-base font-bold text-ink" style={{ background: 'color-mix(in srgb, var(--c) 34%, rgba(var(--tint),.06))', boxShadow: 'inset 0 0 0 2px var(--c)' }}>
         {initials(head.name)}
+        {corner && <span className="absolute -right-2.5 -top-1.5 z-[1] flex animate-[og-bump_2.4s_ease-in-out_infinite] rounded-full shadow-[0_0_0_2px_var(--ground)] empty:hidden" data-testid="worker-head-corner">{corner}</span>}
       </div>
       <div className="min-w-0 flex-1">
         <h4 className="truncate text-lg font-bold text-ink" data-testid="worker-head-name">{title ?? head.name}</h4>

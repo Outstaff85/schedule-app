@@ -13,7 +13,7 @@
 import * as React from 'react';
 import {
   IconCalendar, IconCalendarCheck, IconCash, IconCheck, IconCircleCheck, IconClock, IconCoin, IconHome, IconLayoutGrid, IconPencil, IconPin, IconPlus, IconTrash,
-  IconTruckDelivery, IconUpload, IconUser, IconUserPlus, IconUsers, IconUsersGroup, IconWallet, IconAlertTriangle, IconLock, IconTemplate, IconCalendarEvent, IconUserEdit, IconClockEdit, IconTable, IconList, IconEye, IconRubberStamp,
+  IconTruckDelivery, IconUpload, IconUser, IconUserPlus, IconUsers, IconUsersGroup, IconWallet, IconAlertTriangle, IconLock, IconTemplate, IconCalendarEvent, IconUserEdit, IconClockEdit, IconTable, IconChevronDown, IconList, IconEye, IconRubberStamp,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { getSession } from './data/session';
@@ -28,6 +28,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Empty, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Window } from '@/components/shared/window';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Plate } from '@/components/shared/plate';
 import { Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
@@ -44,7 +45,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   capReason, loadTemplates, ownOf, RIGHT_ACTIONS, RIGHT_CAPS, RIGHT_HINTS, RIGHT_LABELS, RIGHT_SHOWN, RIGHT_TABS, rightsMatrix, rightsOf, templateBody, templateForm,
-  templateSummary, useTemplates, type PermTemplate, type TemplateForm,
+  templateSummary, toggleRight, useTemplates, type PermTemplate, type TemplateForm,
 } from './templates';
 import { island } from './bridge';
 
@@ -236,19 +237,44 @@ function TemplatesSection({ isSuper, api }: { isSuper: boolean; api: ManagerBrid
             onOpen={() => setOpen(t)} onDelete={isSuper ? () => remove(t) : undefined} />
         )} empty={<Empty><EmptyMedia><IconTemplate /></EmptyMedia><EmptyTitle>{tr('No templates yet.')}</EmptyTitle></Empty>} />}
       {open && <TemplateWindow t={open === 'new' ? null : open} isSuper={isSuper} api={api} onClose={() => setOpen(null)} />}
-      {shown.length > 0 && <RightsTable list={shown} />}
+      {shown.length > 0 && <RightsTable list={shown} isSuper={isSuper} api={api} />}
     </Section>
   );
 }
 
-/** "Who gets what": every tick down the side, the templates side by side (folded until opened). */
-function RightsTable({ list }: { list: PermTemplate[] }) {
+/** "Who gets what": every tick down the side, the templates side by side — a plate of its own in the accent colour, so it
+ * is easy to find (owner, 2026-12-09); a tap opens the table under it. A super-admin ticks and unticks in it (owner,
+ * 2026-12-09): the changes wait until Save, which saves each changed template (as its window does: to every login on
+ * it, in every firm); an owner only reads it. */
+function RightsTable({ list, isSuper, api }: { list: PermTemplate[]; isSuper: boolean; api: ManagerBridge }) {
   const [folded, setFolded] = React.useState(true);
-  const rows = rightsMatrix(list);
+  const [edits, setEdits] = React.useState<Record<string, TemplateForm>>({});
+  const [busy, setBusy] = React.useState(false);
+  const view = list.map(t => (edits[t.id] ? { ...t, rights: edits[t.id].rights, ownOnly: edits[t.id].ownOnly } : t));
+  const rows = rightsMatrix(view);
+  const changed = Object.keys(edits);
+  const flip = (t: PermTemplate, key: string) => setEdits(e => ({ ...e, [t.id]: toggleRight(e[t.id] || templateForm(t), key) }));
+  const save = async () => {
+    setBusy(true);
+    let n = 0;
+    try {
+      for (const id of changed) {
+        const j = await api.adminCall(templateBody(edits[id]));
+        if (!j || j.error) { api.toast(tr(String(j?.error || '')) || tr('Save failed')); return; }
+        n += Number(j?.updated || 0);
+      }
+      api.toast(n ? tr('Template saved · {0} logins sign in again with the new rights', { 0: n }) : tr('Template saved'));
+      setEdits({});
+      await Promise.all([loadTemplates(api.adminCall), api.loadUsers()]);
+    } finally { setBusy(false); }
+  };
   return (
-    <Section className="mt-2" data-testid="rights-table" folded={folded} onFold={() => setFolded(f => !f)}
-      label={<span className="inline-flex items-center gap-1.5"><IconTable className="size-4" />{tr('Who gets what')}</span>}>
-      <div className="overflow-x-auto rounded-lg border border-white/12">
+    <div className="mt-3" data-testid="rights-table" data-folded={folded ? '1' : undefined}>
+      <Plate data-testid="rights-table-open" size="lg" color="var(--accent)" icon={<IconTable />} title={tr('Who gets what')}
+        sub={tr('Every right of every template, side by side')} aria-expanded={!folded}
+        right={<IconChevronDown className={cn('size-5 text-ink-2 transition-transform', !folded && 'rotate-180')} />}
+        onOpen={() => setFolded(f => !f)} />
+      {!folded && <div className="overflow-x-auto rounded-lg border border-white/12">
           <Table className="min-w-[620px] text-[12.5px]">
             <TableHeader>
               <TableRow>
@@ -266,14 +292,28 @@ function RightsTable({ list }: { list: PermTemplate[] }) {
                   <TableRow data-testid="rights-row" data-label={r.label}>
                     <TableCell className="sticky left-0 bg-plate whitespace-nowrap">{tr(r.label)}</TableCell>
                     <TableCell className="text-center text-ok">✓</TableCell>
-                    {r.cells.map((c, j) => <TableCell key={j} className={cn('text-center', c ? 'font-bold text-ok' : 'text-ink-3')}>{c === null ? '' : c ? '✓' : '—'}</TableCell>)}
+                    {r.cells.map((c, j) => (
+                      <TableCell key={j} className={cn('text-center', c ? 'font-bold text-ok' : 'text-ink-3')}>
+                        {c === null || (r.key === 'ownOnly' && view[j].role !== 'hr') || !isSuper ? (c === null ? '' : c ? '✓' : '—') : (
+                          <Checkbox data-testid="rights-cell" data-tid={view[j].id} data-k={r.key} checked={c} disabled={busy}
+                            aria-label={tr(r.label) + ' · ' + view[j].name} onCheckedChange={() => flip(list[j], r.key)} />
+                        )}
+                      </TableCell>
+                    ))}
                   </TableRow>
                 </React.Fragment>
               ))}
             </TableBody>
           </Table>
+        </div>}
+      {!folded && isSuper && changed.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="rights-save-bar">
+          <span className="text-[12px] text-warn">{tr('{0} templates changed — saved to every login on them, in every firm', { 0: changed.length })}</span>
+          <Button size="sm" data-testid="rights-discard" disabled={busy} onClick={() => setEdits({})}>{tr('Undo changes')}</Button>
+          <Button size="sm" variant="primary" data-testid="rights-save" disabled={busy} onClick={() => void save()}>{tr('Save')}</Button>
         </div>
-    </Section>
+      )}
+    </div>
   );
 }
 

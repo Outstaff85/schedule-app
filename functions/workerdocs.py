@@ -45,7 +45,7 @@ FONT = pathlib.Path(__file__).parent / "assets" / "heebo-hebrew.ttf"
 MAX_BYTES = 25 * 1024 * 1024
 INCLUDE = ("form101", "contract", "scans", "docs")
 MANAGER_ROLES = ("superadmin", "tenant_admin", "staff", "hr")
-HE_DOC_TYPES = {"contract": "חוזה", "visa": "ויזה", "work_permit": "היתר עבודה", "other": "מסמך"}
+HE_DOC_TYPES = {"contract": "חוזה", "visa": "ויזה", "work_permit": "היתר עבודה", "insurance": "ביטוח", "other": "מסמך"}
 HE_KINDS = idsheet.HE_KINDS
 
 E_NO_FIRM = "No firm"
