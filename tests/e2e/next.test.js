@@ -660,7 +660,8 @@ async function theme(browser) {
     await sleep(100);
     ok(await stored() === 'system' && await look() === 'dark', `theme ${w}: a kept System on a dark device is dark ` + JSON.stringify([await stored(), await look()]));
     await p.emulateMedia({ colorScheme: 'light' });
-    await sleep(100);
+    // the media change reaches the page's listener on its own time: waited for, up to 3 s (100 ms was sometimes short)
+    await p.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 }).catch(() => {});
     ok(await look() === 'light', `theme ${w}: a kept System follows the device turning light`);
     // and back to Dark
     await p.click('[data-testid=demo-theme] [data-testid=theme-switch] [data-testid=theme-dark]');
