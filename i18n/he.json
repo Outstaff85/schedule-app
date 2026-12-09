@@ -2010,5 +2010,7 @@
   "PR": "PR",
   "Tap to copy": "הקש כדי להעתיק",
   "Download contract": "הורד חוזה",
-  "This client has no contract yet": "ללקוח זה אין עדיין חוזה"
+  "This client has no contract yet": "ללקוח זה אין עדיין חוזה",
+  "Signatures": "חתימות",
+  "Not signed yet": "עדיין לא נחתם"
 }

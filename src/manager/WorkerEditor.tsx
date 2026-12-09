@@ -16,7 +16,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import {
   IconAlertCircle, IconAlertTriangle, IconBriefcase, IconCalendar, IconCheck, IconChevronDown, IconChevronUp, IconClipboardText, IconDeviceFloppy,
   IconFileCertificate, IconFileText, IconFiles, IconHeart, IconHome, IconId, IconIdBadge2, IconKey, IconLink, IconLoader2, IconMapPin,
-  IconMoodKid, IconPlus, IconRefresh, IconScan, IconTrash, IconTruckDelivery, IconUpload, IconUser, IconUserShield, IconUsers, IconX,
+  IconMoodKid, IconPlus, IconRefresh, IconScan, IconSignature, IconTrash, IconTruckDelivery, IconUpload, IconUser, IconUserShield, IconUsers, IconX,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -381,9 +381,11 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const idColor = info.docExpiryLevel === 'error' ? 'var(--bad)' : info.docIdMissing.length || info.docExpiryLevel === 'warn' ? 'var(--warn)' : 'var(--ok)';
   const idUpload = !!(info.docIdMissing.length || info.docExpiryText);
   // the Form 101 line, from data (documents plan N4: it is built on request, never stored unsigned): nothing of it stored
-  // yet, or the signature missing (drawn in this window's Form 101 section — Sign opens it)
+  // yet, or the signature missing (drawn in this window's Signatures section — Sign opens it)
   const sigMissing = info.docF101Missing.length > 0 && hasForm101(live);
-  const openForm101 = () => { setOpen(o => (o.includes('form101') ? o : [...o, 'form101'])); requestAnimationFrame(() => document.querySelector('#workerModal [data-sec="form101"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
+  const openForm101 = () => { setOpen(o => (o.includes('signature') ? o : [...o, 'signature'])); requestAnimationFrame(() => document.querySelector('#workerModal [data-sec="signature"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
+  // the worker has no saved Form 101 inputs yet, or its signature is missing
+  const sigNeeded = !hasForm101(w) || form101Signature(w) === false;
 
   return (
     <div data-testid="worker-editor" data-edit={editId || ''} className="grid gap-2">
@@ -556,7 +558,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         </AccordionItem>
 
         <AccordionItem value="form101" data-sec="form101" color={colorOf([], f101Vals)}>
-          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && (!hasForm101(w) || form101Signature(w) === false) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)}>{tr('Form 101')}</AccordionTrigger>
           <AccordionContent {...body('form101')} className="grid gap-2.5">
             <div className="grid gap-2.5 min-[480px]:grid-cols-2 [&>*]:min-w-0">
               <Field label={tr('סוג הכנסה (טופס 101)')}><Choice id="wIncomeType" value={v.incomeType} opts={f101Opts(INCOME_LABELS)} onChange={val => set('incomeType', val)} /></Field>
@@ -598,6 +600,14 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               })}
               <Button size="sm" className="justify-self-start" dir={f101Dir()} data-testid="editor-add-child" onClick={() => setChildren([...children, { name: '', idNo: '', dob: '' }])}><IconPlus className="size-4" />{tr('הוסף ילד/ה')}</Button>
             </div>
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* the worker's signature in its own section (owner, 2026-12-09: out of Form 101's) — Sign on the Documents line opens it */}
+        <AccordionItem value="signature" data-sec="signature" color={!editing ? 'var(--neutral)' : sigNeeded ? 'var(--warn)' : 'var(--ok)'}>
+          <AccordionTrigger icon={<IconSignature />} summary={editing ? (sigNeeded ? tr('Not signed yet') : tr('Signed')) : undefined}
+            badge={editing && sigNeeded ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Signatures')}</AccordionTrigger>
+          <AccordionContent {...body('signature')} className="grid gap-2.5">
             <Field label={tr('חתימה')}>
               <SignaturePad ref={sig} initial={draftSig} className="max-w-[420px]" />
             </Field>

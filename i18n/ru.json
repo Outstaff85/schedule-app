@@ -2010,5 +2010,7 @@
   "PR": "PR",
   "Tap to copy": "Нажмите, чтобы скопировать",
   "Download contract": "Скачать договор",
-  "This client has no contract yet": "У этого клиента пока нет договора"
+  "This client has no contract yet": "У этого клиента пока нет договора",
+  "Signatures": "Подписи",
+  "Not signed yet": "Ещё не подписано"
 }
