@@ -2290,7 +2290,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(d5h.body.lang === 'en', "download data: the call sends the language picked in the app, for the attached sheet's words " + d5h.body.lang);
   ok(await waitFor(p, () => window.__saved.length === 1, 30000), 'download data: the PDF is saved');
   const d5n = await p.evaluate(() => ({name: window.__saved[0].name, tabs: window.__opened.length}));
-  ok(/ - data\.pdf$/.test(d5n.name) && !/^[0-9a-f-]{20,}/.test(d5n.name) && d5n.tabs === 0, "download data: saved under the worker's name, no tab opened " + JSON.stringify(d5n));
+  ok(/^Avi Cohen( - [A-Z0-9]+)? - Firm One\.pdf$/.test(d5n.name) && d5n.tabs === 0, "download data: saved as Form 101 is named — <given> <surname> - <number> - <company>.pdf (no number: left out), no tab opened " + JSON.stringify(d5n));
   const d5 = await p.evaluate(async () => {
     const buf = await (await fetch(window.__saved[0].href)).arrayBuffer();
     HTMLAnchorElement.prototype.click = window.__origClick;
