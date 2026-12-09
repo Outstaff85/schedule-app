@@ -604,8 +604,9 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
           </AccordionContent>
         </AccordionItem>
 
-        {/* the worker's signature in its own section (owner, 2026-12-09: out of Form 101's) — Sign on the Documents line opens it */}
-        <AccordionItem value="signature" data-sec="signature" color={!editing ? 'var(--neutral)' : sigNeeded ? 'var(--warn)' : 'var(--ok)'}>
+        {/* the worker's signature in its own section (owner, 2026-12-09: out of Form 101's) — Sign on the Documents line opens it;
+            shown only while a signature is wanted: a worker already signed has none (owner, 2026-12-09) */}
+        {(!editing || sigNeeded) && <AccordionItem value="signature" data-sec="signature" color={!editing ? 'var(--neutral)' : sigNeeded ? 'var(--warn)' : 'var(--ok)'}>
           <AccordionTrigger icon={<IconSignature />} summary={editing ? (sigNeeded ? tr('Not signed yet') : tr('Signed')) : undefined}
             badge={editing && sigNeeded ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Signatures')}</AccordionTrigger>
           <AccordionContent {...body('signature')} className="grid gap-2.5">
@@ -613,7 +614,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               <SignaturePad ref={sig} initial={draftSig} className="max-w-[420px]" />
             </Field>
           </AccordionContent>
-        </AccordionItem>
+        </AccordionItem>}
 
         {editing && (
           <AccordionItem value="access" data-sec="access" color={token ? 'var(--ok)' : 'var(--neutral)'}>
