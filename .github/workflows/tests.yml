@@ -146,7 +146,7 @@ jobs:
           npm install --no-audit --no-fund --prefer-offline
           which_tests="../auth"
           [ "${{ needs.changes.outputs.fn }}" = true ] || which_tests="$(ls ../auth/test_scan_train_*.py | tr '\n' ' ')"
-          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $which_tests -q"
+          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $which_tests -q -n 4 --dist loadgroup"
 
   # The browser tests on the built dist/ (the usual emulator ports: the app connects to them); a training-only change
   # runs the phone parity check alone (the lab's resampling against gen/phone.py).
