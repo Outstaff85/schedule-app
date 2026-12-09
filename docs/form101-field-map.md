@@ -128,7 +128,7 @@ The section ט table of other employers has no fields and is left as printed.
 
 ## File name
 
-`<given> <surname> - <ID or passport number> - <company>.pdf` (a space between the names; a space, a hyphen, a space between the other parts; an empty part is left out, "worker" when there is no name). Each name part keeps Latin and Hebrew letters, digits and single spaces; a quote inside a Hebrew word becomes the gershayim (בע״מ). The number keeps its letters and digits, upper case. The PDF is stored in Storage and downloaded under this name.
+`<given> <surname> - <ID or passport number> - <company>.pdf` (a space between the names; a space, a hyphen, a space between the other parts; an empty part is left out, "worker" when there is no name). Each name part keeps Latin and Hebrew letters, digits and single spaces; a quote inside a Hebrew word becomes the gershayim (בע״מ). The number keeps its letters and digits, upper case. The PDF is stored in Storage and downloaded under this name. Download data's PDF takes the same name (`functions/workerdocs.py` `file_name`, a live copy of this rule — the frozen builder is never imported for it; owner, 2026-12-09).
 
 ## Re-checking the template
 

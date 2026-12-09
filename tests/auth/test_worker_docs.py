@@ -466,3 +466,11 @@ def test_the_old_sidecar_s_signature_reaches_the_preview():
     db, bucket = setup(scanPages=[], assetsFileId=side, signedAt="2026-09-01T10:00:00Z")
     bucket.store[side] = json.dumps({"sigPng": "data:image/png;base64," + base64.b64encode(PNG).decode()}).encode()
     assert "SIGNED" not in text(call(db, bucket, OWNER, action="form101"))[0][0]
+
+
+def test_download_data_is_named_as_form_101():
+    # "<given> <surname> - <ID or passport number> - <company>.pdf" (docs/form101-field-map.md → File name; owner, 2026-12-09)
+    w = {"name": "Tornike", "docGiven": "TORNIKE", "docSurname": "BUZALADZE", "passportNo": "ab 123-45"}
+    assert workerdocs.file_name(w, 'אודינסון בע"מ') == "TORNIKE BUZALADZE - AB12345 - אודינסון בע״מ.pdf"
+    assert workerdocs.file_name({"name": "Avi / Cohen"}, "") == "Avi Cohen.pdf"   # an empty part left out
+    assert workerdocs.file_name({}, "Firm") == "worker - Firm.pdf"
