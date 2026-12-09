@@ -270,10 +270,10 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
       }}>
       {/* the middle scrolls; the bottom bar stays at the bottom of the sheet */}
       <div className="min-h-0 shrink overflow-y-auto" data-testid="card-body">
-        <WorkerHeadLine head={snap} title={snap.name ? <CopyText text={snap.name} api={api} testid="card-copy-name" className="truncate" /> : undefined} right={<StatusSwitch snap={snap} api={api} />} />
+        <WorkerHeadLine head={snap} title={snap.name ? <CopyText text={snap.name} api={api} testid="card-copy-name" className="truncate" /> : undefined} right={<StatusSwitch snap={snap} api={api} />}
+          corner={<NewBadge createdAt={w.createdAt} />} />
         <div className="mb-2 flex flex-wrap items-center gap-1.5 empty:hidden" data-testid="card-chips">
           <NoticeChipsAll notices={snap.notices} onOpen={() => { api.closeModal('workerCardOverlay'); api.openNotices(w.id); }} />
-          <NewBadge createdAt={w.createdAt} />
           <SignChip req={req} signDate={w.signDate as string | undefined} may={can} api={api} />
           {!!w.movedToOtherFirm && <Badge variant="warn" data-testid="card-moved">{tr('Moved to another firm')}</Badge>}
         </div>
