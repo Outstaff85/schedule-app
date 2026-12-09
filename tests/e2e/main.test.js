@@ -1681,7 +1681,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     && ct2.date === ctToday && ct2.type === 'Contract' && ct2.onTop && ct2.picked === ct2.pickedWant,
     'contract term: counted from the latest contract (Add document\'s Contract date, today by default; a signed one\'s signing day; an old one\'s upload), else the start date — '
     + 'a new contract ends the overdue warning, 11.5 months into a 12-month term warns, the option off never warns; the window opens with today again ' + JSON.stringify({ct0, ct1, ct2, ct3, ctToday}));
-  // A worker whose only missing document is the signature: its notice's action opens the worker window (the signature pad), not the camera.
+  // A worker whose only missing document is the signature: its notice's action opens the worker card with Documents to sign, not the camera.
   const so = await p.evaluate(async () => {
     const w = workers[1], keep = JSON.stringify(w);
     // from data (documents plan N4): the ID card and its ספח stored, no signature
@@ -3239,7 +3239,6 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     openEditWorker(workers.findIndex(w => w.id === 'w2')); await wait(200);
     const wsec = k => document.querySelector('#workerModal [data-sec="' + k + '"]');
     r.worker = [...document.querySelectorAll('#workerModal [data-sec]')].map(x => x.dataset.sec);
-    { const w2 = workers.find(w => w.id === 'w2'); r.signed = !!(w2.signedAt || w2.sigFileId); }
     r.personSum = wsec('person').querySelector('[data-slot="accordion-trigger"] small').textContent;
     r.sexSeg = document.getElementById('wSex').getAttribute('role') === 'radiogroup' && document.getElementById('wMaritalStatus').getAttribute('role') === 'combobox' && document.getElementById('wSpouseIncome').getAttribute('role') === 'radiogroup';
     document.querySelector('#wSex [data-v="F"]').click(); await wait(50); r.sexVal = T.val('wSex');
@@ -3260,8 +3259,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); }
     return r;
   });
-  ok(ed.worker.join() === (ed.signed ? 'person,address,work,documents,contract,form101,access' : 'person,address,work,documents,contract,form101,signature,access') && /Dana/.test(ed.personSum) && ed.sexSeg && ed.sexVal === 'F' && ed.toggles && ed.closedHidden && ed.noSave,
-    'editors: the worker editor is section plates (Person · Address · General · Documents · Contract · Form 101 · Signatures while unsigned · Access), summaries, segmented choices, closed sections keep their fields, no Save ' + JSON.stringify(ed));
+  ok(ed.worker.join() === 'person,address,work,documents,contract,form101,access' && /Dana/.test(ed.personSum) && ed.sexSeg && ed.sexVal === 'F' && ed.toggles && ed.closedHidden && ed.noSave,
+    'editors: the worker editor is section plates (Person · Address · General · Documents · Contract · Form 101 · Access; signing is Documents to sign), summaries, segmented choices, closed sections keep their fields, no Save ' + JSON.stringify(ed));
   ok(ed.client.join() === 'client,place,rates,contract' && ed.supplier.join() === 'supplier*' && ed.supSave && /f5a623|--warn/.test(ed.supNameAmber) && ed.user[0] === 'person*' && ed.user.map(x => x.replace('*', '')).join() === 'person,sections' && ed.supplierEdit === 'supplier,commission,workers' && ed.noRole,
     'editors: client, supplier (one Save, an empty name amber) and user form as section plates ' + JSON.stringify(ed));
   // Redesign gaps: client billing by the day; the supplier editor's payable commission and editable portal ticks (saved at once).

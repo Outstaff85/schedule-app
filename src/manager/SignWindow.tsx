@@ -24,6 +24,8 @@ import { printHash } from './logic/contract-values';
 // A notice's Sign (D4): the worker card opens with this window.
 let pending: string | null = null;
 export function askSign(workerId: string): void { pending = workerId; }
+/** Whether a Sign for this worker still waits for its card. */
+export function signPending(workerId: string): boolean { return !!workerId && pending === workerId; }
 export function takeSign(workerId: string): boolean { if (pending !== workerId) return false; pending = null; return true; }
 
 const ymdToDmy = (s: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
