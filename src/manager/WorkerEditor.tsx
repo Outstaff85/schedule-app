@@ -448,7 +448,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         </AccordionItem>
 
         <AccordionItem value="work" data-sec="work" color={colorOf([], workVals)}>
-          <AccordionTrigger icon={<IconBriefcase />} summary={summary(workVals)}>{tr('Employment')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconBriefcase />} summary={summary(workVals)}>{tr('General')}</AccordionTrigger>
           <AccordionContent {...body('work')} className="grid gap-2.5">
             <Field label={<><IconUsers className="size-3.5" />{tr('Clients')} {clientIds.length > 0 && <span className="text-ink-3">({clientIds.length})</span>}</>}>
               {clientIds.length > 0 && (
