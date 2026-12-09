@@ -24,7 +24,7 @@ export type DataColumn<T extends RowData> = ColumnDef<F, T, any> & { meta?: { nu
 const PAGE = 10;
 const inControl = (e: React.MouseEvent) => !!(e.target as HTMLElement).closest('button, a, input, [data-no-tap]');
 
-function DataTable<T extends RowData>({ columns, data, footer, card, empty, rowId, onRowOpen, onRowEdit, className, ...rest }: {
+function DataTable<T extends RowData>({ columns, data, footer, card, empty, rowId, onRowOpen, onRowEdit, className, pageSize = PAGE, ...rest }: {
   columns: DataColumn<T>[];
   data: T[];
   /** the totals row: one cell per column (covers every row, not only the shown ones) */
@@ -37,12 +37,14 @@ function DataTable<T extends RowData>({ columns, data, footer, card, empty, rowI
   onRowOpen?: (row: T) => void;
   onRowEdit?: (row: T) => void;
   className?: string;
+  /** rows shown before "Show more", and how many each tap adds (10; the Workers list 19) */
+  pageSize?: number;
 } & Omit<React.ComponentProps<'div'>, 'children'>) {
   const phone = useIsPhone();
-  const { shown, setShown, moreRef } = usePaging(PAGE);
+  const { shown, setShown, moreRef } = usePaging(pageSize);
   const table = useTable<F, T>({ features, columns, data, getRowId: rowId });
   if (!data.length) return <>{empty ?? null}</>;
-  if (phone && card) return <div data-slot="data-table" data-kind="cards" className={className} {...rest}><PagedList items={data} render={card} /></div>;
+  if (phone && card) return <div data-slot="data-table" data-kind="cards" className={className} {...rest}><PagedList items={data} render={card} size={pageSize} /></div>;
   const rows = table.getRowModel().rows;
   const left = rows.length - shown;
   return (
@@ -89,7 +91,7 @@ function DataTable<T extends RowData>({ columns, data, footer, card, empty, rowI
       </Table>
       {left > 0 && (
         <div ref={moreRef} className="flex justify-center py-1.5" data-slot="paged-more">
-          <Button size="sm" onClick={() => setShown(s => s + PAGE)}><IconChevronDown className="size-4" />{tr('Show more ({0} left)', { 0: left })}</Button>
+          <Button size="sm" onClick={() => setShown(s => s + pageSize)}><IconChevronDown className="size-4" />{tr('Show more ({0} left)', { 0: left })}</Button>
         </div>
       )}
     </div>

@@ -2012,5 +2012,6 @@
   "Download contract": "Скачать договор",
   "This client has no contract yet": "У этого клиента пока нет договора",
   "Signatures": "Подписи",
-  "Not signed yet": "Ещё не подписано"
+  "Not signed yet": "Ещё не подписано",
+  "Workers: {n}": "Работников: {n}"
 }
