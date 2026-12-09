@@ -75,15 +75,18 @@ export function SupplierEditor({ props, info, api }: { props: SupplierProps; inf
         <AccordionItem value="supplier" data-sec="supplier" color={!f.name.trim() ? 'var(--warn)' : 'var(--ok)'}>
           <AccordionTrigger icon={<IconTruckDelivery />} summary={sum([f.name, f.companyNumber, f.phone])}>{tr('Company')}</AccordionTrigger>
           <AccordionContent forceMount hidden={!open.includes('supplier')} className="grid gap-2.5">
-            <Field label={tr('Name')} htmlFor="sName">
-              <Input id="sName" ref={nameRef} value={f.name} placeholder={tr('Supplier name')} autoFocus={!editing}
-                className={cn(!f.name.trim() && 'border-warn')} onChange={e => set('name', e.target.value)} />
-            </Field>
+            {/* the name and the contact person on one line (owner, 2026-12-09) */}
+            <FieldRow>
+              <Field label={tr('Name')} htmlFor="sName">
+                <Input id="sName" ref={nameRef} value={f.name} placeholder={tr('Supplier name')} autoFocus={!editing}
+                  className={cn(!f.name.trim() && 'border-warn')} onChange={e => set('name', e.target.value)} />
+              </Field>
+              <Field label={tr('Contact person')} htmlFor="sContact"><Input id="sContact" value={f.contactPerson} placeholder={tr('Full name')} onChange={e => set('contactPerson', e.target.value)} /></Field>
+            </FieldRow>
             <FieldRow>
               <Field label={tr('Company no. (optional)')} htmlFor="sCompanyNumber"><Input id="sCompanyNumber" value={f.companyNumber} placeholder="512345678" onChange={e => set('companyNumber', e.target.value)} /></Field>
               <Field label={tr('Phone')} htmlFor="sPhone"><Input id="sPhone" value={f.phone} placeholder={tr('Phone')} onChange={e => set('phone', e.target.value)} /></Field>
             </FieldRow>
-            <Field label={tr('Contact person')} htmlFor="sContact"><Input id="sContact" value={f.contactPerson} placeholder={tr('Full name')} onChange={e => set('contactPerson', e.target.value)} /></Field>
             <span className="og-label">{tr('Bank details (optional)')}</span>
             <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
               <Field label={tr('Bank')} htmlFor="sBank"><Input id="sBank" value={f.bank} placeholder={tr('Bank name')} onChange={e => set('bank', e.target.value)} /></Field>
