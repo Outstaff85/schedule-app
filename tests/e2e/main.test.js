@@ -588,7 +588,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         const mb = m.getBoundingClientRect();
         r.fits = [...sw().querySelectorAll('button[data-theme-v]')].every(b => { const bb = b.getBoundingClientRect(); return bb.left >= mb.left && bb.right <= mb.right; });
         // no words beside it (owner, 2026-12-09): the moon and the sun inside the switch, no Theme label
-        r.noWords = !sw().innerText.trim() && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=account-theme]').innerText); }
+        r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=account-theme]').innerText); }
       sw().querySelector('[data-testid=theme-light]').click(); await wait(100);
       r.light = document.documentElement.dataset.theme; r.saved = localStorage.getItem('uiTheme');
       r.on = (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid?.slice(6); r.toggle = sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'checked'; // the knob at the right once Light is picked
@@ -602,7 +602,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await sleep(1500);
     const c3 = await newCtx(); const p3 = await page(c3);
     await p3.goto(BASE + 'schedule-manager.html'); await p3.waitForSelector('#loginScreen', {state:'visible'});
-    const before = await p3.evaluate(() => ({look: document.documentElement.dataset.theme, sw: document.querySelectorAll('#loginTheme [data-theme-v]').length, on: (document.querySelector('#loginTheme button.on') || {}).dataset?.themeV}));
+    const before = await p3.evaluate(() => ({look: document.documentElement.dataset.theme, sw: document.querySelectorAll('#loginTheme [data-theme-v]').length, on: (document.querySelector('#loginTheme [data-theme-v][data-state=on]') || {}).dataset?.themeV}));
     await p3.fill('#loginUsername', 'owner1'); await p3.fill('#loginPassword', 'owner-pass-1'); await p3.click('#loginBtn');
     const back = await waitFor(p3, () => !!document.querySelector('header [data-testid=lang-btn]') && document.documentElement.dataset.theme === 'light' && localStorage.getItem('uiTheme') === 'light', 15000);
     await p3.screenshot({path: SP + '/theme-light-manager.png'});
