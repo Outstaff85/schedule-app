@@ -48,20 +48,7 @@ function _consoleArgsText(args?: any){
 // connection cut by the carrier — and then reconnects by itself. Not a
 // failure, so not reported (it filled the Errors pane every few minutes).
 const SDK_RECONNECT_NOISE_RE=/@firebase\/firestore:.*(transport errored|Could not reach Cloud Firestore backend|stream .* (closed|errored))/i;
-// Google Maps' notice that google.maps.Marker (the client map picker's pin)
-// is deprecated — it still works, and Google gives 12 months' notice before
-// removing it. Kept in the Errors log as a reminder, but at most once a day
-// per device (per user request; the time is kept in localStorage).
-const MAPS_MARKER_NOTICE_RE=/google\.maps\.Marker is deprecated/;
-function _mapsNoticeSeenToday(){
-  try{
-    const last=Number(localStorage.getItem('mapsMarkerNoticeAt')||0);
-    if(Date.now()-last<24*3600*1000) return true;
-    localStorage.setItem('mapsMarkerNoticeAt',String(Date.now()));
-  }catch(e: any){}
-  return false;
-}
-const _consoleNoise=(msg?: any)=>SDK_RECONNECT_NOISE_RE.test(msg)||(MAPS_MARKER_NOTICE_RE.test(msg)&&_mapsNoticeSeenToday());
+const _consoleNoise=(msg?: any)=>SDK_RECONNECT_NOISE_RE.test(msg);
 console.error=function(...args: any[]){ _origConsoleError(...args); try{ const t=_consoleArgsText(args); if(!_consoleNoise(t.msg)) reportError(t.msg,'console.error',t.stack); }catch(e: any){} };
 console.warn=function(...args: any[]){ _origConsoleWarn(...args); try{ const t=_consoleArgsText(args); if(!_consoleNoise(t.msg)) reportError(t.msg,'console.warn',t.stack); }catch(e: any){} };
 function watchErrorLine(id?: any){

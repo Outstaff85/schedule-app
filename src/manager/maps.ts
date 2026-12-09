@@ -7,6 +7,9 @@ import { showToast } from './toast';
 
 export const GOOGLE_MAPS_API_KEY = 'AIzaSyDlS9G5zOhg8lK88_jzHewC5BLM1QkeKwc';
 export const MAP_DEFAULT_CENTER = { lat: 32.0853, lng: 34.7818 }; // Tel Aviv
+/** The map picker's Map ID (Google Cloud → Map Management, "Odinson picker", JavaScript, raster; made 2026-12-09):
+ *  AdvancedMarkerElement needs one. Not a secret — every page with the map carries it. */
+export const MAP_ID = '935eef39552bcd002183fe10';
 
 let loading: Promise<void> | null = null;
 /** Loads the Maps script once; resolves when `google.maps.importLibrary` can be used. */
