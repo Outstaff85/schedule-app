@@ -148,7 +148,7 @@ jobs:
           # file may reach the shared emulators, so they run after, in one process, as always
           train_tests="$(echo ../auth/test_scan_train_*.py)"
           other="true"
-          if [ "${{ needs.changes.outputs.fn }}" = true ]; then other="$PYTHON -m pytest ../auth -q --ignore-glob='*test_scan_train_*'"; fi
+          if [ "${{ needs.changes.outputs.fn }}" = true ]; then other="$PYTHON -m pytest $(ls ../auth/test_*.py | grep -v /test_scan_train_ | tr -s '[:space:]' ' ') -q"; fi
           npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $train_tests -q -n 4 && $other"
 
   # The browser tests on the built dist/ (the usual emulator ports: the app connects to them); a training-only change
