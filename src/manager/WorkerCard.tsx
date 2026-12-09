@@ -70,11 +70,12 @@ function Kv({ label, children, sub, wide, testid }: { label: string; children: R
 }
 
 /** A value copied on a tap as plain text — no colour, no background, nothing but the characters (owner,
- * 2026-12-09: the name or the passport number pasted elsewhere); the toast says so. */
+ * 2026-12-09: the name or the passport number pasted elsewhere); the toast says so. Under it a solid line that
+ * narrows to a point and fades out at its right end (owner, 2026-12-09), brighter under the mouse. */
 function CopyText({ text, api, testid, className, children }: { text: string; api: ManagerBridge; testid: string; className?: string; children?: React.ReactNode }) {
   return (
     <button type="button" data-testid={testid} title={tr('Tap to copy')}
-      className={cn('max-w-full cursor-pointer text-left underline decoration-white/25 decoration-dotted underline-offset-4 hover:decoration-white/60', className)}
+      className={cn("relative max-w-full cursor-pointer pb-1 text-left after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[linear-gradient(to_right,rgba(var(--tint),.45),rgba(var(--tint),.3)_55%,transparent)] after:opacity-70 after:transition-opacity after:[clip-path:polygon(0_0,100%_50%,0_100%)] after:content-[''] hover:after:opacity-100", className)}
       onClick={e => { e.stopPropagation(); api.copyText(String(text).trim()); }}>{children ?? text}</button>
   );
 }
