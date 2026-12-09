@@ -15,7 +15,7 @@ mkdir -p "$base"
     python -m venv "$venv"
     # the lock alone in its own pip call: with hashes, pip refuses anything else in the same call without one
     "$venv/bin/pip" install -q -r "$ROOT/functions/requirements.lock"
-    "$venv/bin/pip" install -q -r "$ROOT/functions-auth/requirements.txt" pytest flask opencv-python-headless onnx
+    "$venv/bin/pip" install -q -r "$ROOT/functions-auth/requirements.txt" pytest pytest-xdist flask opencv-python-headless onnx
     # the scanner's training checks: CPU torch first (PyPI's is the CUDA build), then the rest, pinned as requirements-synth.txt
     "$venv/bin/pip" install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
     "$venv/bin/pip" install -q onnxruntime timm onnx2torch albumentations==2.0.8 albucore==0.0.24
