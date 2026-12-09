@@ -556,7 +556,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         </AccordionItem>
 
         <AccordionItem value="form101" data-sec="form101" color={colorOf([], f101Vals)}>
-          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && (!hasForm101(w) || form101Signature(w) === false) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101')}</AccordionTrigger>
+          <AccordionTrigger icon={<IconIdBadge2 />} summary={summary(f101Vals)} badge={editing && (!hasForm101(w) || form101Signature(w) === false) ? <Badge variant="warn"><IconAlertCircle />{tr('Sign')}</Badge> : undefined}>{tr('Form 101 / signatures')}</AccordionTrigger>
           <AccordionContent {...body('form101')} className="grid gap-2.5">
             <div className="grid gap-2.5 min-[480px]:grid-cols-2 [&>*]:min-w-0">
               <Field label={tr('סוג הכנסה (טופס 101)')}><Choice id="wIncomeType" value={v.incomeType} opts={f101Opts(INCOME_LABELS)} onChange={val => set('incomeType', val)} /></Field>
