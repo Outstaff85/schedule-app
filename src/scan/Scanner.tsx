@@ -31,14 +31,14 @@ import { DOCTYPES, detectDoctype, pageCopy, type Doctype } from './doctype';
 import { attemptFolders, doctypeMode, scanAttempts, scanSessionId, sendFeedback, type DoctypeMode, type Example } from './server';
 import { loadBatches, saveBatches } from './store';
 import { engineStatusText } from './status-text';
-import { prepareEarly, releaseSession, takeSession } from './keep';
+import { releaseSession, takeSession } from './keep';
 import { ScanSession } from './engine/session';
 import { siteSurface } from './engine/surface';
 import { QUEUE_MAX } from './engine/attempts';
 import { turned } from './engine/upright';
 import { finalTurn, modelPick, type ModelPick } from './turn';
 import type { ShotPage } from './engine/shot';
-import type { SessionStatus } from './engine/status';
+import type { EngineStatus, SessionStatus } from './engine/status';
 import { ScannerScreen } from './ui/ScannerScreen';
 import { useBack } from './ui/back';
 import { kindOf, type KeptPage, type PageTyping, type ScanSessionLike, type UiPage } from './ui/useScanSession';
@@ -113,6 +113,13 @@ async function jpegB64(c: OffscreenCanvas, quality: number): Promise<string> {
   return btoa(s);
 }
 
+/** The site's line for an engine status: the models ready stay ready while the readers load behind them (only a
+ *  new start — another way — or a failure is said again). */
+function engineLine(s: ScanSession, st: EngineStatus): string {
+  if (s.engines.state.phase === 'ready' && st.key !== 'preparing' && st.key !== 'failed') return tr('The scanner is ready');
+  return engineStatusText(st, false);
+}
+
 const isDoctype = (k: unknown): k is Doctype => (DOCTYPES as readonly unknown[]).includes(k);
 const batchOf = (p: ShotPage): { key: string; source: Batch['source'] } =>
   (p.record.shot > 0 ? { key: 's' + p.record.batch, source: 'camera' } : { key: 'f' + p.record.batch, source: 'file' });
@@ -123,8 +130,6 @@ async function idToken(): Promise<string | null> {
 }
 /** The site's scan session (made once, kept 3 minutes after the window closes: keep.ts). */
 const newSiteSession = (): ScanSession => new ScanSession(siteSurface(idToken));
-/** The site's session started ahead of the window (keep.ts prepareEarly; open.tsx prepareScanEarly). */
-export const prepareSiteEarly = (): boolean => !!prepareEarly(newSiteSession);
 
 /** The session as the screen drives it, with the window told of each page deleted. */
 function siteView(s: ScanSession, removed: (id: string) => void): ScanSessionLike {
@@ -303,9 +308,13 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
         if (busy !== shotBusy.current) { shotBusy.current = busy; if (!busy) typeWaiting(session); }
       }),
       // while the models load, the status line says so (plainly: no model files or GPU layouts on the site)
-      session.log.on('status', st => { if (!seen) setEngineText(engineStatusText(st, false)); }),
+      // once the models are ready, the readers' later loading (the face finder…) does not take "ready" back (owner,
+      // 2026-12-09: Ready, then Downloading 0.0 / 0.0 MB, then Preparing… for good — the scanner was ready all along)
+      session.log.on('status', st => { if (!seen) setEngineText(engineLine(session, st)); }),
       session.attempts.on(f => setQueue(f.waiting)),
     ];
+    // a session ready already (kept from the last scan): said at once, as no status comes for it
+    if (session.engines.state.phase === 'ready') setEngineText(tr('The scanner is ready'));
     // the folders the server gives this session's attempts (sent at Done, or later from the queue — so it is left
     // set after the window closes): server.ts keeps this scan's for the worker window's save
     session.attempts.onDirs = attemptFolders;
@@ -438,7 +447,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
                 <input ref={files} type="file" multiple hidden data-testid="scan-start-input"
                   onChange={e => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) { setStart('files'); view.pick(list); } }} />
                 <p data-testid="scan-start-status" className="mt-3 flex min-h-5 items-center justify-center gap-1.5 text-[12px] text-ink-2">
-                  {engineText ? <><Spinner className="size-3.5" />{engineText}</> : null}
+                  {engineText ? <>{engineText !== tr('The scanner is ready') && <Spinner className="size-3.5" />}{engineText}</> : null}
                 </p>
               </div>
             </div>

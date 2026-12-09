@@ -224,31 +224,24 @@ const READS = {
   await p.fill('#loginUsername', 'owner1'); await p.fill('#loginPassword', 'owner-pass-1');
   await p.click('#loginBtn');
   ok(await p.waitForFunction(() => typeof workers !== 'undefined' && workers.length === 2, null, {timeout: 20000}).then(() => true, () => false), 'site: the firm owner signed in (the workers loaded)');
-  // The early start (owner, 2026-10-27; src/scan/keep.ts prepareEarly): opening the Workers tab (the owner lands on
-  // Today) starts the scanner's session in the background — its models, no camera, no scanner on the screen —, once:
-  // the tab opened again and a new worker's window start no second one, and the scan window opened next takes that
-  // same session.
+  // Nothing starts ahead of the scan window (owner, 2026-12-09, src/scan/keep.ts): the Workers tab and a new worker's
+  // window start no session; the scan window's first menu starts it (the models load under the menu).
   const early = await p.evaluate(async () => {
     const H = await ManagerScan.hooks(), ov = document.getElementById('workerOverlay');
     const close = async () => { ov.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); ov.click(); await T.tick(300); };
-    const r = {landed: currentTab, before: !!H.session()};
-    switchTab('workers');
-    r.started = await T.until(() => !!H.session(), 8000);
-    window.__earlySession = H.session();
-    switchTab('schedule'); switchTab('workers'); await T.tick(300);
-    r.tabOnce = H.session() === window.__earlySession;
-    openAddWorker(); await T.tick(300);
-    r.windowOnce = H.session() === window.__earlySession;
+    switchTab('workers'); await T.tick(1500);
+    const r = {tab: !H.session()};
+    openAddWorker(); await T.tick(1000);
+    r.window = !H.session();
     await close();
-    r.noCamera = window.__camAsked.length === 0; r.noScanner = !T.q('[data-testid="scanner"]');
-    r.closed = !ov.classList.contains('open');
+    r.noCamera = window.__camAsked.length === 0; r.closed = !ov.classList.contains('open');
     return r;
   });
-  ok(early.landed !== 'workers' && !early.before && early.started && early.tabOnce && early.windowOnce && early.noCamera && early.noScanner && early.closed,
-    'site: opening the Workers tab starts the scanner\'s models in the background, once (the tab again and a new worker\'s window start no second), with no camera and no scanner shown ' + JSON.stringify(early));
+  ok(early.tab && early.window && early.noCamera && early.closed,
+    'site: the Workers tab and a new worker window start no scanner models (they start with the scan window menu) ' + JSON.stringify(early));
   await p.evaluate(() => { localStorage.removeItem('scanFeedbackQueue'); window.__scanAsk = true; window.__scanGoing = startNewScan(); });
   await p.waitForSelector('[data-testid="scanner"][data-mode="site"] [data-testid="scan-status"]', {timeout: 20000});
-  ok(await p.evaluate(async () => (await ManagerScan.hooks()).session() === window.__earlySession), 'site: the scan window takes the session started early (no second one)');
+  ok(await p.evaluate(async () => !!(await ManagerScan.hooks()).session()), 'site: the scan window starts the session when it opens');
   // the first step (owner, 2026-12-06): a small menu — the camera or photos / PDF —, the models made ready under it;
   // the camera starts only when it is picked
   const ask = await p.evaluate(async () => {
