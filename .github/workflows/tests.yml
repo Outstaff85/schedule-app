@@ -108,6 +108,9 @@ jobs:
       - name: Rules tests
         working-directory: tests/rules
         run: |
+          # the Storage emulator keeps its files under $TMPDIR/firebase: each job its own, since the PC's runners share
+          # one /tmp and an emulator stopping in another job deleted this one's uploads (ENOENT, 2026-12-09)
+          export TMPDIR="$RUNNER_TEMP/tmp"; mkdir -p "$TMPDIR"
           bash ../../scripts/ci-emulators.sh rules 18080 19099 19199
           npm install --no-audit --no-fund --prefer-offline
           npx firebase emulators:exec --config ../../firebase.ci-rules.json --only firestore,storage --project demo-schedule "node --test rules.test.mjs"
@@ -186,6 +189,9 @@ jobs:
         timeout-minutes: 25
         working-directory: tests/e2e
         run: |
+          # the Storage emulator keeps its files under $TMPDIR/firebase: each job its own, since the PC's runners share
+          # one /tmp and an emulator stopping in another job deleted this one's uploads (ENOENT, 2026-12-09)
+          export TMPDIR="$RUNNER_TEMP/tmp"; mkdir -p "$TMPDIR"
           npm install --no-audit --no-fund --prefer-offline
           # the browser kept on the PC; its system packages installed once (~/.playwright-deps)
           if [ -f ~/.playwright-deps ]; then npx playwright install chromium; else npx playwright install --with-deps chromium && touch ~/.playwright-deps; fi
