@@ -197,13 +197,16 @@ body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .og-plate{position:relative;display:flex;align-items:center;gap:var(--space-3);padding:11px 8px 11px var(--space-4);background-color:var(--plate);background-image:var(--plate-grad);border-radius:var(--radius-lg);box-shadow:inset 4px 0 0 var(--bar,var(--green)),var(--shadow-plate);transition:transform .28s var(--og-ease);touch-action:pan-y;cursor:pointer;user-select:none}
 .og-plate.drag{transition:none}
 .og-plate.plain{background:none;box-shadow:none;border-radius:0}
+/* plain lines are the rows of one plate (owner, 2026-12-09: the hover did not fit the box): no gap and no rounding of
+   their own, so a row's hover fills it edge to edge and the box around them rounds the ends */
+.og-sw:has(>.og-plate.plain){margin-bottom:0;border-radius:0}
 .og-plate.plain::before,.og-plate.plain::after{display:none}
 .og-plate.on{background:var(--plate-on)}
 /* hover (owner, 2026-12-06: every plate on the site lights up a little under the mouse): a faint glass layer over the
    plate's own fill, so its look still comes from the tokens; a plain line (no fill) gets the same faint fill */
 @media (hover:hover){
   .og-plate:not(.plain):not(.on):hover{background-image:linear-gradient(rgba(var(--tint),.06),rgba(var(--tint),.06)),var(--plate-grad)}
-  .og-plate.plain:hover{background:rgba(var(--tint),.05);border-radius:var(--radius-md)}
+  .og-plate.plain:hover{background:rgba(var(--tint),.05)}
 }
 .og-kb{position:relative;width:32px;height:32px;border:0;border-radius:var(--radius-sm);background:none;color:var(--ink-2);font-size:18px;cursor:pointer}
 .og-kb::after{content:'';position:absolute;left:9px;right:9px;bottom:3px;height:3px;border-radius:2px;background:var(--og-uline);background-size:300% 100%;animation:og-flow 2.4s linear infinite;transform:scaleX(0);transition:transform .45s var(--og-spring)}
