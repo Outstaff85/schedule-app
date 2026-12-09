@@ -47,6 +47,7 @@ def _uses_emulator(path):
     return _emulator_files[path]
 
 
+@pytest.hookimpl(tryfirst=True)   # before xdist's own hook, which reads the group marks into the test ids
 def pytest_collection_modifyitems(config, items):
     for item in items:
         if _uses_emulator(item.path):
