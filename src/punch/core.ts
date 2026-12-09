@@ -71,11 +71,11 @@ export const SITE: { name: string; object: string; lat: number | null; lng: numb
 
 export const PUNCH_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/punch';
 export const WEATHER_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/weather';
-export function punchFn(body: Record<string, unknown>) {
-  return fetch(PUNCH_FN_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export function punchFn(body: Record<string, unknown>, signal?: AbortSignal) {
+  return fetch(PUNCH_FN_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
 }
 /** One punch to the server; the reply is {ok} or {error}. */
-function postPunch(e: PunchEntry) { return punchFn({ action: 'savePunch', token: e.workerToken || wpToken(), data: e }); }
+function postPunch(e: PunchEntry, signal?: AbortSignal) { return punchFn({ action: 'savePunch', token: e.workerToken || wpToken(), data: e }, signal); }
 
 // ── The store ──
 export interface PunchState {
@@ -124,7 +124,7 @@ export const usePunch = () => React.useSyncExternalStore(cb => { subs.add(cb); r
 
 let workers: PWorker[] = [];
 export let allClients: PClient[] = [];
-let _geoLocked = false, _lastPunchAt = 0, locDist: number | null = null;
+let _geoLocked = false, _lastPunchAt = 0;
 let lastGps: { lat: number; lng: number; accuracy: number; dist: number; suspicious: boolean; warnings: string[]; elapsed: number; at: number } | null = null;
 /** How long one on-site GPS reading allows punching: an open tab can't punch OUT from elsewhere on an old fix. */
 const GPS_FRESH_MS = 60 * 1000;
@@ -144,12 +144,21 @@ export function showToast(msg: string) {
 // ── The device's punch log ──
 export function getPunchLog(): PunchEntry[] { try { return JSON.parse(localStorage.getItem('punchLog') || '[]'); } catch { return []; } }
 function savePunchLog(log: PunchEntry[]) { localStorage.setItem('punchLog', JSON.stringify(log)); }
+/** A punch's key on this device: its id and worker (the server's punch document is the id). */
+const punchKey = (e: { id?: unknown; workerId?: unknown }) => String(e.id) + '|' + String(e.workerId);
+/** A new punch's id: the time in ms × 1000 plus a random 0–999, so two workers of a firm who punch
+ *  in the same millisecond don't get the same punch document (the server refuses the second as
+ *  "Bad punch id"). Still a safe integer, still in time order; older punches keep their ms ids. */
+export function newPunchId(): number { return Date.now() * 1000 + Math.floor(Math.random() * 1000); }
 /** A punch the server answered refused never reached it: it leaves this device's
  *  history too, so it no longer decides the next IN / OUT. */
 function dropFromLog(e: PunchEntry) {
   const log = getPunchLog(), left = log.filter(x => !(x.id === e.id && x.workerId === e.workerId));
   if (left.length !== log.length) savePunchLog(left);
 }
+/** When this visit learnt that a punch is stored (punchKey → ms): a myMonth reply asked before
+ *  then may not have it yet, so it does not take that punch off this device. */
+const _storedAt = new Map<string, number>();
 // The worker's punches the server holds (myMonth: this month, with a day of
 // margin, so last night's IN is there too): another phone's punches, or one a
 // manager added, count for the next IN / OUT as well as this device's history.
@@ -165,8 +174,11 @@ export function serverMonthSpan(month: string): [number, number] | null {
 }
 /** Keeps the server's punches of a myMonth reply (figures.ts); redraws when the latest one changed.
  *  The reply is the server's full list for its month: this worker's punches kept from an
- *  earlier reply in that span and missing now (a manager deleted them) are dropped. */
-export function noteServerPunches(list: Record<string, unknown>[] | undefined, month?: string) {
+ *  earlier reply in that span and missing now (a manager deleted them) are dropped, and so is
+ *  this device's own history: a punch of that span the reply lacks leaves the punch log (unless
+ *  it is still queued, or was stored after `askedAt`, when the request was sent), and one the
+ *  reply has takes the server's type and time (a manager's edit). */
+export function noteServerPunches(list: Record<string, unknown>[] | undefined, month?: string, askedAt?: number) {
   const wid = st.worker?.id, before = lastPunch(wid), span = month ? serverMonthSpan(month) : null;
   if (span) {
     _serverPunches.forEach((p, k) => {
@@ -174,10 +186,31 @@ export function noteServerPunches(list: Record<string, unknown>[] | undefined, m
       if (p.workerId === wid && t >= span[0] && t < span[1]) _serverPunches.delete(k);
     });
   }
+  const got = new Map<string, Record<string, unknown>>();
   (list || []).forEach(p => {
     if (!p || !p.ts || (p.type !== 'in' && p.type !== 'out')) return;
+    if (p.id != null) got.set(punchKey(p), p);
     _serverPunches.set(String(p.workerId) + '|' + String(p.id ?? p.ts), { workerId: String(p.workerId), type: String(p.type), ts: String(p.ts), time: p.time as string | undefined });
   });
+  if (span && wid && list) {
+    const queued = new Set(getQueue().map(punchKey)), log = getPunchLog();
+    let changed = false;
+    const kept = log.filter(e => {
+      if (e.workerId !== wid) return true;
+      const k = punchKey(e), srv = got.get(k);
+      if (srv) {
+        if (srv.type !== e.type || new Date(String(srv.ts)).getTime() !== new Date(e.ts).getTime()) { e.type = srv.type as 'in' | 'out'; e.ts = String(srv.ts); if (srv.time) e.time = String(srv.time); changed = true; }
+        return true;
+      }
+      const t = new Date(e.ts).getTime();
+      if (!(t >= span[0] && t < span[1]) || queued.has(k) || _sending.has(k)) return true;
+      const at = _storedAt.get(k);
+      if (at != null && (askedAt == null || at >= askedAt)) return true; // stored after the read began
+      changed = true;
+      return false;
+    });
+    if (changed) savePunchLog(kept);
+  }
   const after = lastPunch(wid);
   if (before?.ts !== after?.ts || before?.type !== after?.type) set({ rev: st.rev + 1 });
 }
@@ -209,65 +242,94 @@ function saveQueue(q: PunchEntry[]) { localStorage.setItem(QUEUE_KEY, JSON.strin
 // carries its own, so a flush after switching links still posts to the right firm.
 export function wpToken(): string | null { return (st.worker && st.worker.token) || URL_TOKEN || null; }
 
-// 'retry': no network, a server failure (5xx) or an unreadable reply — the
-// punch is queued. 'refused': the function answered with json.error (a link
-// that no longer works, a punch that isn't this worker's) — a retry can never
-// succeed, so it isn't queued, and the punch is taken out of this device's
+// 'retry': no network, a server failure (5xx), an unreadable reply or no reply
+// in SEND_TIMEOUT_MS — the punch stays queued. 'refused': the function answered
+// with json.error (a link that no longer works, a punch that isn't this
+// worker's) — a retry can never succeed, so it leaves the queue, and the punch is taken out of this device's
 // history (dropFromLog) so it no longer decides the next IN / OUT. A punch sent
 // late (an offline queue held for days) is kept by the server with a warning
 // for the manager; only one more than 30 days late is refused (a clock set
 // back, never a queue — functions-auth/portal.py, MAX_LATE / MAX_KEEP).
+/** How long one send may take: a request that hangs (a poor network) is given up and the punch stays queued. */
+export const SEND_TIMEOUT_MS = 15000;
 async function sendPunch(e: PunchEntry): Promise<'ok' | 'retry' | { refused: string }> {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl ? window.setTimeout(() => ctl.abort(), SEND_TIMEOUT_MS) : 0;
   try {
-    const res = await postPunch(e);
+    const res = await postPunch(e, ctl?.signal);
     let json: { error?: string } | null = null;
     try { json = await res.json(); } catch { return 'retry'; }
     if (json && !json.error) return 'ok';
     return res.ok && json?.error ? { refused: json.error } : 'retry';
-  } catch { return 'retry'; }
+  } catch { return 'retry'; } finally { if (timer) window.clearTimeout(timer); }
 }
 /** A refusal is always an error toast (its text matches none of toastKind's words). */
 function showRefused(msg: string) { toast.error(tr('Punch not recorded: {0}', { 0: msg })); }
+/** The punches being sent right now (punchKey): the badge doesn't count them, the queue's flush doesn't send them twice. */
+const _sending = new Set<string>();
+/** The badge: the queued punches that are not on their way right now. */
+function showQueued() { set({ queued: getQueue().filter(e => !_sending.has(punchKey(e))).length }); }
+/** Takes punches (by punchKey) out of the queue, whatever else was queued meanwhile. */
+function unqueue(keys: Set<string>) {
+  if (!keys.size) return;
+  const q = getQueue(), left = q.filter(e => !keys.has(punchKey(e)));
+  if (left.length !== q.length) saveQueue(left);
+}
+/** The server's answer for one punch: stored ('ok', remembered for noteServerPunches) or refused (out of the history). */
+function settled(e: PunchEntry, r: 'ok' | { refused: string }) {
+  if (r === 'ok') _storedAt.set(punchKey(e), Date.now());
+  else { dropFromLog(e); showRefused(r.refused); }
+}
+// A punch is queued first and then sent: a page closed (or a phone that dies) before the
+// server answers keeps it in the queue, and the next open sends it. The server stores a
+// punch once by its id (create-only), so a punch sent twice is one punch.
 async function gsSavePunch(entry: PunchEntry) {
-  if (!navigator.onLine) { queueEntry(entry); return; }
-  const r = await sendPunch(entry);
-  if (r === 'retry') queueEntry(entry);
-  else if (r !== 'ok') { dropFromLog(entry); showRefused(r.refused); }
+  const k = punchKey(entry);
+  if (navigator.onLine) _sending.add(k);
+  queueEntry(entry);
+  if (!navigator.onLine) return;
+  let r: Awaited<ReturnType<typeof sendPunch>>;
+  try { r = await sendPunch(entry); } finally { _sending.delete(k); }
+  if (r !== 'retry') { unqueue(new Set([k])); settled(entry, r); }
+  showQueued();
 }
 function queueEntry(entry: PunchEntry) {
   entry.workerToken = entry.workerToken || wpToken();
   const q = getQueue(); q.push(entry); saveQueue(q);
-  set({ queued: q.length });
+  showQueued();
 }
 let _flushingQueue = false;
 /** Sends the queued punches one at a time ('online' and on load); the failed ones stay.
  *  "Synced N" counts only the punches the server stored, never the refused ones. */
 export async function flushQueue() {
   if (_flushingQueue) return; // two overlapping runs would both read the same queue and double-post
-  const q = getQueue();
+  const q = getQueue().filter(e => !_sending.has(punchKey(e)));
   if (!q.length || !navigator.onLine) return;
   _flushingQueue = true;
-  const failed: PunchEntry[] = [];
-  let left = failed, sent = 0;
+  const done = new Set<string>();
+  let sent = 0;
   try {
     for (const e of q) {
-      const r = await sendPunch(e);
-      if (r === 'retry') failed.push(e);
-      else if (r === 'ok') sent++;
-      else { dropFromLog(e); showRefused(r.refused); }
+      const k = punchKey(e);
+      _sending.add(k);
+      let r: Awaited<ReturnType<typeof sendPunch>>;
+      try { r = await sendPunch(e); } finally { _sending.delete(k); }
+      if (r === 'retry') continue;
+      done.add(k);
+      if (r === 'ok') sent++;
+      settled(e, r);
     }
-    // Keep what was queued while this loop was waiting on the network.
-    left = failed.concat(getQueue().slice(q.length));
-    saveQueue(left);
+    // Only the answered ones leave: what was queued while this loop waited on the network stays.
+    unqueue(done);
   } finally { _flushingQueue = false; }
-  set({ queued: left.length });
-  if (!left.length && sent) showToast(sent > 1 ? tr('Synced {0} offline punches', { 0: sent }) : tr('Synced 1 offline punch'));
+  showQueued();
+  if (!getQueue().length && sent) showToast(sent > 1 ? tr('Synced {0} offline punches', { 0: sent }) : tr('Synced 1 offline punch'));
 }
 /** At startup: a queue left from before shows its badge and is sent. */
 export function startQueue() {
   window.addEventListener('online', () => void flushQueue());
   const q = getQueue();
-  if (q.length) { set({ queued: q.length }); void flushQueue(); }
+  if (q.length) { showQueued(); void flushQueue(); }
 }
 
 // ── Workers ──
@@ -462,7 +524,7 @@ let _gpsCheck = 0;
 /** One GPS reading → the location pill and whether a punch is allowed (locOk). */
 export async function getLocation() {
   const check = ++_gpsCheck;
-  lastGps = null;
+  lastGps = null; // a reading's distance belongs to it alone (lastGps.dist): none until this one answers
   set({ loc: { cls: 'loading', t: 'Checking GPS...' }, locOk: false });
   // A site without coordinates: the check is skipped and the punch allowed.
   if (SITE.lat == null || SITE.lng == null) { set({ loc: { cls: 'ok', t: 'Location check skipped' }, locOk: true, gpsBlock: null, gpsHelp: false }); return; }
@@ -479,7 +541,7 @@ export async function getLocation() {
   navigator.geolocation.getCurrentPosition(pos => {
     if (check !== _gpsCheck) return;
     const elapsed = Date.now() - t0, a = analyseGps(pos);
-    const dist = Math.round(haversine(a.lat, a.lng, SITE.lat!, SITE.lng!)); locDist = dist;
+    const dist = Math.round(haversine(a.lat, a.lng, SITE.lat!, SITE.lng!));
     const tooFast = elapsed < GPS_REQUEST_MS;
     const distOk = dist <= SITE.radius, accOk = a.acc > 0 && a.acc <= GPS_MAX_ACCURACY;
     lastGps = { lat: a.lat, lng: a.lng, accuracy: a.acc, dist, suspicious: a.suspicious || tooFast, warnings: tooFast ? ['Response in ' + elapsed + 'ms (too fast)'].concat(a.warnings) : a.warnings, elapsed, at: Date.now() };
@@ -526,9 +588,10 @@ export function doPunch() {
   const log = getPunchLog(), last = lastPunch(w.id), type = last?.type === 'in' ? 'out' : 'in';
   const gps = lastGps || ({} as Partial<NonNullable<typeof lastGps>>);
   const entry: PunchEntry = {
-    id: Date.now(), workerId: w.id, workerName: w.name,
+    id: newPunchId(), workerId: w.id, workerName: w.name,
     type, time: hh + ':' + mm, ts: now.toISOString(),
-    site: SITE.name, clientId: SITE.clientId || null, dist: locDist,
+    // the distance of this punch's own reading; a site without a geofence has none
+    site: SITE.name, clientId: SITE.clientId || null, dist: geoEnforced ? (gps.dist ?? null) : null,
     lat: geoEnforced ? (gps.lat ?? null) : null,
     lng: geoEnforced ? (gps.lng ?? null) : null,
     gpsVerified: geoEnforced, geoSkipped: !geoEnforced, manual: false,

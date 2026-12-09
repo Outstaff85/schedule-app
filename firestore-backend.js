@@ -99,6 +99,24 @@
 		"defaultOtRate",
 		"defaultShabbatRate"
 	];
+	var WORKER_PAY = [
+		"hourlyRate",
+		"regRate",
+		"otRate",
+		"shabbatRate",
+		"payMode",
+		"travelAllowance",
+		"travelMonthly",
+		"bank",
+		"bankBranch",
+		"bankAccountNumber",
+		"clientRates",
+		"dayOverrides"
+	];
+	function asStored(body, stored, keys) {
+		for (const k of keys) if (stored[k] !== void 0) body[k] = stored[k];
+		else delete body[k];
+	}
 	var SIGNED_FIELDS = [
 		"signedAt",
 		"signDate",
@@ -311,7 +329,7 @@
 				});
 				srv.forEach((s) => {
 					const id = String(s.id);
-					if (!seen.has(id) && !(id in b)) list.push(s);
+					if (!seen.has(id) && (kind === "workers" || !(id in b))) list.push(s);
 				});
 				out[kind] = list;
 			}
@@ -357,23 +375,27 @@
 						Object.assign(body, { sortIndex: pos })
 					]);
 				});
-				known[kind].forEach((_, id) => {
+				if (kind !== "workers") known[kind].forEach((_, id) => {
 					if (!next[kind].has(id)) ops.push(["delete", F.doc(db, "tenants", t, kind, id)]);
 				});
 			}
 			const c = await myClaims();
-			if (c.role !== "tenant_admin" && c.role !== "superadmin" && !(Array.isArray(c.rt) && c.rt.includes("editPay"))) for (const op of ops) {
-				if (op[0] !== "set" || op[1].parent.id !== "clients") continue;
+			const admin = c.role === "tenant_admin" || c.role === "superadmin";
+			const payOk = admin || Array.isArray(c.rt) && c.rt.includes("editPay");
+			if (!admin) for (const op of ops) {
+				if (op[0] !== "set" || op[1].parent.id !== "clients" && op[1].parent.id !== "suppliers") continue;
+				if (op[1].parent.id === "clients" && payOk) continue;
 				const cur = await F.getDoc(op[1]);
 				const stored = cur.exists() ? cur.data() : {};
-				for (const k of CLIENT_PAY) if (stored[k] !== void 0) op[2][k] = stored[k];
-				else delete op[2][k];
+				asStored(op[2], stored, op[1].parent.id === "clients" ? CLIENT_PAY : ["commission"]);
 			}
 			for (const op of ops) {
 				if (op[0] !== "set" || op[1].parent.id !== "workers") continue;
 				const cur = await F.getDoc(op[1]).catch(() => null);
 				if (!cur || !cur.exists()) continue;
 				const stored = cur.data(), body = op[2];
+				if (!payOk) asStored(body, stored, WORKER_PAY);
+				if (!admin) asStored(body, stored, ["hrId"]);
 				linksAsStored(body, stored);
 				if (stored.signedRequestId && stored.signedRequestId !== body.signedRequestId) {
 					for (const k of SIGNED_DOCS) if (stored[k] !== void 0) body[k] = stored[k];

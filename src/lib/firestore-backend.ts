@@ -134,6 +134,13 @@ export type SaveBase = ScheduleBase | 'unknown';
 const itemHash = (item: unknown): string => sigHash(sig(plain(item)));
 // A client's worker pay: written only with Edit pay (saveSchedule).
 const CLIENT_PAY = ['defaultHourlyRate', 'defaultOtRate', 'defaultShabbatRate'];
+// A worker's money: written only with Edit pay (saveSchedule) — the same list as samePay() / noPay() in firestore.rules.
+const WORKER_PAY = ['hourlyRate', 'regRate', 'otRate', 'shabbatRate', 'payMode', 'travelAllowance', 'travelMonthly',
+  'bank', 'bankBranch', 'bankAccountNumber', 'clientRates', 'dayOverrides'];
+// A field written as the server holds it (missing stays missing: the rules count missing and null as the same).
+function asStored(body: Rec, stored: Rec, keys: string[]): void {
+  for (const k of keys) { if (stored[k] !== undefined) body[k] = stored[k]; else delete body[k]; }
+}
 // A worker's signed fields: written only by the server (functions/signing.py SIGNED_FIELDS, apply_signed); a save writes
 // the stored values (firestore.rules refuse a change), and a device that has not seen a newer signing yet also takes the
 // documents that signing put on the worker (SIGNED_DOCS and the signed docs[] entries) — documents plan N2.
@@ -288,7 +295,8 @@ export async function initFirestoreBackend() {
   // Local data edited from base, merged with the server's fresh copy: a
   // record edited (or added) here keeps this copy; one untouched here takes
   // the server's (an edit made elsewhere stays); one deleted elsewhere and
-  // untouched here stays deleted; one deleted here stays deleted; one added
+  // untouched here stays deleted; one deleted here stays deleted (a worker
+  // still on the server stays: only the server deletes one); one added
   // elsewhere (on the server, not in the base) is kept. A kind this login
   // may not write is the server's.
   // base 'unknown' (no base was kept): nothing tells what was edited here,
@@ -321,7 +329,8 @@ export async function initFirestoreBackend() {
         const s = byId.get(id);
         if (s) list.push(s);
       });
-      srv.forEach(s => { const id = String(s.id); if (!seen.has(id) && !(id in b)) list.push(s); });
+      // a worker still on the server was not deleted (only the server deletes one, deleteWorker): it stays
+      srv.forEach(s => { const id = String(s.id); if (!seen.has(id) && (kind === 'workers' || !(id in b))) list.push(s); });
       out[kind] = list;
     }
     return {data: out, dropped};
@@ -366,19 +375,24 @@ export async function initFirestoreBackend() {
         next[kind].set(id, s);
         if (known[kind].get(id) !== s) ops.push(['set', F.doc(db,'tenants',t,kind,id), Object.assign(body, {sortIndex: pos})]);
       });
-      known[kind].forEach((_, id) => { if (!next[kind].has(id)) ops.push(['delete', F.doc(db,'tenants',t,kind,id)]); });
+      // A worker is never deleted here: Delete worker is one server call (deleteWorker: the signed archive first,
+      // then the files and the record) and firestore.rules refuse a browser's delete of a worker.
+      if (kind !== 'workers') known[kind].forEach((_, id) => { if (!next[kind].has(id)) ops.push(['delete', F.doc(db,'tenants',t,kind,id)]); });
     }
-    // A client's worker pay (the three default rates) changes only with Edit
-    // pay (firestore.rules); without it a client is written with the pay the
-    // server holds, never this device's copy (it may be stale: clients are
-    // not listened to live), so a refused write never blocks every later save.
+    // What only some logins change (firestore.rules): a client's worker pay (the three default rates) and a worker's
+    // money only with Edit pay, a worker's HR (hrId) and a supplier's own commission only the owner or a super-admin.
+    // Without the right the record is written with what the server holds, never this device's copy (it may be stale:
+    // another device changed it), so a refused write never blocks every later save.
     const c = await myClaims();
-    if (c.role !== 'tenant_admin' && c.role !== 'superadmin' && !(Array.isArray(c.rt) && c.rt.includes('editPay'))) {
+    const admin = c.role === 'tenant_admin' || c.role === 'superadmin';
+    const payOk = admin || (Array.isArray(c.rt) && c.rt.includes('editPay'));
+    if (!admin) {
       for (const op of ops) {
-        if (op[0] !== 'set' || op[1].parent.id !== 'clients') continue;
+        if (op[0] !== 'set' || (op[1].parent.id !== 'clients' && op[1].parent.id !== 'suppliers')) continue;
+        if (op[1].parent.id === 'clients' && payOk) continue;
         const cur = await F.getDoc(op[1]);
         const stored: Rec = cur.exists() ? cur.data() : {};
-        for (const k of CLIENT_PAY) { if (stored[k] !== undefined) op[2][k] = stored[k]; else delete op[2][k]; }
+        asStored(op[2], stored, op[1].parent.id === 'clients' ? CLIENT_PAY : ['commission']);
       }
     }
     for (const op of ops) {
@@ -387,6 +401,8 @@ export async function initFirestoreBackend() {
       const cur = await F.getDoc(op[1]).catch(() => null);
       if (!cur || !cur.exists()) continue;
       const stored: Rec = cur.data(), body = op[2];
+      if (!payOk) asStored(body, stored, WORKER_PAY);
+      if (!admin) asStored(body, stored, ['hrId']);
       linksAsStored(body, stored);
       if (stored.signedRequestId && stored.signedRequestId !== body.signedRequestId) {
         for (const k of SIGNED_DOCS) { if (stored[k] !== undefined) body[k] = stored[k]; }

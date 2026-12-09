@@ -5,25 +5,37 @@
 #   fn    — the server (functions/, functions-auth/, the rules, services/): the rules, functions and browser tests
 #   train — the scanner's training on the PC (scripts/scan-train/): its Python tests, the node mirrors of its code
 #           (phone parity, passport zone sex rule) and the browser phone-parity check
-# A path it does not know, the workflows and the tests' own shared files: everything (never a test skipped by doubt).
-# Only words, no test: docs/, *.md, archive/, .claude/ (but the scan-train skill's scripts are under scripts/).
+# A path it does not know, the workflows, the CI's own scripts and the tests' own shared files: everything (never a test
+# skipped by doubt). Only words, no test: docs/, *.md, archive/, .claude/ (but the scan-train skill's scripts are under
+# scripts/). tests/ci/check.sh checks this mapping.
 web=false fn=false train=false
 all() { web=true fn=true train=true; }
 while IFS= read -r f; do
+  f="${f%$'\r'}"
   [ -z "$f" ] && continue
   case "$f" in
     docs/*|archive/*|.claude/*|*.md|LICENSE*) ;;
     scripts/scan-train/*|tests/auth/test_scan_train_*) train=true ;;
-    scripts/scan/*|scripts/scan-lab/*|scripts/addresses/*) web=true ;;
+    # read by tests/auth too: the ID sheet's Hebrew words (test_builder_determinism), the address data and its builder
+    # (test_addresses), the migrations (test_migrate_*), the builders' self-check (and functions-image)
+    i18n/he.json|addresses/*|scripts/addresses/*|src/lib/addresses.ts) web=true; fn=true ;;
+    scripts/migrate/*|scripts/builder_selfcheck.py) fn=true ;;
+    # the site's model version is also checked against the server's (test_scan_feedback); the training's tests read
+    # both surfaces' versions, the lab's page and yunet_dyn.py, and tests/scan/'s parity fixtures
+    scripts/scan/*) web=true; fn=true; train=true ;;
+    scripts/scan-lab/*|scan-lab/*|tests/scan/*) web=true; train=true ;;
     functions/*|functions-auth/*|services/*|firestore.rules|storage.rules|firestore.indexes.json|tests/auth/*|tests/rules/*) fn=true ;;
     tests/e2e/*) web=true; fn=true ;;
+    # the site's scanner mirrors the training's code (CLAUDE.md → Duplicated on purpose): both sides' checks
     src/scan/*|src/scan-process/*) web=true; train=true ;;
-    tests/scan/*|tests/payroll/*|tests/accounting/*|tests/i18n/*|tests/icons/*|tests/design/*|tests/build/*) web=true ;;
-    src/*|i18n/*|icons/*|addresses/*|scan/*|scan-lab/*|next/*|*.html|og.css|*.js|*.mjs|*.ts|*.json|*.css|public/*|scripts/*) web=true ;;
+    tests/payroll/*|tests/accounting/*|tests/i18n/*|tests/icons/*|tests/design/*|tests/build/*) web=true ;;
+    src/*|i18n/*|icons/*|scan/*|next/*|*.html|og.css|*.js|*.mjs|*.ts|*.json|*.css|public/*|scripts/*) web=true ;;
     *) all ;;
   esac
-  # the site's scanner mirrors the training's code (CLAUDE.md → Duplicated on purpose): src/scan/ runs both sides' checks
-  case "$f" in .github/*|package.json|package-lock.json|firebase.json|tests/auth/conftest.py|scripts/ci-changes.sh) all ;; esac
+  # the CI itself (the workflows, its scripts, the PC's runner, its own check) and the shared config: everything
+  case "$f" in
+    .github/*|package.json|package-lock.json|firebase.json|tests/auth/conftest.py|tests/ci/*|scripts/ci-*|scripts/runner*) all ;;
+  esac
 done
 echo "web=$web"
 echo "fn=$fn"

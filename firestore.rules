@@ -143,9 +143,10 @@ service cloud.firestore {
         allow update: if workerEdOk() && signedSame() && ((workerWriter(t) && staffPayOk(t) && (isAdmin(t) || newHr() == oldHr()))
           || (hrAll(t) && hrWorkers(t) && newHr() == oldHr() && hrPayOk(t))
           || (hrMine(t) && hrWorkers(t) && oldHr() == uid() && newHr() == uid() && hrPayOk(t)));
-        allow delete: if mayEd('editWorkers') && (workerWriter(t)
-          || (hrAll(t) && hrWorkers(t))
-          || (hrMine(t) && hrWorkers(t) && oldHr() == uid()));
+        // No browser deletes a worker, the owner's and a super-admin's included: Delete worker is one server call
+        // (users_admin deleteWorker → functions-auth/signed_archive.py delete_worker: what the worker signed by hand
+        // into the signed archive first, then the files, then the record), which checks the same rights.
+        allow delete: if false;
       }
       // A client's worker pay (defaultHourlyRate, and an older client's own
       // OT / Shabbat rates) is every worker's rate there that has none of its

@@ -299,16 +299,20 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r;
   });
   ok(pm.cards.length === Math.min(pm.own, 10) && pm.own >= 1 && pm.cards.some(t => /Hapoalim/.test(t)) && pm.noPayBtn && pm.modal && pm.allDisabled && pm.noSave && !pm.canEdit, 'hr: sees its workers\' Salary rows with the bank, the pay window read-only ' + JSON.stringify(pm));
-  // Without "Edit own workers' pay" the server refuses a pay change too.
+  // Without "Edit own workers' pay" the pay and the HR are never written from this device: a copy that differs from the
+  // server's (stale — another device changed them — or changed here) is saved with the stored pay and hrId, so the
+  // rules never refuse the whole save and the other edits still land.
   const nope = await h.evaluate(async () => {
-    const w = workers.find(x => x.id === 'w2'), keep = w.hourlyRate, keepBank = w.bank;
-    w.hourlyRate = 99; const r1 = await gsSave(getDataObj());
-    w.hourlyRate = keep; w.bank = 'Fake'; const r2 = await gsSave(getDataObj());
-    if(keepBank === undefined) delete w.bank; else w.bank = keepBank;
-    w.phone = (w.phone || '') + '1'; const r3 = await gsSave(getDataObj()); // a non-money edit still saves
-    return {rate: r1, bank: r2, other: r3};
+    const b = await loadFirestoreBackend();
+    const w = workers.find(x => x.id === 'w2'), keep = w.hourlyRate, keepBank = w.bank, keepHr = w.hrId;
+    w.hourlyRate = 99; w.bank = 'Fake'; w.hrId = 'u-someone-else'; w.phone = (w.phone || '') + '1';
+    const saved = await gsSave(getDataObj());
+    const s = (await b.loadSchedule(fsTenantId(), false)).workers.find(x => x.id === 'w2') || {};
+    const r = {saved, rate: s.hourlyRate === keep, bank: s.bank === keepBank, hr: !!keepHr && s.hrId === keepHr, phone: s.phone === w.phone};
+    w.hourlyRate = keep; w.hrId = keepHr; if (keepBank === undefined) delete w.bank; else w.bank = keepBank;
+    return r;
   });
-  ok(nope.rate === false && nope.bank === false && nope.other === true, 'hr: without "Edit own workers\' pay" the server refuses a rate or bank change, other edits save ' + JSON.stringify(nope));
+  ok(nope.saved === true && nope.rate && nope.bank && nope.hr && nope.phone, 'hr: without "Edit own workers\' pay" a save with a stale or changed rate, bank or HR goes through with the stored ones, the other edits saved ' + JSON.stringify(nope));
   // The owner puts the HR on a template with "Edit own workers' pay"; the HR signs in again.
   const tick = await p.evaluate(async (id) => {
     await openEditUserForm(id); await T.tick(150);

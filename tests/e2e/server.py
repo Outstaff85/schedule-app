@@ -319,6 +319,12 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith('/lang/'):
             DB.collection('tenants').document(T1).set({'language': self.path[6:]}, merge=True)
             status, data = 200, b'{"ok":true}'
+        elif self.path == '/deletePunch':
+            # A manager deletes a punch (the punch page's own history must follow the server's).
+            pid = str(json.loads(raw or b'{}').get('id') or '')
+            if pid:
+                DB.collection('tenants').document(T1).collection('punches').document(pid).delete()
+            status, data = 200, b'{"ok":true}'
         elif self.path == '/punches':
             docs = [d.to_dict() for d in DB.collection('tenants').document(T1).collection('punches').stream()]
             status, data = 200, json.dumps({'n': len(docs), 'ids': sorted(d['id'] if isinstance(d.get('id'), str) else str(d.get('id')) for d in docs), 'days': [d.get('day') for d in docs]}).encode()

@@ -7,7 +7,8 @@ rules_version = '2';
 // Writes: tenant_admin, or staff/hr with the 'workers' and 'editWorkers' rights (saveWorkerFile's
 // requirePermission gate), a superadmin for any firm — only pages/, signature/ and docs/ under a
 // worker (documents plan N6: form101/ is the server's, the old sidecar's assets/ and a send's sign/
-// are never written by a browser). Suppliers and clients have no direct access.
+// are never written by a browser), and only as a new file: a stored one is never replaced from a
+// browser. Suppliers and clients have no direct access.
 // Deletes of a worker's files: none from a browser (documents plan N6) — only through the server.
 // Reads of a worker's files (documents plan N6, the read rule narrowed): no browser reads form101/,
 // docs/, sign/ or a loose file under a worker at all — they open only through the server
@@ -68,11 +69,12 @@ service firebase.storage {
       // pages, signature and the old sidecar only, with the Workers right; an own-workers hr its own stamped files
       allow read: if kind in ['pages', 'signature', 'assets'] && workersReader(t) && (!hrMine(t) || stampedMine());
       // 25 MB per file is far above a phone photo or a document.
-      // An own-workers hr writes only files stamped with its uid, and never
-      // replaces a file stamped by someone else.
-      allow create, update: if kind in ['pages', 'signature', 'docs'] && workersWriter(t) && request.resource.size < 25 * 1024 * 1024
-        && (!hrMine(t) || (request.resource.metadata != null && request.resource.metadata.hrId == request.auth.uid
-          && (resource == null || stampedMine())));
+      // An own-workers hr writes only files stamped with its uid.
+      // Only a new object (resource == null: an upload over a stored object is a create too, and update is only a
+      // metadata change, which no browser may make): no browser replaces a stored file (a page, a signature the server
+      // kept at a signing, a document) — every upload has a path of its own (uploadWorkerFile: <kind>/<time>-<name>).
+      allow create: if resource == null && kind in ['pages', 'signature', 'docs'] && workersWriter(t) && request.resource.size < 25 * 1024 * 1024
+        && (!hrMine(t) || (request.resource.metadata != null && request.resource.metadata.hrId == request.auth.uid));
     }
   }
 }
