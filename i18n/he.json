@@ -2012,5 +2012,6 @@
   "Download contract": "הורד חוזה",
   "This client has no contract yet": "ללקוח זה אין עדיין חוזה",
   "Signatures": "חתימות",
-  "Not signed yet": "עדיין לא נחתם"
+  "Not signed yet": "עדיין לא נחתם",
+  "Workers: {n}": "עובדים: {n}"
 }

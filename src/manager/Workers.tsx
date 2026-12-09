@@ -25,8 +25,9 @@ import { DataTable, type DataColumn } from '@/components/ui/data-table';
 import { Plate, type PlateAction } from '@/components/shared/plate';
 import { Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
+
 import { NewBadge } from '@/components/shared/new-badge';
-import { SelectBar, SelectRow, useSelection } from '@/components/shared/select-mode';
+import { SelectBar, SelectHead, useSelection } from '@/components/shared/select-mode';
 import { undoDelete } from '@/components/shared/undo';
 import type { ManagerBridge, WorkerRow, WorkersSnapshot } from './bridge';
 import { TransferAskWindow } from './TransferAsk';
@@ -38,6 +39,9 @@ import {
   NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive,
   type DocsFilter, type Filters, type GroupBy, type StatusFilter,
 } from './workers';
+
+/** The Workers list shows 19 before "Show more" (owner, 2026-12-09: nine more than the other lists' 10). */
+const WORKERS_PAGE = 19;
 
 // The filters stay while the app is open (the tab is drawn again on every
 // render() and on a language change); the view and the Filters' open state
@@ -210,8 +214,8 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   ];
 
   const body = (items: WorkerRow[]) => cards
-    ? <PagedList items={items} columns render={plate} />
-    : <DataTable data-testid="workers-table" columns={columns} data={items} rowId={w => w.id} card={plate}
+    ? <PagedList items={items} columns render={plate} size={WORKERS_PAGE} />
+    : <DataTable data-testid="workers-table" columns={columns} data={items} rowId={w => w.id} card={plate} pageSize={WORKERS_PAGE}
         onRowOpen={w => api.openWorker(w.id)} onRowEdit={can ? w => api.editWorker(w.id) : undefined} />;
 
   const noneAtAll = !snap.workers.length;
@@ -283,7 +287,11 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
         <div data-testid="workers-none" className="rounded-[14px] border border-dashed border-white/20 px-3 py-6 text-center text-sm text-ink-2">{tr('No workers found')}</div>
       ) : (
         <>
-          {can && cards && <SelectRow sel={sel} testid="workers-select" />}
+          {/* how many workers the list holds (after the filters), at the right beside Select (owner, 2026-12-09) */}
+          <div data-slot="select-row" className="mb-2 flex min-h-[34px] items-center justify-end gap-3">
+            <span data-testid="workers-count" className="text-sm text-muted-foreground tabular-nums">{tr('Workers: {n}', { n: list.length })}</span>
+            {can && cards && <SelectHead sel={sel} testid="workers-select" className="ml-0" />}
+          </div>
           {groups.map(g => g.key
             ? <Section key={g.key} label={g.name === 'No client assigned' || g.name === 'No supplier assigned' ? tr(g.name) : g.name} count={g.items.length} icon={dot(g.color)} data-testid="workers-group">{body(g.items)}</Section>
             : <React.Fragment key="all">{body(g.items)}</React.Fragment>)}

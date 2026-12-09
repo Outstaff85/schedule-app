@@ -1824,7 +1824,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await p.setViewportSize({width:w, height:h});
     const pg = await p.evaluate(async () => {
       const real = workers.slice();
-      for (let i = 0; i < 25; i++) workers.push({id:'fake' + i, name:'Worker ' + i, colorIdx:i % 8, clientIds:[], schedule:DAYS.map(() => ({type:'work', start:'09:00', end:'17:00'}))});
+      for (let i = 0; i < 40; i++) workers.push({id:'fake' + i, name:'Worker ' + i, colorIdx:i % 8, clientIds:[], schedule:DAYS.map(() => ({type:'work', start:'09:00', end:'17:00'}))});
       const out = {};
       const wait = ms => new Promise(r => setTimeout(r, ms));
       switchTab('workers');
@@ -1849,8 +1849,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       return out;
     });
     console.log('PAGING', w, JSON.stringify(pg));
-    ok(pg.cards[0] === 10 && pg.cards[1] === 10 && pg.cards[2] === 20 && pg.list[0] === 10 && pg.list[1] === 10 && pg.list[2] === 20,
-      `workers at ${w}px: 10 at first, no auto pre-load, +10 after scrolling to the end`);
+    // the Workers list pages by 19 (owner, 2026-12-09), the other lists by 10
+    ok(pg.cards[0] === 19 && pg.cards[1] === 19 && pg.cards[2] === 38 && pg.list[0] === 19 && pg.list[1] === 19 && pg.list[2] === 38,
+      `workers at ${w}px: 19 at first, no auto pre-load, +19 after scrolling to the end`);
     ok(pg.gantt === 10, `schedule rows: 10 at first at ${w}px`);
   }
   for (const [w, h] of [[390, 760], [1280, 700]]) {
@@ -3009,11 +3010,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true})); await new Promise(r => setTimeout(r, 50));
       return ' ' + document.querySelectorAll('#workersRoot [data-testid="worker-plate"]').length; };
-    const out = {id: await find('123456782'), client: await find('site a'), none: await find('99999')};
+    const out = {id: await find('123456782')};
+    out.count = (document.querySelector('#workersRoot [data-testid="workers-count"]') || {}).textContent;
+    Object.assign(out, {client: await find('site a'), none: await find('99999')});
     await find(''); if(keep === undefined) delete avi.docId; else avi.docId = keep; render();
     return out;
   });
-  ok(/ 1$/.test(srch.id) && / 1$/.test(srch.client) && / 0$/.test(srch.none), 'workers search: by ID / passport number and by client ' + JSON.stringify(srch));
+  ok(/ 1$/.test(srch.id) && / 1$/.test(srch.client) && / 0$/.test(srch.none) && srch.count === 'Workers: 1', 'workers search: by ID / passport number and by client; the count beside Select says how many are listed ' + JSON.stringify(srch));
   // "NEW" for 3 days after a worker is added: on the worker cards, not on an older worker.
   const nw = await p.evaluate(async () => {
     const a = workers.find(w => w.id === 'w1'), d = workers.find(w => w.id === 'w2');
