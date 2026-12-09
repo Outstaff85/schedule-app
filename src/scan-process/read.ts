@@ -77,7 +77,7 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
 
   // an answer that is no ID card or passport is not kept: the same page tried again is asked again (owner, 2026-12-09:
   // a passport read once as something else, then every retry of it got that answer from the cache)
-  const isDoc = (p: Rec | null) => !!p && (p.type === 'israeli_id' || p.type === 'passport');
+  const isDoc = (p: Rec | null): p is Rec => !!p && (p.type === 'israeli_id' || p.type === 'passport');
   const readDoc = (img: Img) => cached(cache, img, 'doc', async () => { const rs = Date.now(); const p = await deps.readDoc(img); tm.primaryReadMs += Date.now() - rs; return p; }, isDoc);
   // the primary's read, its zoomed re-reads and check digit — one cached step per image
   const verified = (img: Img) => cached(cache, img, 'primary', async () => {
