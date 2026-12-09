@@ -270,21 +270,21 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
               <ToggleGroupItem value="hour" data-unit="hour" className="flex-1">{tr('By the hour')}</ToggleGroupItem>
               <ToggleGroupItem value="day" data-unit="day" className="flex-1">{tr('By the day')}</ToggleGroupItem>
             </ToggleGroup>
-            {daily && (
-              <Field label={tr('Client pays per day')} htmlFor="cBillDaily">
-                <RateInput id="cBillDaily" unit={tr('₪/day')} step={1} placeholder="—" value={bill.dailyBillRate ?? ''}
-                  onChange={e => { const n = rateNum(e.target.value); setBill(b => ({ ...b, dailyBillRate: n })); }} />
-              </Field>
-            )}
+            {/* the client's rate and the worker's on one line, the client's first (owner, 2026-12-09) */}
             <FieldRow>
-              <Field label={tr('Worker pay')} htmlFor="cDefRate">
-                <RateInput id="cDefRate" unit={tr('₪/hour')} step={0.5} placeholder="—" value={f.defRate} disabled={!info.canPay} readOnly={!info.canPay} onChange={e => set('defRate', e.target.value)} />
-              </Field>
-              {!daily && (
+              {daily ? (
+                <Field label={tr('Client pays per day')} htmlFor="cBillDaily">
+                  <RateInput id="cBillDaily" unit={tr('₪/day')} step={1} placeholder="—" value={bill.dailyBillRate ?? ''}
+                    onChange={e => { const n = rateNum(e.target.value); setBill(b => ({ ...b, dailyBillRate: n })); }} />
+                </Field>
+              ) : (
                 <Field label={tr('Client pays')} htmlFor="cBillMain">
                   <RateInput id="cBillMain" unit={tr('₪/hour')} step={0.5} placeholder="—" value={main ?? ''} onChange={e => { const v = e.target.value; setBill(b => setBillMain(b, v)); }} />
                 </Field>
               )}
+              <Field label={tr('Worker pay')} htmlFor="cDefRate">
+                <RateInput id="cDefRate" unit={tr('₪/hour')} step={0.5} placeholder="—" value={f.defRate} disabled={!info.canPay} readOnly={!info.canPay} onChange={e => set('defRate', e.target.value)} />
+              </Field>
             </FieldRow>
             {!daily && (
               <div id="cHourlyBill" className="grid gap-2.5">
