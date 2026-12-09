@@ -10,7 +10,7 @@
 import * as React from 'react';
 import { MoreButton } from '@/components/shared/more-button';
 import {
-  IconAlertTriangle, IconArchive, IconDownload, IconFileText, IconFileZip, IconFolderOpen, IconHistory,
+  IconAlertTriangle, IconArchive, IconDatabase, IconDownload, IconFileText, IconFileZip, IconFolderOpen, IconHistory,
   IconLock, IconLockOpen, IconTrash,
 } from '@tabler/icons-react';
 import { tr, uiLocale } from '@/lib/i18n';
@@ -28,6 +28,7 @@ import { PagedList } from '@/components/shared/paged-list';
 import { SelectBar, SelectHead, useSelection } from '@/components/shared/select-mode';
 import { Window } from '@/components/shared/window';
 import type { ManagerBridge } from './bridge';
+import { storageUsage, type StorageUsage, type UsagePart } from '@/scan/server';
 import { Line } from './pieces';
 import { sizeText } from './contracts';
 import {
@@ -106,6 +107,7 @@ export function ArchivePane({ api }: { api: ManagerBridge }) {
           { key: 'size', label: tr('Size'), value: figs.bytes ? sizeText(figs.bytes) : '0', color: 'var(--ink)' },
         ]} />
       )}
+      <StorageUsed />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" value={view} onValueChange={v => { if (v === 'folders' || v === 'deletes') setView(v); }} className="w-auto" data-testid="archive-view">
           <ToggleGroupItem value="folders" data-v="folders" className="flex-none whitespace-nowrap">{tr('Folders')}</ToggleGroupItem>
@@ -132,6 +134,56 @@ export function ArchivePane({ api }: { api: ManagerBridge }) {
       {open && <WorkerWindow key={open.firm + '/' + open.w.folder} firm={open.firm} firmName={firmName(open.firm)} w={open.w} api={api}
         onClose={() => setOpen(null)} onZip={() => zip(open.firm, open.w)} onDelete={() => askDelete(open.firm, [open.w])} />}
       {pending && <ConfirmDelete p={pending} api={api} onClose={() => setPending(null)} onDone={() => void done()} />}
+    </div>
+  );
+}
+
+const mbText = (n: unknown) => tr('{0} MB', { 0: Number(mb(n)).toLocaleString(uiLocale()) });
+const partText = (p: UsagePart) => ('error' in p ? (p.error === 'no token' ? tr('Not connected') : tr('No access')) : mbText(p.bytes));
+const FB_PARTS: [string, string][] = [['workers', "Firms' files"], ['archive', 'Signed archive'], ['training', 'Training data'], ['other', 'Other']];
+const FB_KINDS: [string, string][] = [['scans', 'Scans'], ['documents', 'Documents (contracts, visas…)'], ['form101', 'Form 101'], ['signed', 'Signed documents'],
+  ['signatures', 'Signatures'], ['templates', 'Contract templates'], ['seals', "Firm's signature and stamp"], ['clients', 'Clients'], ['other', 'Other']];
+
+/** Storage used (owner, 2026-12-09): how many MB the project's files take — Firebase Storage and Hugging Face, and the
+ * whole; a tap shows the parts. Counted by the server on each open (scan_feedback `usage`). */
+function StorageUsed() {
+  const [u, setU] = React.useState<StorageUsage | null>(null);
+  const [err, setErr] = React.useState('');
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => { let live = true; storageUsage().then(r => live && setU(r), e => live && setErr(String(e?.message || e))); return () => { live = false; }; }, []);
+  const hfBytes = u ? [u.hf.bucket, u.hf.models].reduce((t, p) => t + ('bytes' in p ? p.bytes : 0), 0) : 0;
+  const hfAll = u ? !('error' in u.hf.bucket) && !('error' in u.hf.models) : false;
+  const line = (label: string, value: string, key: string) => (
+    <div key={key} className="flex justify-between gap-3 py-0.5 text-[13px]" data-testid="usage-line" data-k={key}>
+      <span className="text-ink-2">{label}</span><span className="font-mono tabular-nums text-ink">{value}</span>
+    </div>
+  );
+  return (
+    <div className="mb-3 min-[701px]:max-w-[680px]" data-testid="storage-used">
+      <Plate color="var(--accent)" icon={<IconDatabase />} title={tr('Storage used')}
+        sub={err ? tr('Could not count: {0}', { 0: tr(err) }) : !u ? tr('Counting…')
+          : tr('Firebase {0} · Hugging Face {1}', { 0: mbText(u.firebase.bytes), 1: hfAll ? mbText(hfBytes) : hfBytes ? mbText(hfBytes) + '+' : partText(u.hf.bucket) })}
+        right={u ? <span data-testid="usage-total">{mbText(u.total)}</span> : undefined}
+        expanded={open && !!u} onOpen={() => setOpen(o => !o)}>
+        {u && (
+          <div className="grid gap-2 pb-1 pt-1" data-testid="usage-parts">
+            <div>
+              {line(tr('Firebase'), mbText(u.firebase.bytes), 'firebase')}
+              {FB_PARTS.filter(([k]) => u.firebase.parts[k]).map(([k, l]) => (
+                <React.Fragment key={k}>
+                  {line('· ' + tr(l), mbText(u.firebase.parts[k].bytes), 'fb-' + k)}
+                  {k === 'workers' && FB_KINDS.filter(([c]) => u.firebase.kinds?.[c]).map(([c, cl]) => line('   – ' + tr(cl), mbText(u.firebase.kinds![c].bytes), 'fbk-' + c))}
+                </React.Fragment>
+              ))}
+            </div>
+            <div>
+              {line(tr('Hugging Face'), hfAll ? mbText(hfBytes) : hfBytes ? mbText(hfBytes) + '+' : '—', 'hf')}
+              {line('· ' + tr('Training data'), partText(u.hf.bucket), 'hf-bucket')}
+              {line('· ' + tr('Models (every version)'), partText(u.hf.models), 'hf-models')}
+            </div>
+          </div>
+        )}
+      </Plate>
     </div>
   );
 }

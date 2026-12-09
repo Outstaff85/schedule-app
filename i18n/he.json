@@ -2015,5 +2015,20 @@
   "This client has no contract yet": "ללקוח זה אין עדיין חוזה",
   "Signatures": "חתימות",
   "Not signed yet": "עדיין לא נחתם",
-  "Workers: {n}": "עובדים: {n}"
+  "Workers: {n}": "עובדים: {n}",
+  "{0} MB": "{0} MB",
+  "Not connected": "לא מחובר",
+  "No access": "אין גישה",
+  "Storage used": "נפח אחסון",
+  "Could not count: {0}": "לא ניתן לחשב: {0}",
+  "Counting…": "מחשב…",
+  "Firebase {0} · Hugging Face {1}": "Firebase {0} · Hugging Face {1}",
+  "Firebase": "Firebase",
+  "Hugging Face": "Hugging Face",
+  "Training data": "נתוני אימון",
+  "Models (every version)": "מודלים (כל הגרסאות)",
+  "Firms' files": "קבצי החברות",
+  "Signed archive": "ארכיון חתום",
+  "Documents (contracts, visas…)": "מסמכים (חוזים, ויזות…)",
+  "Signed documents": "מסמכים חתומים"
 }

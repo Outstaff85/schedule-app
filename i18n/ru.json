@@ -2015,5 +2015,20 @@
   "This client has no contract yet": "У этого клиента пока нет договора",
   "Signatures": "Подписи",
   "Not signed yet": "Ещё не подписано",
-  "Workers: {n}": "Работников: {n}"
+  "Workers: {n}": "Работников: {n}",
+  "{0} MB": "{0} МБ",
+  "Not connected": "Не подключено",
+  "No access": "Нет доступа",
+  "Storage used": "Занято места",
+  "Could not count: {0}": "Не удалось посчитать: {0}",
+  "Counting…": "Считаю…",
+  "Firebase {0} · Hugging Face {1}": "Firebase {0} · Hugging Face {1}",
+  "Firebase": "Firebase",
+  "Hugging Face": "Hugging Face",
+  "Training data": "Данные для обучения",
+  "Models (every version)": "Модели (все версии)",
+  "Firms' files": "Файлы фирм",
+  "Signed archive": "Архив подписанного",
+  "Documents (contracts, visas…)": "Документы (контракты, визы…)",
+  "Signed documents": "Подписанные документы"
 }
