@@ -102,6 +102,7 @@ def test_the_toast_line_says_the_state_and_the_version_or_what_needs_the_owner()
     assert line(state="rejected", version=None) == "not better — nothing published: E1 worse than the lab"
     assert line(state="waiting-golden", version=None, needsOwner=["mark 20 golden attempts"]) == \
         "trained and examined; waiting for the golden set · needs you: mark 20 golden attempts"
+    assert line(state="ready", version=None, needsOwner=["python loop.py publish"]) ==         "better — waiting for your word to publish to the lab · needs you: python loop.py publish"
     assert line(state="failed", needsOwner=["run: gcloud auth application-default login"]) == "failed: run: gcloud auth application-default login"
     assert line(state="failed", needsOwner=[], notes=["train.py stopped"]) == "failed: train.py stopped"
     assert line(state="paused").startswith("paused")

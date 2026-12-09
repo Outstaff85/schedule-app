@@ -1768,7 +1768,7 @@
   "The training loop failed": "Цикл обучения завершился с ошибкой",
   "The training loop needs you": "Циклу обучения нужно ваше участие",
   "Automatic training": "Автоматическое обучение",
-  "The PC trains by itself at night, 01:00–09:00, when a model is due: a new cycle once a week, on a Friday night. It gives the lab a new version only when every exam says it is not worse anywhere and better somewhere and the golden set is there — as a pull request to merge. The site is never changed by it.": "ПК обучает сам ночью, 01:00–09:00, когда подходит срок модели: новый цикл раз в неделю, в ночь на субботу. Новую версию он отдаёт лаборатории, только когда каждый экзамен говорит, что она нигде не хуже и где-то лучше, и золотой набор есть, — в виде pull request на слияние. Сайт он никогда не меняет.",
+  "The PC trains by itself once a week, on Saturday night from 01:00, when a model is due. When every exam says a model is not worse anywhere and better somewhere, it waits for your word; then the lab gets it as a pull request to merge. The site is never changed by it.": "Компьютер учится сам раз в неделю, в ночь на субботу с 01:00, когда модели пора. Если каждый экзамен говорит, что модель нигде не хуже и где-то лучше, цикл ждёт твоего слова; потом лаборатория получает её запросом на слияние. Сайт он никогда не меняет.",
   "No cycle reported yet.": "Пока ни один цикл не отчитался.",
   "better": "лучше",
   "not better": "не лучше",
@@ -2001,5 +2001,8 @@
   "Given to this login only — not in the template": "Дано только этому логину — нет в шаблоне",
   "Taken off for this login only — the template gives it": "Снято только у этого логина — шаблон даёт",
   "Back to the template": "Вернуть как в шаблоне",
-  "Role and rights follow {0}; a tick here changes this login only.": "Роль и права по шаблону {0}; галочка здесь меняет только этот логин."
+  "Role and rights follow {0}; a tick here changes this login only.": "Роль и права по шаблону {0}; галочка здесь меняет только этот логин.",
+  "Better — waiting for your word": "Лучше — ждёт твоего слова",
+  "Look at the exam figures; the lab gets the new models on your word": "Посмотри цифры экзаменов; лаборатория получит новые модели по твоему слову",
+  "The training loop made better models — waiting for your word": "Цикл обучения сделал модели лучше — ждёт твоего слова"
 }

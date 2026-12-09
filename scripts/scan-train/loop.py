@@ -28,7 +28,8 @@ bell reads — functions/feedback.py over Firestore scanTrainingStats/current, r
 credentials as publish.py's db()) → the pulls and gen real → the background bank (gen bg fetch, gen bg pull) →
 gen tune → the made-up sets (gen build, with --focus when gen mine left one) and their QA → the exam sets when
 missing → the mixes (with --hard when a pool exists) → the trainings → the exams → gen mine → gen ablate → the
-decision → loop_deliver.deliver (the models every exam said yes to, once the golden set exists) or clean.py →
+decision → "ready" (the models every exam said yes to stay in new/ for the owner's look; `loop.py publish` delivers
+them through loop_deliver.deliver) or clean.py →
 loop_report.send. Which models train (plan_of): the edges when corrections or attempts are due; the document type
 model when page copies are due, or after new edges (its cuts come from the edges); the passport zone reader and the
 Hebrew field reader every cycle, on made-up data (cheap). A step that fails twice in a row ends the cycle as
@@ -57,7 +58,6 @@ ROOT = HERE.parents[1]
 TASK = "OutStaff scan-train loop"
 NIGHT_START, NIGHT_END = 1, 9          # the night window, local hours [01:00, 09:00) (owner, 2026-12-06)
 NEW_CYCLE_DAYS = (5,)                  # Saturday (date.weekday()) — once a week, the only night anything runs (owner, 2026-12-08)
-GOLDEN_MIN = 20                        # golden attempts before anything is published by itself
 GRACE_S = 150                          # a stopped step's time to reach its safe point before it is killed: the stop
                                        # comes at 09:00 and Windows ends the task after 8 h 05 min (09:05 at the
                                        # earliest), so the kill, the pause and its report come before that
@@ -173,21 +173,6 @@ def plan_of(due):
     copies are due or after new edges (its cuts come from the edges); the two readers every cycle (made-up data)."""
     edges = bool(due.get("edgesDue") or due.get("attemptsDue"))
     return {"edges": edges, "doctype": bool(due.get("doctypesDue")) or edges, "mrz": True, "he": True}
-
-
-def golden_count(w=None):
-    """gen real's golden attempts with the corners a person kept (exam.golden_set's real part)."""
-    p = pathlib.Path(w or work()) / "real" / "index.jsonl"
-    n = 0
-    if p.exists():
-        for line in p.read_text(encoding="utf-8").splitlines():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if r.get("split") == "golden" and ((r.get("targets") or {}).get("edges") or {}).get("fixed"):
-                n += 1
-    return n
 
 
 # ---------- the steps ----------
@@ -327,21 +312,18 @@ def verdict_of(model, w=None):
 
 
 def decide(report, w=None):
-    """→ (the models to publish, the cycle's state): every trained model whose exam said yes; nothing is published
-    without the golden set (GOLDEN_MIN golden attempts) — "waiting-golden"; none said yes — "rejected"."""
+    """→ (the models every exam said yes to, the cycle's state): "ready" when any said yes — nothing is published by
+    itself: the models stay in new/ and the owner looks at the figures first, then `python loop.py publish` (owner,
+    2026-12-09: no golden set; the lab gets a version on the owner's word); none said yes — "rejected"."""
     for name, m in report["models"].items():
         if m["trained"]:
             m["verdict"], m["failed"], m["examReport"] = verdict_of(name, w)
     yes = [n for n, m in report["models"].items() if m["trained"] and m["verdict"] == "yes"]
     if not yes:
         return [], "rejected"
-    golden = golden_count(w)
-    if golden < GOLDEN_MIN:
-        report["notes"].append(f"waiting for the golden set ({golden} of {GOLDEN_MIN} golden attempts): "
-                               f"{', '.join(yes)} said yes but nothing is published by itself without it")
-        report["needsOwner"].append(f"shoot the golden set: at least {GOLDEN_MIN} lab shots in attempts/golden/")
-        return [], "waiting-golden"
-    return yes, "published"
+    report["notes"].append(f"better: {', '.join(yes)} — kept in new/ until the owner's word")
+    report["needsOwner"].append(f"look at the exam figures; to give the lab {', '.join(yes)}: python loop.py publish")
+    return yes, "ready"
 
 
 # ---------- running one step ----------
@@ -731,7 +713,9 @@ class Loop:
             self.save()
             self.say(f"decision: {state}" + (f" — {', '.join(models)}" if models else ""))
         models, state = c["decision"]["models"], c["decision"]["state"]
-        if models:
+        if state == "ready":   # the owner's look first: new/ kept for `loop.py publish`, nothing cleaned
+            self.st["ready"] = {"id": rep["id"], "models": list(models)}   # the report's own shape stays as it is
+        elif models:
             if c.get("delivering"):   # stopped in the middle of a delivery: never publish twice
                 rep.update(state="failed", finishedAt=now_iso(self.clock()))
                 rep["needsOwner"].append(f"the delivery of {', '.join(models)} was interrupted — check Hugging Face and GitHub "
@@ -856,6 +840,41 @@ def status(clock=datetime.datetime.now, out=print):
     out(f"a new cycle may start on the night of {nxt} (01:00)" if nxt else "no night in the next two weeks keeps the calendar")
 
 
+def publish(deliver=None, send=None, out=print):
+    """`python loop.py publish`: the last cycle, "ready", delivered on the owner's word — each model's exam bound again
+    to the files in new/ (verdict_of), so a model trained or cleaned since is never published under an old report."""
+    st = read_state()
+    rep = st.get("last")
+    if st.get("cycle"):
+        out("a cycle is in progress — publish after it ends")
+        return 1
+    if not rep or rep.get("state") != "ready":
+        out("the last cycle is not ready to publish" + (f" ({rep.get('state')})" if rep else ""))
+        return 1
+    ready = st.get("ready") or {}
+    models = [m for m in (ready.get("models") if ready.get("id") == rep.get("id") else None) or [] if verdict_of(m)[0] == "yes"]
+    if not models:
+        out("nothing in new/ still matches its exam's yes — nothing published")
+        return 1
+    import loop_deliver
+    got = (deliver or (lambda ms, r: loop_deliver.deliver(ms, r, False)))(models, rep) or {}
+    rep.update(state="published", version=got.get("version"), branch=got.get("branch"), prUrl=got.get("prUrl"),
+               finishedAt=now_iso(datetime.datetime.now()))
+    rep["needsOwner"] = [f"merge {got['prUrl']} to give the lab {got.get('version')}"] if got.get("prUrl") else []
+    st["last"], st["ready"] = rep, None
+    for h in st.get("history") or []:
+        if h.get("id") == rep["id"]:
+            h.update({k: rep.get(k) for k in ("state", "version", "prUrl")})
+    write_state(st, False)
+    if send:
+        send(rep)
+    else:
+        import loop_report
+        loop_report.send(rep)
+    out(f"published {', '.join(models)} to the lab: {got.get('version')} {got.get('prUrl') or ''}".rstrip())
+    return 0
+
+
 def stop():
     p = loop_dir() / "stop"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -878,6 +897,7 @@ def main(argv=None):
                    "small sets, 1 epoch, publish.py --dry-run only, no report sent, state-smoke.json; implies --now")
     sub.add_parser("status", help="the cycle in progress or the last one, and the next night a new one may start")
     sub.add_parser("stop", help="stop the running step at its next safe point (the cycle is paused)")
+    sub.add_parser("publish", help="give the lab the last cycle's better models (state ready) — on the owner's word")
     sub.add_parser("install", help=f"register the Windows scheduled task \"{TASK}\"")
     sub.add_parser("uninstall", help="remove it")
     a = ap.parse_args(argv)
@@ -885,6 +905,8 @@ def main(argv=None):
         return status()
     if a.command == "stop":
         return stop()
+    if a.command == "publish":
+        return publish()
     if a.command == "install":
         return install()
     if a.command == "uninstall":

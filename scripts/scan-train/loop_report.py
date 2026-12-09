@@ -36,7 +36,7 @@ import sys
 
 COLLECTION, DOC = "scanTrainingStats", "loop"   # next to scanTrainingStats/current (the bell's counters)
 HISTORY = 20                                     # the cycles kept in the history
-STATES = ("not-due", "running", "paused", "published", "rejected", "waiting-golden", "failed")
+STATES = ("not-due", "running", "paused", "published", "ready", "rejected", "waiting-golden", "failed")   # waiting-golden: old reports only
 MODELS = ("edges", "doctype", "mrz", "he")
 VERDICTS = ("yes", "no")
 TEXT_MAX, LIST_MAX = 300, 20                     # a string's length and a list's items in a stored report
@@ -133,6 +133,7 @@ def line(report):
     text = {
         "published": f"new lab version {v} — PR to merge" if v else "published to the lab — PR to merge",
         "rejected": "not better — nothing published" + (f": {failed}" if failed else ""),
+        "ready": "better — waiting for your word to publish to the lab",
         "waiting-golden": "trained and examined; waiting for the golden set",
         "failed": "failed" + (f": {need or (report.get('notes') or [None])[-1]}" if (need or report.get("notes")) else ""),
         "paused": "paused at 09:00 — goes on next night",

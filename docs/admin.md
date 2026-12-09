@@ -158,7 +158,7 @@ The figures and the text forms are `src/manager/adminlogs.ts`:
 - **Automatic training** (`data-testid="scan-loop"`; [scan-training.md](scan-training.md) → The automatic cycle → Reports): the last 20 cycles of the training loop on the owner's PC (`stats`' `loop.history`, from Firestore `scanTrainingStats/loop`), newest first, a plate each (`PagedList`): the state, the version, the start, each trained model's verdict, the reason and the pull request's link; "No cycle reported yet." before the first;
 - **Full documents for the field reader model:** a tick tile per firm (`tenants/<id>/settings/scan.collectDocuments`; ticked unless turned off — `collects_documents`). The same setting is also a switch in a firm's edit window (Firms → ✎, the super-admin's: Scanner training → Collect this firm's scans for training; `FirmCollectSection` in `src/manager/Firms.tsx`, saved on its own through `scan_feedback` `setSettings`); a new firm is on until it is turned off.
 
-The bell's scanner notices ("Time to retrain the document edges model", "Enough pages to train the document type model", the training loop's latest report — "New lab version v<N> from the training loop — PR to merge", nothing published, waiting for the golden set, failed) open this pane.
+The bell's scanner notices ("Time to retrain the document edges model", "Enough pages to train the document type model", the training loop's latest report — "New lab version v<N> from the training loop — PR to merge", nothing published, better models waiting for the owner's word, failed) open this pane.
 
 ## Archive pane (super-admin)
 

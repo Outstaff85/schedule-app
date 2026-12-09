@@ -3,7 +3,7 @@ and the calendar (Saturday nights only, once a week; a missed Saturday waiting f
 due used up), "due" read by the bell's own rules, which models a cycle trains, the steps in order with their output in the
 cycle's log, a cycle stopped at 09:00 going on the next night at the step it stopped in (a training with --resume), a
 step failing twice ending the cycle with clean.py, part 4's commands skipped when this gen has none, the decision (every
-exam's yes, bound to new/, and the golden set), the delivery never run twice, the lock, the scheduled task's command
+exam's yes, bound to new/: "ready", the models kept for the owner's word, then `loop.py publish`), the lock, the scheduled task's command
 line, and a real child process stopped at its safe point. Firestore, Hugging Face, GitHub, schtasks and the clock are all
 stand-ins here: nothing real is touched."""
 import datetime
@@ -143,13 +143,6 @@ def write_model(w, model, publish=True, failed=(), bind=True):
     (w / m["report"]).write_text(json.dumps({"publish": publish, "failed": list(failed), "model_sha256": hashes}))
 
 
-def write_golden(w, n):
-    (w / "real").mkdir(exist_ok=True)
-    rows = [{"id": f"g{i}", "split": "golden", "targets": {"edges": {"fixed": [[0, 0], [1, 0], [1, 1], [0, 1]]}}} for i in range(n)]
-    rows.append({"id": "x", "split": "golden", "targets": {"edges": {"fixed": None}}})   # a golden attempt with no kept corners
-    (w / "real" / "index.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
-
-
 def make(work, clock, runner, stats=due_edges, delivered=None, sent=None, now_mode=False):
     delivered = [] if delivered is None else delivered
     sent = [] if sent is None else sent
@@ -226,7 +219,7 @@ def test_an_error_of_the_loop_itself_ends_the_cycle_with_its_report(work):
     assert names(r.calls)[-1] == "clean.py" and loop.read_state()["cycle"] is None
 
 
-def test_a_whole_cycle_published(work):
+def test_a_whole_cycle_ready_then_published_on_the_owners_word(work):
     clock, sent, delivered = Clock(T(2026, 10, 24, 1, 0)), [], []
 
     def on_step(argv):
@@ -238,13 +231,11 @@ def test_a_whole_cycle_published(work):
             write_model(work, "mrz", publish=None)
         if argv[0] == "train_he.py":
             write_model(work, "he", bind=False)
-        if argv[1:3] == ["gen", "real"]:
-            write_golden(work, 20)
         if argv[1:3] == ["gen", "mine"]:
             (work / "mine").mkdir(exist_ok=True)
             (work / "mine" / "focus.json").write_text("{}")
     r = Runner(clock, on_step=on_step)
-    assert make(work, clock, r, sent=sent, delivered=delivered).run() == "published"
+    assert make(work, clock, r, sent=sent, delivered=delivered).run() == "ready"
     order = names(r.calls)
     assert order[:4] == ["pull.py", "pull_doctypes.py", "pull_templates.py", "gen real"]
     want = ["gen bg", "gen bg", "gen tune", "gen build", "gen qa", "gen build", "gen qa", "gen build", "synth_docs.py", "gen build",
@@ -253,21 +244,31 @@ def test_a_whole_cycle_published(work):
     assert order[4:] == want
     # the fields set's QA sheet comes before train_he.py, which refuses a set without one
     assert r.calls[order.index("synth_fields.py") + 1] == ["-m", "gen", "qa", "--run", str(work / "synth" / "he-fields" / "train")]
-    assert "clean.py" not in order   # the delivery's publish.py clears the copies itself
-    assert delivered == [(["edges"], False)]
+    assert "clean.py" not in order   # new/ is kept for the owner's look
+    assert delivered == []           # nothing is published by itself
     rep = sent[-1]
-    assert rep["state"] == "published" and rep["version"] == "v6" and rep["branch"] == "scan-train/v6"
+    assert rep["state"] == "ready" and loop.read_state()["ready"] == {"id": rep["id"], "models": ["edges"]} and any("loop.py publish" in n for n in rep["needsOwner"])
     assert rep["models"]["edges"] == {"trained": True, "verdict": "yes", "failed": [], "examReport": str(work / "report.json")}
     assert rep["models"]["doctype"]["verdict"] == "no" and rep["models"]["doctype"]["failed"] == ["worse than the lab's on yours"]
     assert rep["models"]["mrz"]["verdict"] is None
     assert rep["models"]["he"]["verdict"] == "no" and "not for the model in new/" in rep["models"]["he"]["failed"][-1]
     assert rep["finishedAt"] and pathlib.Path(rep["log"]).exists() and "train.py" in pathlib.Path(rep["log"]).read_text(encoding="utf-8")
-    assert any("merge" in n for n in rep["needsOwner"])
+    assert not any("merge" in n for n in rep["needsOwner"])
     assert set(rep) == {"id", "startedAt", "finishedAt", "state", "due", "models", "version", "branch", "prUrl", "notes", "needsOwner", "log"}
     # the build and the mix with gen mine's leftovers come next cycle; gen mine's focus kept past clean.py
     assert (work / "loop" / "mine" / "focus.json").exists()
     st = loop.read_state()
-    assert st["cycle"] is None and st["last"]["state"] == "published" and st["lastStart"] == "2026-10-24"
+    assert st["cycle"] is None and st["last"]["state"] == "ready" and st["lastStart"] == "2026-10-24"
+    # the owner's word: publish delivers the models still bound to their exam's yes
+    got = []
+    assert loop.publish(deliver=lambda ms, rp: got.append(list(ms)) or {"version": "v6", "branch": "scan-train/v6",
+                        "prUrl": "https://example.invalid/pr/1"}, send=sent.append, out=lambda m: None) == 0
+    assert got == [["edges"]]
+    last = loop.read_state()["last"]
+    assert last["state"] == "published" and last["version"] == "v6" and sent[-1]["state"] == "published"
+    assert loop.read_state()["history"][-1]["state"] == "published"
+    # once published it is not ready any more
+    assert loop.publish(deliver=lambda ms, rp: pytest.fail("published twice"), send=sent.append, out=lambda m: None) == 1
 
 
 def test_the_next_cycle_draws_with_the_focus_and_the_hard_pool(work):
@@ -294,18 +295,18 @@ def test_doctype_only_trains_no_edges(work):
     assert "train_doctypes.py" in order and "train_mrz.py" in order and "train_he.py" in order
 
 
-def test_waiting_for_the_golden_set(work):
-    clock, sent, delivered = Clock(T(2026, 10, 24, 1, 0)), [], []
+def test_publish_refuses_a_model_changed_since_its_exam(work):
+    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
 
     def on_step(argv):
         if argv[0] == "exam.py":
             write_model(work, "edges")
-        if argv[1:3] == ["gen", "real"]:
-            write_golden(work, 19)
     r = Runner(clock, on_step=on_step)
-    assert make(work, clock, r, sent=sent, delivered=delivered).run() == "waiting-golden"
-    assert delivered == [] and names(r.calls)[-1] == "clean.py"
-    assert any("waiting for the golden set" in n for n in sent[-1]["notes"])
+    assert make(work, clock, r, sent=sent).run() == "ready"
+    from gen.status import MODELS
+    (work / "new" / MODELS["edges"]["files"][0]).write_bytes(b"another model")   # trained or cleaned since the exam
+    assert loop.publish(deliver=lambda ms, rp: pytest.fail("not bound to its exam"), send=sent.append, out=lambda m: None) == 1
+    assert loop.read_state()["last"]["state"] == "ready"
 
 
 def test_rejected_cleans(work):
@@ -438,28 +439,6 @@ def test_exam_sets_drawn_only_when_missing(work):
     he = [a for a in r.calls if a[0] == "train_he.py"][0]
     assert he[-2:] == ["--phone-exam", str(work / "gen" / "runs" / "cuts-s7-n300-exam")]
     assert [a for a in r.calls if a[0] == "exam_mrz.py"][0] == ["exam_mrz.py", "--no-midv"]
-
-
-def test_the_delivery_is_never_run_twice(work):
-    clock, sent = Clock(T(2026, 10, 24, 1, 0)), []
-
-    def on_step(argv):
-        if argv[0] == "exam.py":
-            write_model(work, "edges")
-        if argv[1:3] == ["gen", "real"]:
-            write_golden(work, 25)
-    r = Runner(clock, on_step=on_step)
-    lp = make(work, clock, r, sent=sent)
-
-    def boom(models, report):
-        raise KeyboardInterrupt   # the PC went off in the middle of the delivery
-    lp.deliver = boom
-    with pytest.raises(KeyboardInterrupt):
-        lp.run()
-    delivered = []
-    clock.t = T(2026, 10, 31, 1, 0)
-    assert make(work, clock, r, sent=sent, delivered=delivered).run() == "failed"
-    assert delivered == [] and any("interrupted" in n for n in sent[-1]["needsOwner"])
 
 
 def test_the_default_parts_are_imported_lazily(work, monkeypatch):

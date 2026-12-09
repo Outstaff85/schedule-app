@@ -129,12 +129,12 @@ export function ScanAdmin({ snap, api }: { snap: AdminSnapshot; api: ManagerBrid
 
 // The automatic training cycle (docs/scan-training.md → The automatic cycle): the last cycles the owner's PC reported,
 // newest first — the date, the state, the version and its pull request, each model's verdict, and why.
-const LOOP_COLOR: Record<string, string> = { published: 'var(--ok)', rejected: 'var(--warn)', failed: 'var(--bad)', 'waiting-golden': 'var(--accent)', running: 'var(--accent)', paused: 'var(--neutral)', 'not-due': 'var(--neutral)' };
+const LOOP_COLOR: Record<string, string> = { published: 'var(--ok)', rejected: 'var(--warn)', failed: 'var(--bad)', ready: 'var(--ok)', 'waiting-golden': 'var(--accent)', running: 'var(--accent)', paused: 'var(--neutral)', 'not-due': 'var(--neutral)' };
 
 function AutoTraining({ history, locale }: { history: LoopReport[] | null; locale: string }) {
   return (
     <Section label={tr('Automatic training')} count={history?.length || undefined} panel data-testid="scan-loop">
-      <p className="mb-2 text-sm text-muted-foreground">{tr('The PC trains by itself at night, 01:00–09:00, when a model is due: a new cycle once a week, on a Friday night. It gives the lab a new version only when every exam says it is not worse anywhere and better somewhere and the golden set is there — as a pull request to merge. The site is never changed by it.')}</p>
+      <p className="mb-2 text-sm text-muted-foreground">{tr('The PC trains by itself once a week, on Saturday night from 01:00, when a model is due. When every exam says a model is not worse anywhere and better somewhere, it waits for your word; then the lab gets it as a pull request to merge. The site is never changed by it.')}</p>
       {!history ? <Skeleton className="h-12 w-full" /> : (
         <PagedList items={history} empty={<p className="text-sm text-muted-foreground" data-testid="scan-loop-empty">{tr('No cycle reported yet.')}</p>} render={r => {
           const verdicts = LOOP_MODELS.filter(m => r.models[m]?.trained).map(m => loopModelName(m) + ': ' + (r.models[m]?.verdict === 'yes' ? tr('better') : r.models[m]?.verdict === 'no' ? tr('not better') : '—'));

@@ -145,7 +145,7 @@ export type TrainingStats = { due: boolean; edgesSince: number; doctypesDue: boo
   /** the automatic training cycle on the owner's PC (scripts/scan-train/loop_report.py → scanTrainingStats/loop) */
   loop?: { latest: LoopReport | null; history: LoopReport[] } };
 /** One report of the automatic training cycle (docs/scan-training.md → The automatic cycle → Reports). */
-export type LoopState = 'not-due' | 'running' | 'paused' | 'published' | 'rejected' | 'waiting-golden' | 'failed';
+export type LoopState = 'not-due' | 'running' | 'paused' | 'published' | 'ready' | 'rejected' | 'waiting-golden' | 'failed';
 export type LoopModel = { trained: boolean; verdict: 'yes' | 'no' | null; failed: string[]; examReport: string | null };
 export type LoopReport = { id: string; startedAt: string | null; finishedAt: string | null; state: LoopState; due: Record<string, any>;
   models: Partial<Record<'edges' | 'doctype' | 'mrz' | 'he', LoopModel>>; version: string | null; branch: string | null; prUrl: string | null;
