@@ -50,14 +50,15 @@ export function imageKey(img: Img): string {
 }
 const clone = <T>(v: T): T => (v == null ? v : JSON.parse(JSON.stringify(v)));
 /** The cached result of `make` for this page and step, a fresh copy for every use (the
- * merge must never change a cached read). A failed step is not kept. */
-function cached<T>(cache: Cache, img: Img, step: string, make: () => Promise<T>): Promise<T> {
+ * merge must never change a cached read). A failed step is not kept, nor a result `keep` refuses (asked again next time). */
+function cached<T>(cache: Cache, img: Img, step: string, make: () => Promise<T>, keep?: (v: T) => boolean): Promise<T> {
   const k = imageKey(img) + ':' + step;
   let p = cache.get(k) as Promise<T> | undefined;
   if (!p) {
     p = make();
     cache.set(k, p);
     p.catch(() => cache.delete(k));
+    if (keep) p.then(v => { if (!keep(v) && cache.get(k) === p) cache.delete(k); }, () => {});
   }
   return p.then(clone);
 }
@@ -74,7 +75,10 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
     .then(d => { turned++; progress(tr('Straightening the pages… ({0} of {1})', { 0: turned, 1: total }), 5); return { ...d.img, kind: q.kind || d.kind, upright: true }; })
     .catch(() => q));
 
-  const readDoc = (img: Img) => cached(cache, img, 'doc', async () => { const rs = Date.now(); const p = await deps.readDoc(img); tm.primaryReadMs += Date.now() - rs; return p; });
+  // an answer that is no ID card or passport is not kept: the same page tried again is asked again (owner, 2026-12-09:
+  // a passport read once as something else, then every retry of it got that answer from the cache)
+  const isDoc = (p: Rec | null) => !!p && (p.type === 'israeli_id' || p.type === 'passport');
+  const readDoc = (img: Img) => cached(cache, img, 'doc', async () => { const rs = Date.now(); const p = await deps.readDoc(img); tm.primaryReadMs += Date.now() - rs; return p; }, isDoc);
   // the primary's read, its zoomed re-reads and check digit — one cached step per image
   const verified = (img: Img) => cached(cache, img, 'primary', async () => {
     const p = await readDoc(img);
@@ -84,7 +88,7 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
     v = await verifyIdChecksum(v, deps.verifyOneFor(img));
     tm.verifyMs += Date.now() - vs;
     return v;
-  });
+  }, v => !!v);
   const extraRead = (img: Img, kind: string | null) => {
     const rd = deps.extraPageReader(kind);
     return rd ? cached(cache, img, 'extra:' + (kind === 'id_front' ? 'front' : 'sefach'), () => rd(img)) : Promise.resolve(null);
@@ -116,7 +120,10 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
       progress(tr('Reading the document… (page {0} of {1})', { 0: i + 1, 1: total }), Math.max(45, readPct(i) - 30));
       try {
         const p = await readDoc(it);
-        if (p && (p.type === 'israeli_id' || p.type === 'passport')) {
+        // a page the scanner took for an ID card or passport that the AI read as something else: said in Admin → Errors
+        // (the answer's type and fields' names only — no value)
+        if (!isDoc(p) && (kind === 'passport' || kind === 'id_front')) console.warn('aiReadDoc: a page the scanner took for ' + kind + ' read as ' + (p ? 'type "' + String(p.type) + '" (' + Object.keys(p).join(', ') + ')' : 'nothing'));
+        if (isDoc(p)) {
           prefetchFrom(i + 1, p);
           if (p.fieldBoxes) progress(tr('Checking the digits again… (page {0} of {1})', { 0: i + 1, 1: total }), Math.max(55, readPct(i) - 20));
           const v = await verified(it);
