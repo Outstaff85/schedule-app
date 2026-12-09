@@ -8,8 +8,9 @@
 // irreversible: it asks first in an Alert Dialog (the one documented exception to "Delete never asks", docs/components.md)
 // and has no Undo.
 import * as React from 'react';
+import { MoreButton } from '@/components/shared/more-button';
 import {
-  IconAlertTriangle, IconArchive, IconDotsVertical, IconDownload, IconFileText, IconFileZip, IconFolderOpen, IconHistory,
+  IconAlertTriangle, IconArchive, IconDownload, IconFileText, IconFileZip, IconFolderOpen, IconHistory,
   IconLock, IconLockOpen, IconTrash,
 } from '@tabler/icons-react';
 import { tr, uiLocale } from '@/lib/i18n';
@@ -160,7 +161,7 @@ function FirmSection({ f, selecting, onSelecting, onOpen, onZip, onDelete, onDel
         <span className="flex shrink-0 items-center gap-1">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" title={tr('More')} aria-label={tr('More')} data-testid="archive-firm-menu"><IconDotsVertical className="size-4" /></Button>
+              <MoreButton data-testid="archive-firm-menu" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem destructive data-testid="archive-delete-firm" onSelect={onDeleteFirm}><IconTrash />{tr("Delete the firm's archive")}</DropdownMenuItem>

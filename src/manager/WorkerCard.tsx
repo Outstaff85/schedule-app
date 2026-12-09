@@ -9,9 +9,10 @@
 // closes the overlay (backdrop, swipe, back to the card from a window opened
 // from it — `__reopen`).
 import * as React from 'react';
+import { MoreButton } from '@/components/shared/more-button';
 import { f101, f101Dir } from './worker-labels';
 import {
-  IconAlertTriangle, IconCash, IconChevronDown, IconDotsVertical, IconDownload, IconFile, IconFileCertificate,
+  IconAlertTriangle, IconCash, IconChevronDown, IconDownload, IconFile, IconFileCertificate,
   IconFileDownload, IconFileExport, IconFileUpload, IconIdBadge2, IconLink, IconShieldCheck, IconLoader2, IconPencil, IconPlus, IconScan, IconSearch, IconSend, IconSignature,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
@@ -331,7 +332,7 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
           {more.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="icon" aria-label={tr('More')} data-testid="card-more"><IconDotsVertical className="size-[18px]" /></Button>
+                <MoreButton data-testid="card-more" />
               </DropdownMenuTrigger>
               {/* its items open other windows: the focus does not go back to ⋮ in the card behind them once the menu
                   has closed — it closed a date picker opened meanwhile in a window opened from the card (a focus outside it) */}

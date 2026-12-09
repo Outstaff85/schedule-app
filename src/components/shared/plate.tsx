@@ -8,8 +8,9 @@
 //   uses undoDelete) · in select mode a tap ticks it and ⋮ / swipe are off.
 // Inside an <AnimatePresence> a removed plate collapses away.
 import * as React from 'react';
+import { MoreButton } from '@/components/shared/more-button';
 import { motion } from 'motion/react';
-import { IconDotsVertical, IconPencil, IconTrash } from '@tabler/icons-react';
+import { IconPencil, IconTrash } from '@tabler/icons-react';
 import { cn } from '@/lib/utils';
 import { tr } from '@/lib/i18n';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -181,9 +182,7 @@ export function Plate({
         {!selecting && menu.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" aria-label={tr('Actions')} className="og-kb grid shrink-0 place-items-center data-[state=open]:on [&[data-state=open]]:text-ink [&[data-state=open]]:bg-white/8 [&[data-state=open]]:after:scale-x-100">
-                <IconDotsVertical className="size-[18px]" />
-              </button>
+              <MoreButton aria-label={tr('Actions')} title={tr('Actions')} />
             </DropdownMenuTrigger>
             <DropdownMenuContent>
               {menu.map((a, i) => (

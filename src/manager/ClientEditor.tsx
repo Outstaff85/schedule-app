@@ -11,8 +11,9 @@
 // it (the page's overlay → saveClient auto); the Save button too. Billing never
 // changes a worker's pay.
 import * as React from 'react';
+import { MoreButton } from '@/components/shared/more-button';
 import {
-  IconBuilding, IconCircleCheck, IconCoin, IconDeviceFloppy, IconCheck, IconClock, IconDotsVertical, IconFileText, IconMap2, IconMapPin, IconTrash,
+  IconBuilding, IconCircleCheck, IconCoin, IconDeviceFloppy, IconCheck, IconClock, IconFileText, IconMap2, IconMapPin, IconTrash,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -89,7 +90,7 @@ export function EditorHead({ color, name, sub, menu }: { color: string; name: st
       {menu && menu.length > 0 && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="icon" title={tr('More')} aria-label={tr('More')} data-testid="editor-menu"><IconDotsVertical className="size-[18px]" /></Button>
+            <MoreButton data-testid="editor-menu" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {menu.map(m => <DropdownMenuItem key={m.label} destructive={m.danger} onSelect={m.run}>{m.icon}{m.label}</DropdownMenuItem>)}
