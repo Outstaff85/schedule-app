@@ -3599,13 +3599,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const s1 = await stored(); r.merged = s1.includes('zz:other-device') && s1.includes(live);
     // A fresh device: nothing loaded yet, Mark all read at once.
     __notifRead = new Set(); __notifReadLoaded = false;
-    const bell = document.querySelector('[data-testid=shell-bell]'); bell.click(); await wait(100);
-    document.querySelector('#bellPanel .og-npop-all').click(); await wait(800);
+    const bell = document.querySelector('[data-testid=shell-bell]');
+    // Mark all read is drawn only while something is unread: the panel opened (or kept open) and redrawn, then waited for
+    const markAll = async () => {
+      // closed and opened again: the panel reads its list (and what is unread) when it opens
+      if (document.querySelector('#bellPanel.open')) { closeBell(); await wait(100); }
+      bell.click();
+      let btn = null; for (let i = 0; i < 50 && !(btn = document.querySelector('#bellPanel .og-npop-all')); i++) await wait(100);
+      r.btn = (r.btn || '') + (btn ? '1' : '0'); if (btn) btn.click();
+      await wait(800);
+    };
+    await markAll();
     const s2 = await stored(); r.notLost = s2.includes('zz:other-device') && s2.includes(live);
     // 600 newer reads of notices gone from the list: the live one is still read after the cut.
     __notifRead = new Set([live, ...Array.from({length: 600}, (_, i) => 'zz:old:' + i)]); __notifReadLoaded = true;
-    if (!document.getElementById('bellPanel')) { bell.click(); await wait(100); }
-    document.querySelector('#bellPanel .og-npop-all').click(); await wait(800);
+    await markAll();
     const s3 = await stored(); r.size = s3.length; r.cut = s3.length <= 500 && s3.includes(live) && __notifRead.has(live);
     __notifRead = new Set(); __notifReadLoaded = false; await loadNotifReads();
     r.stillRead = __notifRead.has(live);
