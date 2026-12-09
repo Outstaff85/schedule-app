@@ -11,7 +11,7 @@ import { tr } from '../logic/i18n';
 import { workerDocId } from '../logic/workers';
 import { openScanner } from '../../scan/open';
 import type { ScannedPage } from '../../scan/Scanner';
-import { readScan, resetScan, sessionPages } from '../../scan-process/session';
+import { cancelRead, readScan, resetScan, sessionPages } from '../../scan-process/session';
 import { workerFields } from '../../scan-process/worker';
 import { showToast } from '../toast';
 Object.defineProperties(window, {
@@ -48,7 +48,9 @@ export async function openNewScan(sameSession?: boolean){
     found=await readScan(list.map(p=>({b64:p.b64,mediaType:p.mediaType,kind:p.kind||null,upright:p.turn>=0||!!p.kind,...(p.mrz?{mrz:p.mrz}:{}),...(p.he?{he:p.he}:{})})),progress);
     return found?null:tr('No ID card or passport was found in the pages — add a photo of one');
   }});
-  if(!pages||!found) return;
+  // closed without Done: a read still in work must not leave its pages for the next worker (a Scan again keeps
+  // the scan already in the worker window; a new scan has nothing of its own to keep)
+  if(!pages||!found){ if(sameSession) cancelRead(); else resetScan(); return; }
   openWorkerModalFromScan(found.record,found.reads);
 }
 // The scan's record into the worker window (scan-process/worker.ts gives the

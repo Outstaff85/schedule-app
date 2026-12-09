@@ -7,7 +7,7 @@
 // and kept here for the Users section and the user window.
 import { useSyncExternalStore } from 'react';
 import { tr } from '@/lib/i18n';
-import type { FormRole } from './users';
+import type { FormRole } from './users-core';
 
 /** The flat rights (core.py RIGHT_TABS / RIGHT_ACTIONS / RIGHT_SHOWN), in their order. */
 export const RIGHT_TABS = ['today', 'schedule', 'workers', 'clients', 'suppliers', 'accounting', 'punchlog', 'commission', 'hours'];

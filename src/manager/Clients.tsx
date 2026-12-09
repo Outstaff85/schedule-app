@@ -18,7 +18,7 @@ import { SelectBar, SelectHead, useSelection } from '@/components/shared/select-
 import { undoDelete } from '@/components/shared/undo';
 import type { ClientRow, ClientsSnapshot, ManagerBridge, SupplierRow, SuppliersSnapshot } from './bridge';
 import { Line } from './pieces';
-import { hoursShort } from './today';
+import { hoursShort } from './today-core';
 import { island } from './bridge';
 import { downloadClientContract } from './ClientContract';
 

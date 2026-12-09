@@ -153,7 +153,7 @@ function siteView(s: ScanSession, removed: (id: string) => void): ScanSessionLik
   };
 }
 
-export function Scanner({ open, onDone, onClose, initial, read, superAdmin, workerId }: {
+export function Scanner({ open, onDone, onClose, initial, read, superAdmin, workerId, owner }: {
   open: boolean; onDone: (pages: ScannedPage[]) => void; onClose: () => void;
   /** the worker scanned again, when the scan started from their window (sent with the pages' examples) */
   workerId?: string;
@@ -161,6 +161,8 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   superAdmin?: boolean;
   /** pages already scanned (this session's, for "Scan again"): shown first */
   initial?: ScannedPage[]; read?: ReadFn;
+  /** whose the batches kept on this device are (the login and the firm, store.ts): another's are never restored */
+  owner?: string;
 }) {
   // the site's session, taken when the window opens and kept 3 minutes after it closes (its camera stopped at once)
   const [session, setSession] = React.useState<ScanSession | null>(null);
@@ -183,7 +185,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   React.useEffect(() => {
     if (!open || restored.current || (initial && initial.length)) return;
     restored.current = true;
-    void loadBatches<Batch>().then(old => {
+    void loadBatches<Batch>(owner).then(old => {
       if (!old || !old.length) return;
       const back: KeptStored[] = [];
       for (const b of old) {
@@ -195,7 +197,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
       }
       setKept(xs => [...back.filter(p => !xs.some(x => x.id === p.id)), ...xs]);
     });
-  }, [open, initial]);
+  }, [open, initial, owner]);
   const keptPages = React.useMemo<KeptPage[]>(() => kept.map(p => ({ id: p.id, src: 'data:' + p.mediaType + ';base64,' + p.b64, kind: p.kind || null })), [kept]);
 
   // this session's pages: the latest cut of each (by id), how each was typed, and the cut each was typed on
@@ -342,10 +344,10 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
         const { key, source } = batchOf(shot);
         put(key, source, { id, turn: -1, blurry: false, ...t, ...(k ? { kind: k, picked: true } : {}) });
       }
-      void saveBatches(list);
+      void saveBatches(list, owner);
     }, 400);
     return () => window.clearTimeout(t);
-  }, [kept, typing, chosenTick]);
+  }, [kept, typing, chosenTick, owner]);
 
   const close = () => { gen.current++; session?.discard(); onClose(); };
   // the phone's back with nothing open inside: the window closed as by hand (back to where it was opened from —

@@ -89,6 +89,7 @@ jobs:
           node tests/scan/turn.test.mjs
           node tests/scan/quad-edit.test.mjs
           node tests/scan/back.test.mjs
+          node tests/scan/scan-read.test.mjs
 
   # The rules, on their own emulator ports.
   rules:

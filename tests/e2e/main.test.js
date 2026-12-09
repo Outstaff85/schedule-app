@@ -247,6 +247,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.center = /\d/.test(document.querySelector('[data-testid=shell-date]').innerText) && /^Good /.test(document.querySelector('[data-testid=shell-greet-text]').textContent);
     r.noSidebarToday = !document.querySelector('.sidebar, #workerList, #sidebarClientList');
     r.react = !!document.querySelector('#todayRoot [data-testid=today]') && document.querySelectorAll('#todayRoot [data-slot=figures] > button').length === 4 && document.querySelectorAll('#todayRoot section[data-panel]').length >= 1;
+    r.panelNoShadow = [...document.querySelectorAll('#todayRoot section[data-panel]')].every(e => getComputedStyle(e).boxShadow === 'none');
     r.width = getComputedStyle(document.getElementById('sectionDashboard')).maxWidth === '1200px';
     switchTab('workers'); await wait(200);
     r.sidebarWorkers = !document.querySelector('.sidebar'); r.crumbWorkers = noCrumb() && lit() === 'Workers';
@@ -262,8 +263,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r;
   });
   ok(v7.menu && v7.crumbToday && v7.noTitle && v7.center && v7.noSidebarToday && v7.react && v7.width && v7.sidebarWorkers && v7.crumbWorkers
-    && v7.crumbAcc && v7.noRepeat && v7.crumbBill && v7.figsBack && v7.navCentred,
-    'V7 frame: side menu (the open section lit), no breadcrumb, date / greeting / weather in the middle, no page titles, no side panel; Accounting: one layout on every section (the tabs, then the same figures, in the same place), the period centred ' + JSON.stringify(v7));
+    && v7.crumbAcc && v7.noRepeat && v7.crumbBill && v7.figsBack && v7.navCentred && v7.panelNoShadow,
+    'V7 frame: side menu (the open section lit), no breadcrumb, date / greeting / weather in the middle, no page titles, no side panel, the glass panels cast no shadow on the background; Accounting: one layout on every section (the tabs, then the same figures, in the same place), the period centred ' + JSON.stringify(v7));
   // Hebrew mirrors the frame only: the menu on the right, the account on the left, the page left to right.
   await p.evaluate(() => setLanguage('he', {save:false})); await waitFor(p, () => I18N_LANG === 'he' && document.documentElement.lang === 'he');
   await sleep(400);
@@ -679,8 +680,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="copy-apply"]');
   cw.repeated = await p.evaluate(d => { const ds = workers.find(x => x.id === 'w1').dateShifts || {}; return !!(ds[d.mon1] && ds[d.mon2] && ds[d.mon2].start === '08:00'); }, cpDays);
   cw.punches = await p.evaluate(() => getPunchLog().length === window.__cpPunches);
-  await sleep(2500);  // autoSave's debounce
-  const cpSrv = await srv('/swapState');
+  // autoSave's debounce, then the emulator's write: wait for the repeated week to reach the server (up to 10 s)
+  let cpSrv;
+  for (let i = 0; i < 50; i++) { cpSrv = await srv('/swapState'); if ((cpSrv.dateShifts.w1 || {})[cpDays.mon2]) break; await sleep(200); }
   cw.saved = !!((cpSrv.dateShifts.w1 || {})[cpDays.mon2]);
   await p.evaluate(async () => { workers.find(x => x.id === 'w1').dateShifts = JSON.parse(window.__cpKeep); filterByClient(null); await gsSave(getDataObj()); });
   ok(cw.preview && /08:00–12:00/.test(cw.item) && cw.notYet && cw.added && cw.snack && cw.undone && cw.repeatList && cw.repeated && cw.punches && cw.saved,
@@ -786,6 +788,20 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       openWorkerModalFromScan({type: 'israeli_id', given: 'חדש', surname: 'תז'}); await T.tick(100);
       r.idEmpty = !(document.getElementById('wMaritalStatus') || {}).dataset?.value;
       closeModal('workerOverlay');
+      // 5. a rescan closed with an empty name drops its rescan marker: a later plain edit of that worker, closed
+      // with nothing changed, stores nothing (before, the scan then in memory — another worker's — was stored on it)
+      window.__aiRescanWorkerId = 'wa4n';
+      openWorkerModalFromScan({type: 'israeli_id', given: 'Noop', surname: 'Four'}); await T.tick(100);
+      const marked = window.__aiRescannedWorkerId === 'wa4n';
+      T.fill('wGiven', ''); T.fill('wSurname', ''); await T.tick(20);
+      await saveWorker({auto: true}); await T.tick(100);
+      const cleared = !window.__aiRescannedWorkerId;
+      const up5 = uploads.length, c5 = commits;
+      window.__aiRescannedWorkerId = 'wa4n';  // even a marker still left over: a plain edit never counts as a rescan
+      openEditWorker(idx('wa4n')); await T.tick(50);
+      await saveWorker({auto: true}); await T.tick(100);
+      r.staleMarker = marked && cleared && uploads.length === up5 && commits === c5 && !window.__aiRescannedWorkerId;
+      closeModal('workerOverlay');
     } finally {
       B.commitEdit = keep.commit; B.saveSignature = keep.sig; window.alert = keep.alert; window.autoUploadWithRetry = keep.upload;
       window.__aiRescannedWorkerId = null; window.__aiRescanWorkerId = null;
@@ -800,7 +816,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(ws4.dup, 'worker window: an edited document number that another worker has is refused (the number matched without its leading 0) ' + JSON.stringify(ws4));
   ok(ws4.keepId, 'worker window: an older 8-digit ID is kept as stored when another field is edited (no new signature asked, no Form 101 stored or rebuilt) ' + JSON.stringify(ws4));
   ok(ws4.passport, 'worker window: a hand-added worker rescanned with a passport stores its scan as a passport and keeps the type ' + JSON.stringify(ws4));
-  ok(ws4.single && ws4.idEmpty, 'worker window: a new worker from a foreign passport is single (רווק) unless set; from an ID card the status is left for its ספח ' + JSON.stringify(ws4));
+  ok(ws4.staleMarker, 'worker window: a rescan closed with an empty name drops its marker, and a later plain edit of that worker stores no scan on it ' + JSON.stringify(ws4));
+  ok(ws4.single && ws4.idEmpty,'worker window: a new worker from a foreign passport is single (רווק) unless set; from an ID card the status is left for its ספח ' + JSON.stringify(ws4));
   // Scan again from the worker modal: typed values stay, empty ones take the scan's
   const rs = await p.evaluate(async () => {
     openEditWorker(0);
@@ -1000,7 +1017,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('workerOverlay'); window.__aiScanImage = null; window.__aiPacketOtherPages = [];
     return r;
   });
-  await p.waitForTimeout(800);
+  await p.waitForTimeout(800);  // the Haiku calls of this scan come in this window (kindAtDone below)
+  // the attempts held on the phone go at Done, a request of their own: wait for this shot's to arrive (up to 10 s)
+  for (let i = 0; i < 100 && !feedbackCalls.some(c => c.action === 'attempt' && (c.attempts || []).some(a => a.id === shot.attempt)); i++) await p.waitForTimeout(100);
   const kindAtDone = kindCalls; // the Haiku calls of this scan, before the next checks give their own pages
   haikuTurn = 0;
   const sentAtDone = feedbackCalls.filter(c => c.action === 'attempt').flatMap(c => c.attempts || []).find(x => x.id === shot.attempt) || {};
@@ -1045,9 +1064,25 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.keptKinds = [...document.querySelectorAll('[data-testid="scan-thumb"][data-kept]')].map(e => e.dataset.kind).sort().join();
     r.same2 = H.session() === s0;
     T.esc(); await going; await T.scanClosed();
+    // the batches belong to this login in this firm: another login's or firm's are not given back (and are cleared)
+    await T.tick(700);
+    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 1); o.onerror = () => rej(o.error);
+      o.onsuccess = () => { const q = fn(o.result.transaction('batches', mode).objectStore('batches')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
+    const row = await idb('readonly', st => st.get('current'));
+    const me = JSON.parse(localStorage.getItem('schedMgr_session'));
+    r.owner = !!row && row.owner === me.uid + '|' + (me.viewingTenantId || me.tenantId || '');
+    await idb('readwrite', st => st.put({ ...row, owner: 'another-login|another-firm' }, 'current'));
+    going = startNewScan();
+    await T.until(() => document.querySelector('[data-testid="scanner"] [data-testid="scan-status"]'));
+    await T.tick(1500);
+    r.notOthers = thumbs('[data-kept]') === 0;
+    T.esc(); await going; await T.scanClosed();
+    r.othersCleared = (await idb('readonly', st => st.get('current'))) === undefined;
     await new Promise(res => { const d = indexedDB.deleteDatabase('scanner'); d.onsuccess = d.onerror = d.onblocked = res; setTimeout(res, 1000); });
     return r;
   }, [JPG, JPG2]);
+  ok(batches.owner && batches.notOthers && batches.othersCleared,
+    'scan window: the batches kept on the phone carry their login and firm; those of another login or firm are not brought back and are cleared ' + JSON.stringify({owner: batches.owner, notOthers: batches.notOthers, othersCleared: batches.othersCleared}));
   ok(batches.keptAfterDone && batches.same && batches.typed && batches.autoOff && batches.autoOn && /· 2/.test(batches.done) && batches.closed && batches.camOff && batches.restored && batches.same2
     && batches.picked === 'passport,sefach' && batches.keptKinds === 'passport,sefach',
     'scan window: the session is kept after the window closes (its camera stopped) and is the same when it opens again; the batches are kept on the phone and come back first in the strip, with the type picked by hand on a page; Auto reaches the session ' + JSON.stringify(batches));
@@ -2188,7 +2223,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="card-sign-retry"]');
   await waitFor(p, () => !document.querySelector('[data-testid="card-sign-retry"]')?.disabled, 8000);
   await p.click('[data-testid="card-sign-withdraw"]');
-  await sleep(500);
+  for (let i = 0; i < 50 && !(stuckCalls.includes('withdraw') && stuckCalls.filter(x => x === 'build').length === 2); i++) await sleep(100);
   ok(stuckCard.state === 'stuck' && /Not saved/.test(stuckCard.text) && !/Signed/.test(stuckCard.text) && /withdraw them/.test(stuckCard.why)
     && stuckCalls.filter(x => x === 'build').length === 2 && stuckCalls.includes('withdraw'),
     "signing: the manager's card says Not saved with the reason, offers Try again and Withdraw " + JSON.stringify({stuckCard, stuckCalls}));
@@ -2428,7 +2463,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // the card says Being saved, then Signed with this signing's date once the documents exist — never Signed before them
   ok(await waitFor(p, () => { const c = document.querySelector('#workerCardModal [data-testid="card-sign-state"]');
     return !document.querySelector('[data-testid="sign-window"]') && !!c && c.dataset.state === 'signed' && /\d{2}\/\d{2}\/\d{4}/.test(c.innerText); }, 40000),
-    'signing in person: the card shows Signed with the new date once its documents are built');
+    'signing in person: the card shows Signed with the new date once its documents are built ' + JSON.stringify(await p.evaluate(() => {
+      const c = document.querySelector('#workerCardModal [data-testid="card-sign-state"]'), sw = document.querySelector('[data-testid="sign-window"]');
+      return {win: !!sw, winState: sw?.getAttribute('data-state') || null, winText: sw ? sw.innerText.slice(-200) : null, state: c?.dataset.state || null, text: c?.innerText || null, card: !!document.querySelector('#workerCardModal.open')};
+    })));
   ok(await waitFor(p, () => { const w = workers.find(x => x.id === 'w2'); return !!(w && w.signedAt && (w.docs || []).some(d => d.signed)); }, 40000),
     'signing in person: the window closes at once, the two PDFs are built in the background and the worker gets them');
   ok(await p.evaluate(() => { const w = workers.find(x => x.id === 'w2'), c = document.querySelector('#workerCardModal [data-testid="card-sign-state"]');
@@ -2465,8 +2503,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="contract-row"] button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
   const ctMenu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
   await p.click('[role="menuitem"]:has-text("Delete")');
-  await p.waitForTimeout(6500);
-  const ctAfter = await (await fetch('http://127.0.0.1:5055/contractTemplates', {method: 'POST'})).json();
+  await p.waitForTimeout(5000);  // the Undo window
+  // then the contract_templates call: wait for the template to be kept hidden (up to 15 s more)
+  let ctAfter;
+  for (let i = 0; i < 75; i++) { ctAfter = await (await fetch('http://127.0.0.1:5055/contractTemplates', {method: 'POST'})).json(); if (ctAfter.length && ctAfter.every(t => t.deletedAt && t.isDefault === false)) break; await sleep(200); }
   ok(ctMenu === 'Edit,Category,Replace file,Stamp on every page: turn on,Delete' && ctAfter.every(t => t.deletedAt && t.isDefault === false), 'contract templates: ⋮ holds Edit (the name), Category, Replace file, the every-page stamp (turned off above), Delete; Delete goes through the Undo snack — this one was signed on above, so it is kept hidden (deletedAt); one no one signed on goes for real (tests/auth/test_contracts.py) ' + JSON.stringify({ctMenu, after: ctAfter.map(t => ({d: !!t.deletedAt, def: t.isDefault, n: t.signedCount}))}));
   // D7: several files at once — a PDF and a Word file — each prepared and saved in the background.
   const docxBuf = Buffer.from(await (await fetch('http://127.0.0.1:5055/contractDocx', {method: 'POST'})).arrayBuffer());
@@ -2606,6 +2646,31 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(ccDocs2.length === 2 && new Set(ccDocs2.map(d => d.id)).size === 2 && ccDocs2.every(d => d.type === 'contract' && d.signed === true && d.id === d.signRequestId)
     && ccListed2.length === 2 && ccListed2.every(f => f === 'doc'),
     'client contracts: Sign here adds its own entry to the client\'s documents (one per signed contract) ' + JSON.stringify({ccDocs2, ccListed2}));
+  // A link sent to the client still waiting after its expiresAt no longer opens (client_signing._by_token):
+  // the window says so, not Sent to sign. A Sign here send (way person) has no term and stays Sent to sign.
+  const ccExpired = {};
+  for (const way of ['remote', 'person']) {
+    const expRoute = async r => {
+      const b = JSON.parse(r.request().postData() || '{}');
+      if (b.action !== 'clientList') return r.fallback();
+      return r.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'},
+        body: JSON.stringify({ok: true, canFirmSign: true, requests: [{id: 'r-exp', clientId: 'c1', status: 'sent', way, sentAt: '2026-01-01T10:00:00.000Z', expiresAt: '2026-01-31T10:00:00.000Z'}]})});
+    };
+    await p.route(/cloudfunctions\.net\/sign_documents$/, expRoute);
+    ccExpired[way] = await p.evaluate(async () => {
+      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+      openEditClient('c1'); await T.tick(200);
+      document.querySelector('#clientModal [data-sec="contract"] button').click();
+      const st = () => document.querySelector('#clientModal [data-testid="client-contract-status"]');
+      await T.until(() => st() && ['expired', 'sent'].includes(st().dataset.state), 20000);
+      const r = {state: (st() || {dataset: {}}).dataset.state, text: (st() || {}).innerText || ''};
+      closeModal('clientOverlay'); await T.tick(200);
+      return r;
+    });
+    await p.unroute(/cloudfunctions\.net\/sign_documents$/, expRoute);
+  }
+  ok(ccExpired.remote.state === 'expired' && /Link expired/.test(ccExpired.remote.text) && ccExpired.person.state === 'sent' && /Sent to sign/.test(ccExpired.person.text),
+    'client contracts: a remote send past its expiresAt says Link expired — send again; a Sign here send stays Sent to sign ' + JSON.stringify(ccExpired));
   // a staff login without the right "Firm's signature and stamp; client contracts" sees the status, not Send
   const ccStaff = await p.evaluate(async () => {
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
@@ -3075,7 +3140,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   wp.undone = await p.evaluate(sel => !!document.querySelector(sel) && workers.some(w => w.id === 'wtmp'), tmpSel);
   await delTmp();
   Object.assign(wp, await p.evaluate(sel => { render(); return {leftOut: !document.querySelector(sel), notYet: workers.some(w => w.id === 'wtmp')}; }, tmpSel));
-  await sleep(5400); wp.deleted = await p.evaluate(() => !workers.some(w => w.id === 'wtmp'));
+  wp.deleted = await waitFor(p, () => !workers.some(w => w.id === 'wtmp'), 10000);  // undoDelete's 5 s, then the commit
   // Select: a Select button above the plates and no boxes; after it the same button reads "Select all" and the bar "0 selected", a tick → Vacation.
   const wsel = '#workersRoot [data-testid="workers-select"]';
   wp.selHead = await p.evaluate(sel => { const h = document.querySelector(sel); return !!h && /^Select$/.test(h.innerText.trim()) && !document.querySelector('#workersRoot .og-box') && !document.querySelector('[data-testid="select-bar"]'); }, wsel);
@@ -3521,6 +3586,41 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(await waitFor(p, () => { const g = document.querySelector('[data-testid=shell-greeting]'); return !!g && /14°/.test(g.textContent) && !!g.querySelector('svg.gic .drop'); }), 'today: the greeting shows the weather at the firm\'s main site — the rain icon and 14°');
   ok(nt.glass, 'notifications: the bell\'s list in the windows\' glass and edge, its tail in the same fill and edge ' + JSON.stringify(nt));
   ok(nt.bell && nt.before >= 1 && nt.item && nt.after === 0 && nt.noNew && nt.kept === 0 && nt.opens, 'notifications: the bell counts, the panel lists the expired ID as new, Mark all read is kept on the account, a tap opens the worker\'s notices ' + JSON.stringify(nt));
+  // The read list: the server merges (another device's reads stay), a mark made before the stored
+  // list came in waits for it, and a read notice still in the list survives the cut to 500.
+  const nr = await p.evaluate(async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
+    const call = async body => (await fetch(API_URL, {method: 'POST', body: JSON.stringify(body)})).json();
+    const stored = async () => (await call({action: 'loadNotifReads'})).ids || [];
+    const w2 = workers.find(w => w.id === 'w2'), keep = w2.docExpiry; w2.docExpiry = '01/01/2020'; render(); await wait(50);
+    const live = (notifList().find(x => x.id.includes('doc:w2:id:')) || {}).id;
+    r.live = !!live;
+    await call({action: 'saveNotifReads', ids: ['zz:other-device']});
+    const s1 = await stored(); r.merged = s1.includes('zz:other-device') && s1.includes(live);
+    // A fresh device: nothing loaded yet, Mark all read at once.
+    __notifRead = new Set(); __notifReadLoaded = false;
+    const bell = document.querySelector('[data-testid=shell-bell]');
+    // Mark all read is drawn only while something is unread: the panel opened (or kept open) and redrawn, then waited for
+    const markAll = async () => {
+      // closed and opened again: the panel reads its list (and what is unread) when it opens
+      if (document.querySelector('#bellPanel.open')) { closeBell(); await wait(100); }
+      bell.click();
+      let btn = null; for (let i = 0; i < 50 && !(btn = document.querySelector('#bellPanel .og-npop-all')); i++) await wait(100);
+      r.btn = (r.btn || '') + (btn ? '1' : '0'); if (btn) btn.click();
+      await wait(800);
+    };
+    await markAll();
+    const s2 = await stored(); r.notLost = s2.includes('zz:other-device') && s2.includes(live);
+    // 600 newer reads of notices gone from the list: the live one is still read after the cut.
+    __notifRead = new Set([live, ...Array.from({length: 600}, (_, i) => 'zz:old:' + i)]); __notifReadLoaded = true;
+    await markAll();
+    const s3 = await stored(); r.size = s3.length; r.cut = s3.length <= 500 && s3.includes(live) && __notifRead.has(live);
+    __notifRead = new Set(); __notifReadLoaded = false; await loadNotifReads();
+    r.stillRead = __notifRead.has(live);
+    closeBell(); w2.docExpiry = keep; render();
+    return r;
+  });
+  ok(nr.live && nr.merged && nr.notLost && nr.cut && nr.stillRead, 'notifications: the read list is merged on the server, a mark before its load never wipes it, a read notice still shown survives the cut to 500 ' + JSON.stringify(nr));
   // Worker card: a click only reads; a double click, a long touch or its ✎ opens the edit form;
   // closing it (a tap outside saves it) brings the card back.
   const cardSpot = '#workerCardModal [data-testid="card-kv"] >> nth=0';
@@ -3725,14 +3825,24 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // A pasted link is read too; a link that is not recognised says so.
     T.fill('cMapsUrl', 'https://www.google.com/maps/@31.5,35.1,15z'); await wait(50); out.link = document.getElementById('cLocStatus').innerText;
     T.fill('cMapsUrl', 'https://example.com/nothing-here'); await wait(50); out.badLink = document.getElementById('cLocStatus').innerText;
+    // A place link: its own point (!3d…!4d…, the last pair), not the view's centre after @.
+    T.fill('cMapsUrl', 'https://www.google.com/maps/place/Site+A/@32.0853,34.7818,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x1!7e2!8m2!3d32.0861!4d34.7825!16s%2Fg%2F11'); await wait(50);
+    out.placeLink = document.getElementById('cLocStatus').innerText;
     closeModal('clientOverlay'); await wait(150);
+    // A client saved before the address fields, the radius and the map link: opening and closing it changes nothing.
+    const oldC = {id: 'cOld', name: 'Old Site', color: '#888888', object: '', companyNumber: '', address: 'Herzl 5, Haifa', lat: 32.8, lng: 35.0,
+      defaultHourlyRate: 50, defaultOtRate: null, defaultShabbatRate: null, rateMode: 'tiered', billRate: 100, billOtRate: null, billShabbatRate: null, fixedBillRate: null, dailyBillRate: null};
+    clients.push(oldC); openEditClient('cOld'); await wait(100); tap(); await wait(300);
+    out.oldKept = clients.find(x => x.id === 'cOld') === oldC && !('street' in oldC) && !('radius' in oldC) && !('mapsUrl' in oldC) && !/Old Site updated/.test(document.body.innerText);
+    clients.splice(clients.indexOf(clients.find(x => x.id === 'cOld')), 1);
     Object.assign(c, keep); delete c.defaultOtRate; delete c.defaultShabbatRate; await gsSave(getDataObj());
     return out;
   });
   ok(cs.ltr.noRtl && cs.ltr.note, 'clients: the client window is left to right and its note is English through tr() ' + JSON.stringify(cs.ltr));
   ok(/₪78.*60%/.test(cs.rates.margin) && cs.rates.extra && cs.rates.fixedHidesExtra && /₪52 worker · ₪130 client · hourly/.test(cs.rates.sum), 'clients: the rates block shows the margin per hour; fixed mode hides OT / Shabbat ' + JSON.stringify(cs.rates));
-  ok(cs.mapOpen && cs.mapReact && /32\.0712\d, 34\.7798\d/.test(cs.picked.loc) && cs.picked.radius === '150' && cs.picked.url === 'https://www.google.com/maps?q=32.071235,34.779877' && cs.picked.mapClosed && /31\.50000, 35\.10000/.test(cs.link) && /not recognised/.test(cs.badLink),
-    'clients: the small map opens the map picker and the place comes back; a pasted Google Maps link is read ' + JSON.stringify({mapOpen: cs.mapOpen, picked: cs.picked, link: cs.link, badLink: cs.badLink}));
+  ok(cs.mapOpen && cs.mapReact && /32\.0712\d, 34\.7798\d/.test(cs.picked.loc) && cs.picked.radius === '150' && cs.picked.url === 'https://www.google.com/maps?q=32.071235,34.779877' && cs.picked.mapClosed && /31\.50000, 35\.10000/.test(cs.link) && /not recognised/.test(cs.badLink) && /32\.08610, 34\.78250/.test(cs.placeLink),
+    'clients: the small map opens the map picker and the place comes back; a pasted Google Maps link is read ' + JSON.stringify({mapOpen: cs.mapOpen, picked: cs.picked, link: cs.link, badLink: cs.badLink, placeLink: cs.placeLink}));
+  ok(cs.oldKept, 'clients: a client saved before the address fields, the radius and the map link is not rewritten (nor toasted) when its window is only opened and closed');
   // Editors per mockup 04: the client head's ⋮ (Manual punch, Delete) and the small map; the user editor's head; glass fields.
   await p.evaluate(() => openEditClient('c1')); await sleep(200);
   await p.click('#clientModal [data-testid="editor-menu"]'); await p.waitForSelector('[role="menuitem"]');
@@ -3951,6 +4061,48 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   ok(rmx.n === 21 && rmx.boxes && rmx.firm === '—|—|—|' &&rmx.shifts === "✓" && rmx.sup === "" && rmx.ownHr === "✓" && rmx.today === "✓" && rmx.hrToday === "" && rmx.com === "✓" && rmx.pay === "✓" && rmx.payD === "—",
     "boss: Who gets what — the flat ticks by template (blank: never for that role) " + JSON.stringify(rmx));
+  // Ticks in two templates, the second's save failing: the first stays saved — it leaves the changes, the list is
+  // read again (Undo changes does not show it stale), the toast says how many were saved; the failed one waits.
+  const rsv = await p.evaluate(async () => {
+    const q = s => document.querySelector('#adminRoot ' + s), cb = (tid, k) => q('[data-testid="rights-cell"][data-tid="' + tid + '"][data-k="' + k + '"]');
+    const head = [...document.querySelectorAll('#adminRoot [data-testid="rights-table"] thead th')].map(x => x.textContent.trim());
+    const tidOf = n => q('[data-testid="rights-row"][data-label="Edit pay"]').children[head.findIndex(h => h.includes(n))].querySelector('[data-testid="rights-cell"]').dataset.tid;
+    const disp = tidOf('Dispatcher'), acc = tidOf('Accountant');
+    const toasts = [], toastEl = document.getElementById('toast');
+    const seen = new MutationObserver(() => { const t = toastEl.textContent; if (t && toasts[toasts.length - 1] !== t) toasts.push(t); });
+    seen.observe(toastEl, {childList: true, subtree: true, characterData: true});
+    const realFetch = window.fetch; let saves = 0;
+    window.fetch = async (u, o) => {
+      // only the page's own calls (the API dispatcher may pass the request on through fetch again): the second template's fails
+      if (String(u) === String(API_URL) && o && typeof o.body === 'string' && o.body.includes('"saveTemplate"') && ++saves === 2)
+        return new Response(JSON.stringify({error: 'Boom'}), {headers: {'Content-Type': 'application/json'}});
+      return realFetch(u, o);
+    };
+    const r = {};
+    try {
+      cb(disp, 'editPay').click(); await T.tick(50);
+      cb(acc, 'editPay').click(); await T.tick(50);
+      r.bar = q('[data-testid="rights-save-bar"]')?.textContent || '';
+      q('[data-testid="rights-save"]').click();
+      r.ended = await T.until(() => saves >= 2 && /templates saved/.test(toasts.join('|')) && /^1 templates changed/.test(q('[data-testid="rights-save-bar"]')?.textContent || '')
+        && !q('[data-testid="rights-save"]').disabled && cb(disp, 'editPay')?.dataset.state === 'checked', 8000);
+      r.toast = toasts.join('|');
+      r.disp = cb(disp, 'editPay').dataset.state; r.acc = cb(acc, 'editPay').dataset.state;
+      q('[data-testid="rights-discard"]').click(); await T.tick(50);
+      r.undoDisp = cb(disp, 'editPay').dataset.state; r.undoAcc = cb(acc, 'editPay').dataset.state;
+      r.noBar = !q('[data-testid="rights-save-bar"]');
+    } finally {
+      window.fetch = realFetch; seen.disconnect();
+      // back as it was: the Dispatcher without Edit pay
+      const j = await (await fetch(API_URL, {method: 'POST', body: JSON.stringify({action: 'listTemplates'})})).json();
+      const t = j.templates.find(t => t.id === disp);
+      await fetch(API_URL, {method: 'POST', body: JSON.stringify({action: 'saveTemplate', id: t.id, name: t.name, role: t.role, rights: t.rights.filter(k => k !== 'editPay')})});
+    }
+    return r;
+  });
+  ok(rsv.ended && /^2 templates changed/.test(rsv.bar) && /Boom · 1 of 2 templates saved/.test(rsv.toast)
+    && rsv.disp === 'checked' && rsv.acc === 'unchecked' && rsv.undoDisp === 'checked' && rsv.undoAcc === 'checked' && rsv.noBar,
+    'super-admin: Who gets what — a save failing on the second template keeps the first saved and read again (Undo changes does not show it stale) ' + JSON.stringify(rsv));
   // A staff login on a template without its edit ticks: the Schedule, Workers, card and punch log only read.
   const vo = await p.evaluate(() => {
     const keep = JSON.stringify(getSession()), s = JSON.parse(keep), B = ManagerBridge;
@@ -4040,6 +4192,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     switchAdminPane('timings'); await wait(800);
     const opts = logPeriodOptions().map(o => o[0]);
     const cur = rowsOf('timings').length, kinds = document.querySelectorAll('#adminRoot [data-testid="timing-kind"]').length;
+    const kindsPlate = document.querySelector('#adminRoot [data-testid="timing-kinds-plate"]'), plateShadow = kindsPlate ? getComputedStyle(kindsPlate).boxShadow : 'missing';
     let copied = ''; const keep = copyTextToClipboard; copyTextToClipboard = t => { copied = t; };
     document.querySelector('#adminRoot [data-testid="log-copy"]').click();
     ManagerBridge.setLogPeriod('timings', opts[3]); await wait(1200);   // last month
@@ -4050,10 +4203,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const epast = rowsOf('errors').length;
     ManagerBridge.setLogPeriod('errors', '30d'); await wait(1200);
     copyTextToClipboard = keep;
-    return {opts: opts.length, first: opts.slice(0, 3), cur, past, shownPeriod, text: text.slice(0, 80), epast, enow: rowsOf('errors').length, kinds, copied: copied.slice(0, 60), copiedRows: (copied.match(/\n\n/g) || []).length};
+    return {opts: opts.length, first: opts.slice(0, 3), cur, past, shownPeriod, text: text.slice(0, 80), epast, enow: rowsOf('errors').length, kinds, plateShadow, copied: copied.slice(0, 60), copiedRows: (copied.match(/\n\n/g) || []).length};
   });
   console.log('PERIOD', JSON.stringify(per));
-  ok(per.opts === 14 && per.cur >= 20 && per.past === 0 && per.shownPeriod !== '30d' && per.epast === 0 && per.enow >= 40 && per.kinds >= 1 && /median/.test(per.copied), 'errors/timings: period picker loads one period at a time; Copy all ' + JSON.stringify(per));
+  ok(per.opts === 14 && per.cur >= 20 && per.past === 0 && per.shownPeriod !== '30d' && per.epast === 0 && per.enow >= 40 && per.kinds >= 1 && per.plateShadow === 'none' && /median/.test(per.copied), 'errors/timings: period picker loads one period at a time; Copy all; the kinds plate casts no shadow ' + JSON.stringify(per));
   // Reset (Timings / Errors): behind the Alert Dialog; every error and measurement is deleted, the panes show none.
   await p.evaluate(() => switchAdminPane('timings')); await sleep(800);
   await p.click('#adminRoot [data-testid="log-reset"]');
@@ -5089,6 +5242,25 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     });
     ok(!asl.applied && asl.local === 'edited before the reload' && asl.server === 'edited before the reload' && !asl.unsaved,
       'reload: a server load arriving before a pending save keeps the edit and saves it ' + JSON.stringify(asl));
+    // The page goes away (a super-admin's firm switch, Update on the new-version bar, F5) while an edit waits for its
+    // 800 ms save: pagehide keeps it on the device under the _unsaved flag of the firm it was made in — not of the firm
+    // the session already names — and the next save sends it.
+    const ph = await pa.evaluate(async () => {
+      const key = STORAGE_KEY(), raw = localStorage.getItem('schedMgr_session'), s = JSON.parse(raw);
+      const before = hasUnsavedLocal();
+      workers.find(w => w.id === 'w1').e2eNote = 'edited before the page went away';
+      autoSave();
+      localStorage.setItem('schedMgr_session', JSON.stringify(Object.assign({}, s, {viewingTenantId: 'tenant-other'})));
+      window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false}));
+      localStorage.setItem('schedMgr_session', raw);
+      const kept = /edited before the page went away/.test(localStorage.getItem(key) || ''), flag = hasUnsavedLocal();
+      const other = !!localStorage.getItem('schedMgr_v1_tenant-other') || !!localStorage.getItem('schedMgr_v1_tenant-other_unsaved');
+      for (let i = 0; i < 40 && hasUnsavedLocal(); i++) await T.tick(250);
+      const d = await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false);
+      return {before, kept, flag, other, saved: (d.workers.find(w => w.id === 'w1') || {}).e2eNote === 'edited before the page went away', after: hasUnsavedLocal()};
+    });
+    ok(!ph.before && ph.kept && ph.flag && !ph.other && ph.saved && !ph.after,
+      'reload: an edit still waiting for its save when the page goes away is kept on the device and then saved ' + JSON.stringify(ph));
     // Another firm opened on this device still has changes kept after a failed save: sign-out removes every
     // firm's data, so it asks first, and on Cancel nothing is removed.
     const of = await pa.evaluate(async () => {

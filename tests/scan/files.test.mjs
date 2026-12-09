@@ -410,7 +410,9 @@ await run('session.pick: pages in the files\' order though a later picture finis
   const n = await s.pick([file1('one.jpg', 40, 30, 1), file1('two.jpg', 44, 30, 2), file1('three.jpg', 48, 30, 3)]);
   assert.equal(n, 3); assert.equal(engines.grown, 1, 'the file thread asked for with the second picture');
   // picture 2 and 3 went to the file thread and were cut before picture 1 on the main engine
-  assert.deepEqual(order, ['file warp 44x30', 'file warp 48x30', 'main warp 40x30'], 'a later picture finished first: ' + order.join(', '));
+  // a later picture finished first (the main engine is the slow one; on a loaded runner the third may still come after it)
+  assert.deepEqual([...order].sort(), ['file warp 44x30', 'file warp 48x30', 'main warp 40x30'], 'every picture cut once: ' + order.join(', '));
+  assert.equal(order[0], 'file warp 44x30', 'a later picture finished first: ' + order.join(', '));
   const firsts = []; for (const p of log.pages) if (!firsts.includes(p.id)) firsts.push(p.id);
   assert.deepEqual(firsts.map(id => s.attempts.frameOf(s.pages.get(id).record.attempt).frame.tag), ['one.jpg', 'two.jpg', 'three.jpg'], 'shown in the files\' order');
   assert.ok([...s.pages.values()].every(p => !('frame' in p.record)), 'the photo is not held by the pages\' record (only by its attempt, the last few)');

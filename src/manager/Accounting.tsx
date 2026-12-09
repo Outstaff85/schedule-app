@@ -4,7 +4,7 @@
 // tabs Salary / Billing / Approvals / Alerts on one line, then the same figures (Pay, Travel ₪, Total Pay, To
 // approve — or an HR's My commission) over every row, and for an HR its
 // reduced view (its own workers' Salary with its commission; Hours approval
-// with an hours tick). Every figure comes from accounting.ts over
+// with an hours tick). Every figure comes from accounting-core.ts over
 // src/lib/payroll.ts; the pay window, the worker card and the client window
 // are the page's (ManagerBridge).
 import * as React from 'react';
@@ -35,7 +35,7 @@ import {
   accAlerts, approvalDocsShown, clientBillable, clientBillDetail, daysByHand, hourApprovalSummary, hrCommission, hrPayable,
   HOUR_KINDS, HOUR_STATES, periodOptions, periodPunches, rateShown, salaryEntriesFor, salaryMonthOf, salaryTotals, searchRows, supplierPayable, supplierPayDetail,
   type AccAlert, type AccData, type ApprovalDoc, type SalaryEntry,
-} from './accounting';
+} from './accounting-core';
 import { exportAccountant, exportPayable, exportSalary } from './acc-export';
 
 export type AccTab = 'salary' | 'billing' | 'approvals' | 'alerts';

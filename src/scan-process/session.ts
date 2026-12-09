@@ -21,6 +21,9 @@ let lastRead: { record: Rec; reads: (Rec | null)[] } | null = null;
 let lastZone: string[] | null = null;
 /** the Hebrew field reader's fields on the primary page (H8c), null when it did not read it */
 let lastHe: HeFields | null = null;
+/** this scan's epoch: a read that started before a resetScan() / cancelRead() stores nothing when it ends
+ * (a window closed while its pages were being read must not leave them for the next worker) */
+let epoch = 0;
 
 const deps = (progress: (label: string, pct: number) => void): Deps => ({
   readDoc, extraPageReader, verifierFor, verifyOneFor, progress,
@@ -36,8 +39,9 @@ const deps = (progress: (label: string, pct: number) => void): Deps => ({
 /** Reads the pages; stores them for Form 101. → the record, or null when no page reads
  * as an ID card or passport (nothing is stored then). */
 export async function readScan(pages: InPage[], progress: (label: string, pct: number) => void): Promise<{ record: Rec; reads: (Rec | null)[] } | null> {
+  const e = epoch;
   const res = await readPages(pages, deps(progress), cache);
-  if (!res.record) return null;
+  if (e !== epoch || !res.record) return null;
   last = res.pages;
   // the pages come out in the order they went in: the primary's zone lines, when the reader read it
   const zone = pages[res.pages.findIndex(p => p.primary)]?.mrz;
@@ -58,11 +62,18 @@ export function sessionPages(): { b64: string; mediaType: string; kind: string |
 
 /** A new scan: the reads of the last one are forgotten; a new scan session (src/scan/server.ts). */
 export function resetScan(): void {
+  epoch++;
   cache = new Map(); last = []; lastRead = null; lastZone = null; lastHe = null;
   newScanSession();
   window.__aiScanImage = null;
   window.__aiPacketOtherPages = [];
+  // the scan it marked is gone: no worker counts as just rescanned (openWorkerModalFromScan sets it again)
+  window.__aiRescannedWorkerId = null;
 }
+
+/** The scan window closed without Done: a read still in work stores nothing when it ends; the scan already in
+ * memory (the one "Scan again" started from) stays. */
+export function cancelRead(): void { epoch++; }
 
 /** This session's scan as a full document for the field reader model (docs/hf-plan.md → H8a):
  * its pages, the AI's read, the fields the scan filled and the ones saved; null when no scan is in memory. */

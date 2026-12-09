@@ -6,8 +6,8 @@
 // still belong to a tab that has not moved (a worker's notices, today's shift,
 // the punch's site), so nothing is computed twice.
 import type { Punch } from '@/lib/payroll';
-import type { AccData, AccWorker, ApprovalDoc, HrLogin } from './accounting';
-import type { UserRow } from './users';
+import type { AccData, AccWorker, ApprovalDoc, HrLogin } from './accounting-core';
+import type { UserRow } from './users-core';
 import type { MapPickProps } from './MapPicker';
 import type { BellItem } from './BellPanel';
 import type { DownloadInclude, WorkerPdf } from './logic/workerdocs';
@@ -479,7 +479,7 @@ export type ManagerBridge = WorkerBridge & {
 
   // ── Accounting (stage 6e) ──
   accounting(): AccountingSnapshot;
-  /** the page's data the figures read (src/manager/accounting.ts) */
+  /** the page's data the figures read (src/manager/accounting-core.ts) */
   accData(): AccData;
   /** loads the punches the period needs (`ensurePunchesSince`), then shows it; render() */
   setPeriod(period: string): Promise<void>;

@@ -4,7 +4,7 @@
 // only), the days of the period picked in Salary for a daily-paid worker (empty
 // = by the punches), OT / Shabbat ₪/h (empty = the law), travel per day and per
 // month, bank. Read-only (every field off, no Save) for an HR without
-// "Edit own workers' pay". Save writes the fields (accounting.ts payPatch).
+// "Edit own workers' pay". Save writes the fields (accounting-core.ts payPatch).
 import * as React from 'react';
 import { IconCheck, IconWallet } from '@tabler/icons-react';
 import { tr, uiLocale } from '@/lib/i18n';
@@ -15,7 +15,7 @@ import { FieldRow } from '@/components/ui/form';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { ManagerBridge } from './bridge';
 import { Field, RateInput } from './ClientEditor';
-import { payPatch, payWindowFigures, periodLabel, salaryEntriesFor, type AccWorker, type PayForm } from './accounting';
+import { payPatch, payWindowFigures, periodLabel, salaryEntriesFor, type AccWorker, type PayForm } from './accounting-core';
 
 const v = (x: unknown) => (x == null || x === '' ? '' : String(x));
 

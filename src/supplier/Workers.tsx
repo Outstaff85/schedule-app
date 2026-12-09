@@ -148,7 +148,7 @@ async function scanWorker(): Promise<Scan | null> {
       ...(p.mrz ? { mrz: p.mrz } : {}), ...(p.he ? { he: p.he } : {}) })), progress);
     return found ? null : tr('No ID card or passport was found in the pages — add a photo of one');
   } });
-  if (!pages || !found) return null;
+  if (!pages || !found) { resetScan(); return null; }   // closed without Done: a read still in work stores nothing
   const read = found as NonNullable<Awaited<ReturnType<typeof readScan>>>;
   const snapped = await snapAddress(workerFields(read.record, read.reads));   // the city and street in the official list's spelling
   const f = { ...snapped.fields, __scanCheck: [...new Set([...(Array.isArray(snapped.fields.__scanCheck) ? snapped.fields.__scanCheck : []), ...snapped.check])] };

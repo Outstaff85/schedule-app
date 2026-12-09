@@ -3,7 +3,7 @@
 // date / greeting / weather in the middle, the bell,
 // the Language button, the account menu), the side menu on a computer and
 // the bottom bar with More on a phone; Hebrew mirrors the frame only. It
-// draws `frame.ts`'s state, which the page's modules write; its actions run
+// draws `frame-core.ts`'s state, which the page's modules write; its actions run
 // the page's own through `ManagerBridge`. The page's sections (#appMain, the
 // tabs' React islands) are moved into the Shell's page area as they are.
 // The bell's list (BellPanel) opens under the bell.
@@ -15,7 +15,7 @@ import { AppBrand, ShellBell } from '@/components/shared/app-brand';
 import { AccountMenu } from '@/components/shared/account-menu';
 import { LanguageButton } from '@/components/shared/language';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { useFrame } from './frame';
+import { useFrame } from './frame-core';
 import { BellPanel } from './BellPanel';
 import type { ManagerBridge } from './bridge';
 

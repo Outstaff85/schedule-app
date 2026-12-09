@@ -1,6 +1,6 @@
 // Admin → Archive (docs/admin.md → Archive pane; documents plan N5, owner 2026-12-07): the signed archive — what workers
 // signed by hand, kept after a person's delete of the worker or the firm — seen by the super-admin alone, through the
-// `archive` function (src/manager/archive.ts; no browser reads archive/ in Storage). The figures; Folders — a section per
+// `archive` function (src/manager/archive-core.ts; no browser reads archive/ in Storage). The figures; Folders — a section per
 // firm, a plate per archived worker (name, ID number, archived on, files, size; "Not protected" while a file has no hold),
 // a tap opens the worker's window with the files (each opened through the server), Download as zip, Delete; Select mode per
 // firm (one firm selecting at a time, so one bulk bar) and the firm's ⋮ "Delete the firm's archive"; the firms paged by 10 —
@@ -34,7 +34,7 @@ import { sizeText } from './contracts';
 import {
   ArchiveError, archiveFiles, archiveLog, deleteArchive, downloadArchiveZip, listArchive, mb, openArchiveFile,
   type ArchiveFile, type ArchiveFirm, type ArchiveList, type ArchiveLogRow, type ArchiveWorker,
-} from './archive';
+} from './archive-core';
 
 const day = (iso: string) => {
   const d = iso ? new Date(iso) : null;

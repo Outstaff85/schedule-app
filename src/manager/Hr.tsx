@@ -20,7 +20,7 @@ import type { HrSnapshot, ManagerBridge } from './bridge';
 import { useTapOpen } from './Clients';
 import { deleteLater, hiddenCount, shownUsers, UserPlate } from './Users';
 import { loadTemplates, useTemplates } from './templates';
-import type { UserRow } from './users';
+import type { UserRow } from './users-core';
 
 export function HrPane({ snap, api }: { snap: HrSnapshot; api: ManagerBridge }) {
   React.useEffect(() => { void loadTemplates(api.adminCall); }, [api]);

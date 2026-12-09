@@ -1,12 +1,12 @@
 // The Accounting exports (docs/accounting.md → Exports), moved from the page in
-// stage 6e: they write the tables accounting.ts builds — never a second
+// stage 6e: they write the tables accounting-core.ts builds — never a second
 // calculation. Excel through SheetJS (the page's loadXlsx), PDF as a print page
 // in a new window, CSV as a download (salaryCsv: a BOM for Excel, no formulas).
 import { localYMD } from '@/lib/payroll';
 import { esc } from '@/lib/utils';
 import { tr, uiLocale } from '@/lib/i18n';
 import type { ManagerBridge } from './bridge';
-import { accountantSheets, payableAoa, periodLabel, salaryCsv, salaryExportAoa, salaryMonthOf, type ApprovalDoc } from './accounting';
+import { accountantSheets, payableAoa, periodLabel, salaryCsv, salaryExportAoa, salaryMonthOf, type ApprovalDoc } from './accounting-core';
 
 const PRINT_CSS = 'body{font-family:Arial,sans-serif;padding:20px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:6px 10px;text-align:left}th{background:#f0f0f0}tfoot td{font-weight:bold}';
 

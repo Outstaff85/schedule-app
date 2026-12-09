@@ -19,11 +19,11 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/
 import { Plate } from '@/components/shared/plate';
 import { localYMD } from '@/lib/payroll';
 import type { CommissionEntry, ManagerBridge, SupplierInfo, SupplierRecord } from './bridge';
-import { hoursShort } from './today';
+import { hoursShort } from './today-core';
 import { fmtDMY } from './worker';
 import { deleteLater } from './Clients';
 import { EditorHead, Field, MiniFigs, RateInput } from './ClientEditor';
-import { commissionFromForm, moneyShort, rateOn, supplierFormOf, supplierRecordOf, type SupplierForm } from './clients';
+import { commissionFromForm, moneyShort, rateOn, supplierFormOf, supplierRecordOf, type SupplierForm } from './clients-core';
 
 export type SupplierProps = { s: SupplierRecord; editId: string | null; seq: number };
 

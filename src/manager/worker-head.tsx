@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import type { HoursBatchStatus, NoticeFull, WorkerHead as Head } from './bridge';
 import { Line, TodayPin } from './pieces';
-import { hoursShort } from './today';
+import { hoursShort } from './today-core';
 
 /** The page's notices name their icons as Tabler class names (`ti-scan`); these are the ones they use. */
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {

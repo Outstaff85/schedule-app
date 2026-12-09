@@ -59,7 +59,9 @@ export function openAddWorker(){
   window.__wCapturedSigPng=undefined;
   showWorkerModal(blankWorkerDefaults());
 }
-export function openEditWorker(wi?: any){ const w=workers[wi]; if(!w) return; editingWorkerId=w.id; window.__wDraft=null; showWorkerModal(w); }
+// A plain edit never counts as a fresh rescan (a rescan opens the window through openWorkerModalFromScan),
+// so a scan still in memory is never stored on this worker by its save.
+export function openEditWorker(wi?: any){ const w=workers[wi]; if(!w) return; editingWorkerId=w.id; window.__wDraft=null; window.__aiRescannedWorkerId=null; showWorkerModal(w); }
 // Form 101 fields a document scan fills: the worker field, its input in the
 // worker modal, the page it is printed on (front or ספח), its Hebrew label
 // and, for digits and dates, the zoomed re-read kind (verifyField).

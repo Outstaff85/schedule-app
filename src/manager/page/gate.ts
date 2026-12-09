@@ -9,13 +9,13 @@
 import { byId, qsa } from './dom';
 import { clearSession, getSession, saveSession } from '../data/session';
 import { loadFirestoreBackend } from '../data/api';
-import { PORTAL_SESSION_KEYS, isPortalRole, portalTabs } from '../portal';
+import { PORTAL_SESSION_KEYS, isPortalRole, portalTabs } from '../portal-core';
 import { setPortal, switchTab } from './nav';
 import { USER_ROLE_LABELS, activeTenantProfile, firmProfileMissing } from '../logic/admin';
 import { tr } from '../logic/i18n';
 import { API_URL } from '../data/api';
 import { showToast } from '../toast';
-import { setFrame } from '../frame';
+import { setFrame } from '../frame-core';
 import { island } from '../bridge';
 Object.defineProperties(window, {
   "gateApp": {get: () => gateApp, configurable: true},

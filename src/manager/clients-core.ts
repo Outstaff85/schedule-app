@@ -107,13 +107,19 @@ export function clientRadius(v: unknown): number {
   return Math.max(10, parseInt(String(v ?? ''), 10) || 100);
 }
 
-/** A pasted Google Maps link (or plain "lat, lng"): its point, or null. */
+/** A pasted Google Maps link (or plain "lat, lng"): its point, or null. A
+ *  place link's own point (`!3d<lat>!4d<lng>`, the last pair when there are
+ *  several — a route's or a list's link ends with the place itself) is read
+ *  first: the pair after `@` is only the view's centre, often moved off the
+ *  place by the side panel. */
 export function parseMapsUrl(url: string): { lat: string; lng: string } | null {
   if (!url) return null;
+  const place = [...url.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)].pop();
+  if (place) return { lat: place[1], lng: place[2] };
   const patterns = [
-    /@(-?\d+\.\d+),(-?\d+\.\d+)/,
     /[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/,
     /[?&]ll=(-?\d+\.\d+),(-?\d+\.\d+)/,
+    /@(-?\d+\.\d+),(-?\d+\.\d+)/,
     /\/(-?\d+\.\d+),(-?\d+\.\d+)/,
     /^\s*(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)\s*$/,
   ];

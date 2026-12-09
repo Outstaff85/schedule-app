@@ -10,7 +10,7 @@ import { IconCheck, IconCurrentLocation } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { showToast } from './toast';
 import { MAP_DEFAULT_CENTER, MAP_ID, loadGoogleMaps } from './maps';
-import { clientRadius } from './clients';
+import { clientRadius } from './clients-core';
 
 export type MapPlace = { lat: number; lng: number; radius: number; mapsUrl: string };
 export type MapPickProps = {

@@ -15,7 +15,7 @@ import { PagedList } from '@/components/shared/paged-list';
 import { PullRefresh } from '@/components/shared/pull-refresh';
 import type { BridgeWorker, ManagerBridge, TodaySnapshot } from './bridge';
 import { Line, NoticeChips, TodayPin } from './pieces';
-import { hoursShort, lateText, todayModel, type SectionKey } from './today';
+import { hoursShort, lateText, todayModel, type SectionKey } from './today-core';
 
 const LABEL: Record<SectionKey, string> = {
   onsite: 'On shift', late: 'Late', missing: 'No punch', notices: 'Notices', log: "Today's Log", suppliers: 'Workers by Supplier',

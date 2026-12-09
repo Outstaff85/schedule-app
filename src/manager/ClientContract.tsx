@@ -1,7 +1,7 @@
 // The client window's Contract section (docs/clients.md → Client window; docs/contracts.md → Client contracts):
 // the client's contract template (its own first, then the firm's client templates; empty = the firm's default
 // client template), "A contract for this client only" (the upload window with the client), the status of its
-// latest send (Sent to sign / Signed <date> / Needs sending again) and, for a login that may send client contracts
+// latest send (Sent to sign / Link expired — send again / Signed <date> / Needs sending again) and, for a login that may send client contracts
 // (canFirmSign): Send to sign — the link with Send on WhatsApp (to the client's contact phone) and Copy — and Sign
 // here (the client signs in this window: ClientSignFlow), and the firm's signature and stamp. The values come from
 // the window's live form (clientContractValues): what the client pays only for a login that sees client billing.
@@ -74,6 +74,9 @@ export function clientContractStatus(r: ClientSignRequest | null, failed = false
   if (r.status === 'signing' && !r.part && (failed || isStuck(r))) return { text: tr('Not saved'), state: 'stuck' };
   if (r.status === 'signing') return { text: tr('Being saved'), state: 'signing' };
   if (r.status === 'signed') return { text: tr('Signed {0}', { 0: r.signDate || dateText(r.signedAtIso) }), state: 'signed' };
+  // a link sent to the client stops working at expiresAt (the server's _by_token); signing here (way 'person') has no term
+  if (r.status === 'sent' && r.way !== 'person' && r.expiresAt && Date.parse(r.expiresAt) < Date.now())
+    return { text: tr('Link expired — send again'), state: 'expired' };
   if (r.status === 'sent') return { text: tr('Sent to sign {0}', { 0: dateText(r.sentAt) }), state: 'sent' };
   return { text: tr('Needs sending again'), state: 'withdrawn' };
 }

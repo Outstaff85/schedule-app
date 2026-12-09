@@ -1,5 +1,5 @@
 // A supplier or client login inside the manager app (docs/portals.md;
-// portal.ts): the frame's open tab drawn with the portal's own
+// portal-core.ts): the frame's open tab drawn with the portal's own
 // screens — a supplier's Dashboard, Workers, its hours and pay (Commission)
 // and the hours review (Hours); a client's hours review. Every call goes to
 // the `supplier` / `hours` function with the Firebase ID token, as on the
@@ -16,7 +16,7 @@ import { queryClient, useSupplierData } from '@/supplier/api';
 import { Dashboard } from '@/supplier/Dashboard';
 import { Workers } from '@/supplier/Workers';
 import { Hours } from '@/supplier/Hours';
-import { SUPPLIER_VIEWS } from './portal';
+import { SUPPLIER_VIEWS } from './portal-core';
 
 /** The `hours` function with the ID token; a refused session signs out (`onSignOut`). */
 function hoursCaller(onSignOut: () => void): HoursCall {

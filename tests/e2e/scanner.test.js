@@ -550,7 +550,9 @@ const READS = {
     closeModal('workerOverlay'); window.__aiScanImage = null; window.__aiPacketOtherPages = [];
     return r;
   });
-  await sleep(1500);
+  // the attempts held on the phone go at Done, a request of their own: wait for both to arrive (up to 10 s)
+  const sentIds = () => feedback.filter(c => c.action === 'attempt').flatMap(c => c.attempts || []).map(a => a.id);
+  for (let i = 0; i < 100 && !(sentIds().includes(shot.attempt) && sentIds().includes(first.attempt)); i++) await sleep(100);
   const sent = feedback.filter(c => c.action === 'attempt').flatMap(c => c.attempts || []);
   const camAttempt = sent.find(a => a.id === shot.attempt) || {};
   const pickAttempt = sent.find(a => a.id === first.attempt) || {};
@@ -590,12 +592,18 @@ const READS = {
     r.depthEditor = depth();
     return r;
   });
-  const backStep = async () => {
+  // each back waits for the state it should bring (up to 8 s), then reads what is there — a wrong state fails the check below
+  const backStep = async want => {
     await p.goBack();
-    await sleep(500);
-    return p.evaluate(() => ({editor: !!T.q('[data-testid="corner-editor"]'), view: !!T.q('[data-testid="page-view"]'), scanner: !!T.q('[data-testid="scanner"]')}));
+    return p.evaluate(async w => {
+      const s = () => ({editor: !!T.q('[data-testid="corner-editor"]'), view: !!T.q('[data-testid="page-view"]'), scanner: !!T.q('[data-testid="scanner"]')});
+      await T.until(() => { const x = s(); return x.editor === w.editor && x.view === w.view && x.scanner === w.scanner; }, 8000);
+      return s();
+    }, want);
   };
-  const back1 = await backStep(), back2 = await backStep(), back3 = await backStep();
+  const back1 = await backStep({editor: false, view: true, scanner: true});
+  const back2 = await backStep({editor: false, view: false, scanner: true});
+  const back3 = await backStep({editor: false, view: false, scanner: false});
   const backEnd = await p.evaluate(async () => {
     await window.__scanGoing;
     return {app: typeof workers !== 'undefined' && workers.length === 2, worker: document.getElementById('workerOverlay').classList.contains('open'),
@@ -668,7 +676,8 @@ const READS = {
     r.looked = T.all('[data-testid="scan-thumb"][data-looked]').length;
     return r;
   }, lshot.ids);
-  await sleep(1500);
+  // the shot's attempt goes at once, a request of its own: wait for it to arrive (up to 10 s)
+  for (let i = 0; i < 100 && !labCalls.some(c => c.action === 'attempt' && (c.attempts || []).some(a => a.id === lshot.attempt)); i++) await sleep(100);
   const adds = labCalls.filter(c => c.action === 'add').flatMap(c => c.examples || []);
   const latt = labCalls.filter(c => c.action === 'attempt').flatMap(c => c.attempts || []).find(x => x.id === lshot.attempt) || {};
   ok(ltrain.opened && ltrain.tick && ltrain.sent && adds.length === 1 && adds[0].doctypeModel === 'id_front' && adds[0].doctypeFixed === 'id_front' && adds[0].keep === true && adds[0].doctypeBy === 'model' && !!adds[0].pageImage
@@ -684,7 +693,7 @@ const READS = {
   const lshow = await p.evaluate(async () => {
     T.q('[data-testid="scan-done"]').click();
     const r = {open: await T.until(() => T.q('[data-testid="lab-show"]'), 3000)};
-    await T.tick(300);
+    await T.until(() => T.all('[data-testid="lab-show-page"]').length === 2 && T.all('[data-testid="lab-show"] [data-testid="lab-page-readouts"]').length === 2, 4000);
     r.pages = T.all('[data-testid="lab-show-page"]').length;
     r.readouts = T.all('[data-testid="lab-show"] [data-testid="lab-page-readouts"]').length;
     r.types = T.all('[data-testid="lab-show"] [data-testid="lab-readout-type"]').map(e => e.textContent.replace(/, \d+ ms$/, '')).join(' | ');
@@ -699,7 +708,8 @@ const READS = {
   // zone's check digits counted, the Hebrew ID's tick), Errors, Settings
   await p.locator('[data-testid="lab-tools"]').tap();
   await p.waitForSelector('[data-testid="lab-drawer"]');
-  await sleep(600);
+  // the drawer slides up: wait for it to be up (a miss fails the check below with what was read)
+  await p.waitForFunction(() => { const d = document.querySelector('[data-testid="lab-drawer"]'); if (!d) return false; const r = d.getBoundingClientRect(); return r.bottom >= 843 && r.top > 40 && r.top < 844; }, null, {timeout: 4000}).catch(() => {});
   const drawer = await p.evaluate(() => {
     const d = T.q('[data-testid="lab-drawer"]'), r = d.getBoundingClientRect();
     const fig = label => { const t = [...d.querySelectorAll('[data-testid="lab-figures"] button')].find(e => e.querySelector(':scope > span').textContent === label); return t ? t.querySelector('b').textContent : null; };
@@ -761,7 +771,7 @@ const READS = {
   await p.evaluate(() => { window.__labMark = 1; });
   if (!(await p.evaluate(() => !!T.q('[data-testid="lab-drawer"]')))) await p.locator('[data-testid="lab-tools"]').tap();
   await p.waitForSelector('[data-testid="lab-drawer"]');
-  await sleep(400);
+  await p.waitForFunction(() => (history.state && history.state.scanBack) === 2, null, {timeout: 3000}).catch(() => {});
   const labDepth = await p.evaluate(() => ({depth: (history.state && history.state.scanBack) || 0, len: history.length}));
   await p.goBack();
   const labBack1 = await p.evaluate(async () => ({closed: await T.until(() => !T.q('[data-testid="lab-drawer"]'), 4000),

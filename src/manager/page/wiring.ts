@@ -8,14 +8,14 @@
 // other parts and the browser tests use them).
 import { byId } from './dom';
 import { tr } from '../logic/i18n';
-import { flushSave, pendingHoursCount } from '../data/store';
+import { flushSave, pendingHoursCount, savePending } from '../data/store';
 import { adoptLogin, clearSession, getSession, purgeDeviceData, saveSession, unsavedFirms } from '../data/session';
 import { FIRMS_CACHE_KEY, clearAdminCaches } from '../logic/admin';
 import { loadFirestoreBackend } from '../data/api';
 import { render } from './render';
 import { refreshBell } from './header';
 import { showToast } from '../toast';
-import { setFrame } from '../frame';
+import { setFrame } from '../frame-core';
 import { island } from '../bridge';
 import { isAccTab } from '../logic/access';
 import { clearPortalSessions } from './gate';
@@ -122,9 +122,14 @@ export function pingLogin(){
 // viewingTenantProfile, since aiFillForm101() needs it for Form 101 section א
 // and a super-admin's own login never carries a tenantProfile (they have no
 // fixed tenant of their own).
-export function switchToTenant(tenantId?: any){
+// An edit still waiting for its 800 ms save is sent first (flushSave: at most 5 s, not at all offline); one that
+// does not get through stays on the device under the open firm's _unsaved flag (keepPendingOnDevice, at pagehide).
+export async function switchToTenant(tenantId?: any){
+  const s0 = getSession();
+  if(!s0 || s0.role !== 'superadmin') return;
+  if(savePending()){ try{ await flushSave(); }catch(e: any){} }
   const s = getSession();
-  if(!s || s.role !== 'superadmin') return;
+  if(!s) return;
   const t = __firmsCache.find((x?: any) => x.tenantId === tenantId);
   s.viewingTenantId = tenantId;
   s.viewingTenantName = (t && t.companyName) || tenantId;
@@ -132,9 +137,12 @@ export function switchToTenant(tenantId?: any){
   saveSession(s);
   location.reload();
 }
-function backToFirmsList(){
+async function backToFirmsList(){
+  const s0 = getSession();
+  if(!s0 || s0.role !== 'superadmin') return;
+  if(savePending()){ try{ await flushSave(); }catch(e: any){} }
   const s = getSession();
-  if(!s || s.role !== 'superadmin') return;
+  if(!s) return;
   s.viewingTenantId = null;
   s.viewingTenantName = null;
   saveSession(s);

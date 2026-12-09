@@ -10,6 +10,8 @@
 // null (no firm picked yet) and changes when they pick one from the Firms
 // screen (switchToTenant()).
 
+import { clearBatches } from '../../scan/store';
+
 export interface Session {
   uid: string;
   role?: string;
@@ -57,7 +59,10 @@ export function STORAGE_KEY(): string {
 // the next login never sees (or saves back) what the last one was allowed to
 // see. Kept: the punch page's own keys (its history 'punchLog', its worker
 // cache 'punchWorkers_v1', src/punch/core.ts — the same origin, a foreman's
-// phone may hold both). The firm-wide
+// phone may hold both). The scan window's batches kept on this device
+// (IndexedDB 'scanner', src/scan/store.ts — a worker's ID pages) and its
+// queue of page-type examples ('scanFeedbackQueue', src/scan/server.ts) go
+// too. The firm-wide
 // 'punchLog' older manager builds wrote is removed once (SHARED_PUNCHLOG_DONE).
 export const LAST_UID_KEY = 'schedMgr_lastUid';
 const SHARED_PUNCHLOG_DONE = 'schedMgr_sharedPunchLogCleared';
@@ -69,11 +74,13 @@ export function purgeDeviceData(): void {
       if (k && (k === STORAGE_KEY_BASE || k.startsWith(STORAGE_KEY_BASE + '_') || k.startsWith('punchLog:'))) drop.push(k);
     }
     drop.forEach(k => localStorage.removeItem(k));
+    localStorage.removeItem('scanFeedbackQueue');
     if (!localStorage.getItem(SHARED_PUNCHLOG_DONE)) {
       localStorage.removeItem('punchLog');
       localStorage.setItem(SHARED_PUNCHLOG_DONE, '1');
     }
   } catch { /* storage blocked: nothing kept either */ }
+  void clearBatches();
 }
 // The firms with changes kept on this device that have not reached the server
 // (a failed save: schedMgr_v1_<firm>_unsaved younger than 3 days, with that

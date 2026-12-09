@@ -8,7 +8,7 @@
 // other parts and the browser tests use them).
 import { byId, qsa } from './dom';
 import { NAV_TABS, hasPermission, homeTab, isAccTab, tabAllowed } from '../logic/access';
-import { setFrame } from '../frame';
+import { setFrame } from '../frame-core';
 import { bridge, hasBridge, island } from '../bridge';
 Object.defineProperties(window, {
   "switchTab": {get: () => switchTab, configurable: true},
@@ -19,7 +19,7 @@ Object.defineProperties(window, {
 // hrPayOnly, hrHourReview, NAV_TAB_PERMISSION, MORE_TABS…) are
 // src/manager/logic/access.ts. The page shows / hides:
 export function applyNavPermissions(){
-  // The sections this login may see, for the React frame's menu and bottom bar (src/manager/frame.ts).
+  // The sections this login may see, for the React frame's menu and bottom bar (src/manager/frame-core.ts).
   setFrame({tabs:NAV_TABS.filter(tabAllowed)});
   // The Export section: the header Export menu and the salary export.
   qsa('#exportDropdown, .perm-exports').forEach((el?: any) => { el.style.display = hasPermission('exports') ? '' : 'none'; });
