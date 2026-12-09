@@ -95,6 +95,8 @@ export async function sendScanDocument(doc: ScanDocument): Promise<void> {
 export type Example = {
   source: 'page'; doctypeModel: string; doctypeFixed: string; doctypeBy: 'haiku' | 'model';
   doctypeShadow?: string; pageImage?: string; keep?: boolean;
+  /** a person picked the type (the site's scan window, the lab): a label even when it is the model's own answer */
+  doctypeConfirmed?: true;
   sessionId?: string; workerId?: string; turnBy?: 'face' | 'haiku' | 'model';
 };
 const QUEUE_KEY = 'scanFeedbackQueue', QUEUE_MAX = 60;

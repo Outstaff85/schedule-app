@@ -219,6 +219,9 @@ def attempt_examples(out, folders=None, kept_exam=False, exam_keys=frozenset(), 
         targets = {x["page"]: x["target"] for x in xs if x["kind"] == "edges"}
         quads = [ans.get("edgesModel")] + list(ans.get("edgesMore") or [])
         for x in xs:
+            if x["kind"] == "review":
+                pulled["review"] = pulled.get("review", 0) + 1   # closed without Done, no one looked: no answer to learn
+                continue
             f = WORK / "img" / f"att-{aid}-{x['page']}.jpg"
             ok, to = picture_of(pic, f, x, targets)
             if not ok:

@@ -52,6 +52,17 @@ def test_a_retake_with_no_corners_moved_is_only_a_hard_exam_page():
     assert kinds(ex) == [("edges", 0)] and ex[0]["target"] == A2
 
 
+def test_a_closed_attempt_teaches_only_the_corners_a_person_moved_and_keeps_the_rest_for_review():
+    # the site's window closed without Done (owner, 2026-12-09): sent all the same; no one looked at the model's corners
+    ex = attempts.examples_of({"outcome": "closed", "edgesModel": A, "edgesMore": [B]})
+    assert kinds(ex) == [("review", 0), ("review", 1)] and ex[0]["rejected"] == A and ex[0]["target"] is None
+    assert ex[1]["paint"] == [A]                       # still on the photo: the next page is found with it painted over
+    ex = attempts.examples_of({"outcome": "closed", "edgesModel": A, "edgesFixed": A2, "edgesMore": [B]})
+    assert kinds(ex) == [("edges", 0), ("review", 1)] and ex[0]["target"] == A2 and not ex[0]["self"]
+    # a page deleted on it still says "nothing here"
+    assert kinds(attempts.examples_of({"outcome": "closed", "edgesModel": A, "edgesMore": [B], "deletedPages": [1]})) == [("review", 0), ("none", 1)]
+
+
 def test_a_picture_taken_whole_teaches_nothing():
     assert attempts.examples_of({"outcome": "kept", "edgesModel": None}) == []
     assert attempts.examples_of({"outcome": "retaken", "edgesModel": None}) == []

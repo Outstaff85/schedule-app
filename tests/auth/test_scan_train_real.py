@@ -389,3 +389,31 @@ def test_the_labs_tick_is_sent_as_a_persons_answer():
     text = (HERE.parents[1] / "src" / "scan" / "lab" / "kinds.ts").read_text(encoding="utf-8")
     body = text[text.index("private send("):]
     assert "doctypeConfirmed: true" in body and "origin: 'lab'" in body
+
+
+def test_a_closed_attempts_unlooked_pages_are_kept_to_review_never_trained_or_examined():
+    rows = _rows([_folder("new", "c1", {"outcome": "closed", "edgesModel": A, "edgesMore": [B], "edgesMoreFixed": [[[0.61, 0.6], [0.9, 0.6], [0.9, 0.9], [0.6, 0.9]]]})])
+    review, moved = rows
+    assert review["review"] and review["split"] == "none" and review["targets"] == {} and review["rejected"] == A
+    assert review["labelBy"] is None and review["weight"] == 0.0
+    assert not moved.get("review") and moved["targets"]["edges"]["labelBy"] == "human-moved"
+
+
+def test_a_type_picked_on_the_site_reaches_training_as_a_human_confirmed_type():
+    """The site's scan window sends a type a person picked as doctypeConfirmed, with its copy (src/scan/Scanner.tsx
+    examples) — the same label as the lab's tick, one sample of itself."""
+    import base64
+    import datetime
+    fb = _feedback()
+    jpg = base64.b64encode(bytes([0xFF, 0xD8]) + bytes(100) + bytes([0xFF, 0xD9])).decode()
+    now = datetime.datetime(2026, 12, 9, tzinfo=datetime.timezone.utc)
+    site = {"source": "page", "doctypeModel": "passport", "doctypeFixed": "passport", "doctypeBy": "model",
+            "pageImage": jpg, "keep": True, "doctypeConfirmed": True}
+    e, why = fb.check(site)
+    assert why is None
+    rec = fb.record(e, "t", now, None, "doctype/2026-12/z.jpg")
+    dt = real.doctype_target(rec)
+    assert dt["labelBy"] == "human-confirmed" and dt["sampleWeight"] == 1
+    text = (HERE.parents[1] / "src" / "scan" / "Scanner.tsx").read_text(encoding="utf-8")
+    body = text[text.index("async function examples("):text.index("async function jpegB64(")]
+    assert "doctypeConfirmed: true" in body and "p.picked" in body

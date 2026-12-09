@@ -386,14 +386,15 @@ def document_record(doc, tenant_id, now, doc_id, page_paths):
 
 # ---------- every scan attempt (docs/scan-plan.md → S8) ----------
 # A camera shot or a page of a picked photo or PDF, from the scanner on the site and in the lab:
-# the picture, the models' corners, how it went (kept / retaken / deleted) and the corners the user
+# the picture, the models' corners, how it went (kept / retaken / deleted / closed — the site's window closed without
+# Done with no one having looked at it: kept for review, never a right answer) and the corners the user
 # moved. Kept in the private bucket under attempts/new/<source>/<YYYY-MM-DD>/<id>/ until a training
 # uses them (publish.py moves them to attempts/used/v<N>/).
 ATTEMPTS_AT = 15                 # new attempts that make a training due (owner, 2026-10-20)
 MAX_ATTEMPTS = 10                # per request (the phone's queue holds 5)
 MAX_ATTEMPT_BYTES = 1_500_000    # a JPEG at most 1600 px on the long side
 ATTEMPT_SOURCES = ("site", "lab")
-OUTCOMES = ("kept", "retaken", "deleted")
+OUTCOMES = ("kept", "retaken", "deleted", "closed")
 # a later outcome of a kept attempt: a page deleted from its batch, or the worker window saved after its scan (with
 # the worker's id: delete_data.py --worker finds the attempt by it)
 LATER_OUTCOMES = ("deleted", "saved")

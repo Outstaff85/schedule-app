@@ -277,6 +277,11 @@ def test_an_attempt_is_kept_with_its_picture_corners_and_outcome():
     assert feedback.check_attempt(att(edgesMore=[other, [[9, 9]], "x"]))[0]["edgesMore"] == [other]
 
 
+def test_an_attempt_closed_without_done_is_kept_as_closed():
+    a, why = feedback.check_attempt(att(outcome="closed"))
+    assert why is None and a["outcome"] == "closed"
+
+
 def test_corners_moved_by_hand_on_another_document_are_kept_beside_it():
     other = [[0.5, 0.5], [0.8, 0.5], [0.8, 0.8], [0.5, 0.8]]
     moved = [[0.45, 0.5], [0.8, 0.5], [0.8, 0.8], [0.5, 0.8]]
