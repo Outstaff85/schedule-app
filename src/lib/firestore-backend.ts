@@ -867,6 +867,9 @@ export async function initFirestoreBackend() {
       // writes them): from today on. An own-workers hr reads its workers'.
       case 'loadShiftRequests': {
         if (ctx.role === 'supplier' || ctx.role === 'client') return {error: 'Not available for this login'};
+        // no firm yet (a super-admin on the Firms screen, not viewing one): nothing to read — an empty tenant id made
+        // Firestore throw "Cannot read properties of null (reading 'indexOf')" (Admin → Errors, 2026-12-09)
+        if (!t) return {ok: true, requests: []};
         const hr = await hrOnly();
         const snap = await F.getDocs(hr ? F.query(col(t,'shiftRequests'), F.where('hrId','==',hr)) : col(t,'shiftRequests'));
         const today = new Date(); const d0 = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');

@@ -938,6 +938,10 @@
 				case "setPunchesHr": return setPunchesHr(t, ctx, params.workerIds, params.hrId);
 				case "loadShiftRequests": {
 					if (ctx.role === "supplier" || ctx.role === "client") return { error: "Not available for this login" };
+					if (!t) return {
+						ok: true,
+						requests: []
+					};
 					const hr = await hrOnly();
 					const snap = await F.getDocs(hr ? F.query(col(t, "shiftRequests"), F.where("hrId", "==", hr)) : col(t, "shiftRequests"));
 					const today = /* @__PURE__ */ new Date();
