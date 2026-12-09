@@ -6,7 +6,7 @@
 // or a long press opens its window (no card to read first). Delete never asks
 // (Undo); the record goes when its time is up (the page's delete).
 import * as React from 'react';
-import { IconAlertTriangle, IconBuilding, IconClock, IconPlus, IconTruckDelivery } from '@tabler/icons-react';
+import { IconAlertTriangle, IconBuilding, IconClock, IconFileDownload, IconPlus, IconTruckDelivery } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,7 @@ import type { ClientRow, ClientsSnapshot, ManagerBridge, SupplierRow, SuppliersS
 import { Line } from './pieces';
 import { hoursShort } from './today';
 import { island } from './bridge';
+import { downloadClientContract } from './ClientContract';
 
 // Deleted here and still inside their Undo time: left out of the list.
 const hiddenClients = new Set<string>();
@@ -113,7 +114,11 @@ export function Clients({ snap, api }: { snap: ClientsSnapshot; api: ManagerBrid
   if (!snap.ready) return <Loading id="clients-loading" />;
   const can = snap.canEdit;
   const plate = (c: ClientRow, sel: { on: boolean; picked: boolean; toggle: () => void }, remove: (ids: string[]) => void) => {
-    const actions: PlateAction[] = snap.canPunch ? [{ label: tr('Manual punch'), icon: <IconClock />, onSelect: () => api.manualPunch(c.id) }] : [];
+    const actions: PlateAction[] = [
+      ...(snap.canPunch ? [{ label: tr('Manual punch'), icon: <IconClock />, onSelect: () => api.manualPunch(c.id) }] : []),
+      // the client's contract — the newest signed one, else the one uploaded for this client only (owner, 2026-12-09)
+      { label: tr('Download contract'), icon: <IconFileDownload />, onSelect: () => void downloadClientContract(c.id, api.toast) },
+    ];
     return (
       <Plate key={c.id} data-testid="client-plate" data-cid={c.id} className="mb-1.5" color={c.color || 'var(--neutral)'}
         title={<span title={c.name} data-testid="client-name">{c.name}</span>}

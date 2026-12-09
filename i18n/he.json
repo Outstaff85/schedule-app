@@ -2008,5 +2008,7 @@
   "Report deleted": "הדוח נמחק",
   "{0} reports deleted": "{0} דוחות נמחקו",
   "PR": "PR",
-  "Tap to copy": "הקש כדי להעתיק"
+  "Tap to copy": "הקש כדי להעתיק",
+  "Download contract": "הורד חוזה",
+  "This client has no contract yet": "ללקוח זה אין עדיין חוזה"
 }

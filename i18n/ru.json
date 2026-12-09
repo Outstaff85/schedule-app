@@ -2008,5 +2008,7 @@
   "Report deleted": "Отчёт удалён",
   "{0} reports deleted": "Удалено отчётов: {0}",
   "PR": "PR",
-  "Tap to copy": "Нажмите, чтобы скопировать"
+  "Tap to copy": "Нажмите, чтобы скопировать",
+  "Download contract": "Скачать договор",
+  "This client has no contract yet": "У этого клиента пока нет договора"
 }

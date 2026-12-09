@@ -2578,6 +2578,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(ccDocs1.length === 1 && ccDocs1[0].id === ccR.id && ccDocs1[0].type === 'contract' && ccDocs1[0].signed === true && ccDocs1[0].signRequestId === ccR.id
     && ccDocs1[0].path === ccR.part.path && ccListed1.length === 1 && ccListed1[0].id === ccR.id && ccListed1[0].from === 'doc',
     'client contracts: the signed contract is in the client\'s documents, once, and listed from them ' + JSON.stringify({ccDocs1, ccListed1}));
+  ok(await waitFor(p, () => document.querySelector('#clientModal [data-sec="contract"]').dataset.has === '1' && !!document.querySelector('#clientModal [data-testid="client-contract-download"]'), 15000),
+    'client contracts: with a signed contract the Contract section turns green and has Download contract');
   // Sign here: the client signs in the window
   await p.click('#clientModal [data-testid="client-contract-here"]');
   await p.waitForSelector('[data-testid="client-contract-here-window"] [data-testid="client-sign-show"]', {timeout: 30000});
@@ -3643,7 +3645,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('#suppliersRoot [data-testid="supplier-plate"] [data-testid="supplier-name"] >> nth=0'); await sleep(400);
   cpl.supWindow = await p.evaluate(() => document.getElementById('supplierOverlay').classList.contains('open') && !!document.querySelector('#supplierModal [data-testid="supplier-editor"]'));
   await p.evaluate(() => { closeModal('supplierOverlay'); switchTab('clients'); }); await sleep(200);
-  ok(cpl.noRate && cpl.crumb === 'Clients' && cpl.crumbS === 'Suppliers' && cpl.sidebar && cpl.old && cpl.menu === 'Edit,Manual punch,Delete' && cpl.pending && cpl.undone && cpl.sel === '1 selected' && cpl.noWindow && cpl.notYet && cpl.deleted
+  ok(cpl.noRate && cpl.crumb === 'Clients' && cpl.crumbS === 'Suppliers' && cpl.sidebar && cpl.old && cpl.menu === 'Edit,Manual punch,Download contract,Delete' && cpl.pending && cpl.undone && cpl.sel === '1 selected' && cpl.noWindow && cpl.notYet && cpl.deleted
     && cpl.supplier && cpl.supMenu === 'Edit,Delete' && cpl.supWindow,
     'clients / suppliers (React): plates with notices, the section lit in the menu (no breadcrumb), no side panel, ⋮, Delete → Undo, Select → Delete after 5 s; supplier plates open the supplier window ' + JSON.stringify(cpl));
   // The Select template (owner, 2026-10-27) on two lists — Clients (its head row, after New) and Workers (its own row):
