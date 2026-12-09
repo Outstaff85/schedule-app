@@ -6,7 +6,10 @@
 param([Parameter(Mandatory = $true)][ValidateSet('start', 'stop', 'status')][string]$Do)
 $Task = 'OutStaff GitHub tests runner'
 $Distro = 'Ubuntu-24.04'
-function Get-Listening { @(wsl.exe -d $Distro -u runner -- pgrep -f Runner.Listener).Count }   # three runners: ~/actions-runner, -2, -3
+# whether the distro runs, without starting it (any wsl.exe -d command would start it again — owner, 2026-12-09:
+# nothing of WSL runs once the tests are done); wsl -l prints UTF-16, hence the zero bytes taken out
+function Test-Running { ((wsl.exe -l --running --quiet) -join ' ').Replace([string][char]0, '') -match [regex]::Escape($Distro) }
+function Get-Listening { if (-not (Test-Running)) { return 0 }; @(wsl.exe -d $Distro -u runner -- pgrep -f Runner.Listener).Count }   # three runners: ~/actions-runner, -2, -3
 switch ($Do) {
   'start' {
     if ((Get-Listening) -ge 3) { 'the runners are already listening'; break }
@@ -14,8 +17,10 @@ switch ($Do) {
     'the runners are starting (wsl -d Ubuntu-24.04 -u runner -- tail ~/actions-runner*/runner.log)'
   }
   'stop' {
-    wsl.exe -d $Distro -u runner -- pkill -INT -f Runner.Listener | Out-Null
-    Start-Sleep -Seconds 5
+    if (Test-Running) {
+      wsl.exe -d $Distro -u runner -- pkill -INT -f Runner.Listener | Out-Null
+      Start-Sleep -Seconds 5
+    }
     wsl.exe --terminate $Distro | Out-Null
     'the runners are stopped and the distro shut'
   }
