@@ -1,7 +1,7 @@
 // The Accounting tab's figures as they were in schedule-manager.html before
 // stage 6e of the React migration (docs/react-migration-plan.md), from main at
 // 7d113d5 — never edit. tests/accounting/compare.test.mjs runs it and
-// src/manager/accounting.ts on the same data and requires identical figures.
+// src/manager/accounting-core.ts on the same data and requires identical figures.
 //
 // Part 1 is copied verbatim by a script (the page's functions by name).
 // Part 2 is the arithmetic of the page's draw and export functions

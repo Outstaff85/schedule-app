@@ -131,9 +131,29 @@ export function autoSave(opts?: {allowEmpty?: boolean}): void {
     queuedSave = true;
     return;
   }
+  editKey = STORAGE_KEY();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { saveTimer = undefined; void runSave(); }, 800);
 }
+// The firm key of the edit waiting for its 800 ms save: taken at the edit,
+// since a super-admin's firm switch (switchToTenant / backToFirmsList) saves
+// the new firm in the session before its reload.
+let editKey = '';
+// The page goes away (a reload — a firm switch, Update on the new-version
+// bar, F5 — or the tab closed) while an edit still waits for its 800 ms
+// save: the edit is kept on the device under the _unsaved flag, as an edit
+// before the first load is, so the next load of that firm saves it
+// (applyServerLoad) and sign-out counts it (unsavedFirms). A save under way
+// has already written both itself (runSave). Not after sign-out: the
+// device's data was removed on purpose.
+export function keepPendingOnDevice(): void {
+  if (saveTimer === undefined || !editKey || !getSession()) return;
+  try {
+    localStorage.setItem(editKey, JSON.stringify(getDataObj()));
+    localStorage.setItem(editKey + '_unsaved', String(Date.now()));
+  } catch (e) { console.warn('Cache write failed', e); }
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('pagehide', keepPendingOnDevice);
 // The save itself (autoSave's debounced body); true when the data reached
 // the server and nothing is left unsaved on the device.
 let inflight: Promise<boolean> | null = null;

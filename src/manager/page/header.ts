@@ -14,7 +14,7 @@ import { localYMD } from '../logic/pay';
 import { hasPermission, isHrSession } from '../logic/access';
 import { switchTab } from './nav';
 import { showToast } from '../toast';
-import { frameState, setFrame } from '../frame';
+import { frameState, setFrame } from '../frame-core';
 import { trainingStats } from '../../scan/server';
 import { loopNotice } from '../logic/scanloop';
 Object.defineProperties(window, {
@@ -206,14 +206,35 @@ async function refreshNotifApprovals(){
     refreshBell();
   }catch(e: any){}
 }
-export async function loadNotifReads(){
-  if(__notifReadLoaded||!notifEnabled()) return;
-  __notifReadLoaded=true;
-  try{ const j=await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadNotifReads'})})).json(); if(j&&Array.isArray(j.ids)) j.ids.forEach((id?: any)=>__notifRead.add(id)); }catch(e: any){ __notifReadLoaded=false; }
-  refreshBell();
+// The read list is loaded once per login (merged with what was marked here
+// before it came); a failed load is tried again, at most every 30 s.
+let __notifReadLoad: Promise<boolean>|null=null, __notifReadFailAt=0;
+const NOTIF_READ_MAX=500;
+export function loadNotifReads(): Promise<boolean>{
+  if(!notifEnabled()) return Promise.resolve(false);
+  if(__notifReadLoaded) return Promise.resolve(true);
+  if(__notifReadLoad) return __notifReadLoad;
+  if(Date.now()-__notifReadFailAt<30e3) return Promise.resolve(false);
+  __notifReadLoad=(async()=>{
+    let ok=false;
+    try{ const j=await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadNotifReads'})})).json();
+      if(j&&Array.isArray(j.ids)){ __notifRead=new Set([...j.ids, ...__notifRead]); ok=true; } }catch(e: any){}
+    __notifReadLoaded=ok; __notifReadFailAt=ok?0:Date.now(); __notifReadLoad=null;
+    refreshBell();
+    return ok;
+  })();
+  return __notifReadLoad;
 }
-function saveNotifReads(){
-  const ids=[...__notifRead].slice(-500); __notifRead=new Set(ids);
+// Saved only after the stored list is in (a save before it would lose the reads
+// of other devices; the server merges as well). Kept to the last 500, but the
+// ids of the notifications in the list now are always kept: an old read one
+// that still shows (an expiring document) never turns unread again.
+async function saveNotifReads(){
+  if(!(await loadNotifReads())) return;
+  const live=new Set(notifList().map((x?: any)=>x.id)), all=[...__notifRead];
+  const keep=all.filter(id=>live.has(id)).slice(-NOTIF_READ_MAX), room=NOTIF_READ_MAX-keep.length;
+  const rest=room>0?all.filter(id=>!live.has(id)).slice(-room):[];
+  const ids=[...rest, ...keep]; __notifRead=new Set(ids);
   fetch(API_URL,{method:'POST',body:JSON.stringify({action:'saveNotifReads', ids})}).catch(()=>{});
 }
 // The bell button and its list are the React frame's (ShellBell, BellPanel —
@@ -243,11 +264,11 @@ export function bellItems(){
 }
 export function openNotif(id?: any){
   const x=__bellItems.find((y?: any)=>y.id===id); if(!x) return;
-  if(!__notifRead.has(x.id)){ __notifRead.add(x.id); saveNotifReads(); }
+  if(!__notifRead.has(x.id)){ __notifRead.add(x.id); void saveNotifReads(); }
   closeBell(); refreshBell(); if(x.open) x.open();
 }
 export function bellAct(id?: any, k?: any){ const x=__bellItems.find((y?: any)=>y.id===id); const a=x&&(x.acts||[])[k]; if(a&&a.fn) a.fn(); }
 export function markAllNotifRead(){
-  __bellItems.forEach((x?: any)=>__notifRead.add(x.id)); saveNotifReads(); refreshBell();
+  __bellItems.forEach((x?: any)=>{ __notifRead.delete(x.id); __notifRead.add(x.id); }); void saveNotifReads(); refreshBell();
 }
 setInterval(()=>{ if(getSession()){ refreshBell(); renderGreeting(); } }, 60e3);

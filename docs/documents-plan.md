@@ -416,7 +416,7 @@ deletion on the owner's yes; a forced delete kept for the super-admin):
   firm and worker folders, every file and its bytes, done / partial), which only the super-admin reads. No other role —
   tenant_admin, staff, hr, supplier, client — may list, read or delete the archive; `storage.rules` keep every browser,
   the super-admin's too, out of `archive/` (reads go through the server).
-- **Admin → Archive** for the super-admin (`src/manager/Archive.tsx`, `archive.ts`; [admin.md](admin.md) → Archive pane):
+- **Admin → Archive** for the super-admin (`src/manager/Archive.tsx`, `archive-core.ts`; [admin.md](admin.md) → Archive pane):
   the firms, their archived workers (name, ID number, archived on, files, size; "Not protected" while a file has no hold),
   the files of a worker (each opened through the server, raw bytes), a worker's folder as one zip (built in memory, up to
   30 MiB — beyond it a clear error), Delete with its confirm, and the log of deletes.

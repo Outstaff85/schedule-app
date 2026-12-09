@@ -34,11 +34,11 @@ import { TransferAskWindow } from './TransferAsk';
 import { DownloadData } from './DownloadData';
 import { isFirmAdminSession } from './logic/access';
 import { Line, MoreChip, NoticeChip, TodayPin } from './pieces';
-import { hoursShort } from './today';
+import { hoursShort } from './today-core';
 import {
   NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive,
   type DocsFilter, type Filters, type GroupBy, type StatusFilter,
-} from './workers';
+} from './workers-core';
 
 /** The Workers list shows 19 before "Show more" (owner, 2026-12-09: nine more than the other lists' 10). */
 const WORKERS_PAGE = 19;

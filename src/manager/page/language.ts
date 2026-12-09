@@ -11,7 +11,7 @@ import { I18N_LANGS, loadI18n, onNewerDictionary, tr } from '../logic/i18n';
 import { getSession } from '../data/session';
 import { API_URL } from '../data/api';
 import { isAccTab } from '../logic/access';
-import { setFrame } from '../frame';
+import { setFrame } from '../frame-core';
 import { island } from '../bridge';
 Object.defineProperties(window, {
   "setLanguage": {get: () => setLanguage, configurable: true},

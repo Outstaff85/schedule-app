@@ -1,6 +1,6 @@
 # Suppliers
 
-Suppliers are staffing agencies a worker comes through. This file covers the Suppliers tab and window, and how suppliers feed the rest of the app. Since stage 6d the tab and its window are React inside the manager page (`src/manager/Clients.tsx` → `Suppliers`, `SupplierEditor.tsx`, the rules in `clients.ts`; [build.md](build.md) → The manager's React pieces); the records, the figures and the saves stay in the page's modules (`src/manager/page/suppliers.ts` — `commitSupplier` —, `bridge.ts`; `ManagerBridge`). A supplier's own login: [portals.md](portals.md).
+Suppliers are staffing agencies a worker comes through. This file covers the Suppliers tab and window, and how suppliers feed the rest of the app. Since stage 6d the tab and its window are React inside the manager page (`src/manager/Clients.tsx` → `Suppliers`, `SupplierEditor.tsx`, the rules in `clients-core.ts`; [build.md](build.md) → The manager's React pieces); the records, the figures and the saves stay in the page's modules (`src/manager/page/suppliers.ts` — `commitSupplier` —, `bridge.ts`; `ManagerBridge`). A supplier's own login: [portals.md](portals.md).
 
 ## Data
 
@@ -21,7 +21,7 @@ A worker links to **one** supplier through `w.supplierId` (set in the worker mod
 ## Where suppliers are used
 
 - **Workers:** the Supplier `<select>` in the worker modal, the Supplier filter, group by supplier, and the supplier badge on cards and rows ([workers.md](workers.md)).
-- **Today tab:** "Workers by supplier" headcount (drawn in React: `todayModel` in `src/manager/today.ts`, the section in `src/manager/Today.tsx`; [accounting.md](accounting.md) → Today).
+- **Today tab:** "Workers by supplier" headcount (drawn in React: `todayModel` in `src/manager/today-core.ts`, the section in `src/manager/Today.tsx`; [accounting.md](accounting.md) → Today).
 - **Accounting:**
   - "Payable by supplier" (`renderSupplierPayable()`): per worker `supplierCommission(w, e, sid)` — with an override of the worker's own (`workerHasSupplierOverride`: `supplierRates[sid].rate`, or `.dayRate` for a daily-paid worker) `commissionFor` (hours × the ₪/h, or days × the ₪/day); otherwise `e.supCom`, summed shift by shift in `salaryEntriesFor` by `supplierShiftCommission(sp.commission, h, date, seenDays)`: the supplier's rate on that shift's date (`supplierRateOn`) by the hour (hours × rate) or by the day (the rate once per day worked), or `SUPPLIER_DEFAULT_RATE` = 5 ₪/h.
   

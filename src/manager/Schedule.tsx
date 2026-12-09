@@ -34,8 +34,8 @@ import { undoDelete } from '@/components/shared/undo';
 import type { ManagerBridge, SchedWorker, ScheduleSnapshot, ShiftRequest } from './bridge';
 import {
   addDays, calcHours, copyPlan, crossesMidnight, isWork, requestOn, shiftOn, sundayOf, visibleWorkers, weekHours, weekShifts, ymdDate, type CopyItem,
-} from './schedule';
-import { hoursShort } from './today';
+} from './schedule-core';
+import { hoursShort } from './today-core';
 
 const dayLabels = () => [tr('Sun'), tr('Mon'), tr('Tue'), tr('Wed'), tr('Thu'), tr('Fri'), tr('Sat')];
 const fmtDate = (d: Date) => d.toLocaleDateString(uiLocale(), { day: '2-digit', month: 'short' });

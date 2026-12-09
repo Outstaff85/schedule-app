@@ -21,7 +21,7 @@ export function Section({ label, count, folded, onFold, tools, children, classNa
   className?: string;
 } & Omit<React.ComponentProps<'section'>, 'children'>) {
   return (
-    <section data-slot="section" data-panel={panel || undefined} className={cn('mb-3 min-w-0', panel && 'rounded-[18px] border border-white/12 bg-white/[.045] p-3 shadow-[var(--shadow-glass)] backdrop-blur-md', className)} {...rest}>
+    <section data-slot="section" data-panel={panel || undefined} className={cn('mb-3 min-w-0', panel && 'rounded-[18px] border border-white/12 bg-white/[.045] p-3 backdrop-blur-md', className)} {...rest}>
       <div className={cn('flex items-center gap-2', panel ? (folded ? '' : 'mb-2.5') : 'mb-2')}>
         <button type="button" disabled={!onFold} onClick={onFold} aria-expanded={onFold ? !folded : undefined}
           className={cn('flex flex-1 items-center gap-1.5 text-left disabled:cursor-default', panel ? 'min-h-7 px-1 text-[13px] font-semibold text-ink [&_svg]:size-4' : 'og-label')}>

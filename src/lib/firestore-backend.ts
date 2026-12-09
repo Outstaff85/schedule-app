@@ -909,8 +909,18 @@ export async function initFirestoreBackend() {
         return {ok: true};
       }
       case 'saveNotifReads': {
-        const ids = ((params.ids || []) as unknown[]).filter(x => typeof x === 'string' && x.length <= 200).slice(-500);
-        await F.setDoc(F.doc(db, 'notifReads', auth.currentUser.uid), {ids, at: new Date().toISOString()});
+        // Merged with what is stored (never a blind overwrite): another device's
+        // reads, or ones this device had not loaded yet, are kept. The ids sent
+        // go last, so the cut to the last 500 drops the oldest stored ones first.
+        const sent = ((params.ids || []) as unknown[]).filter((x): x is string => typeof x === 'string' && x.length <= 200);
+        const ref = F.doc(db, 'notifReads', auth.currentUser.uid);
+        await F.runTransaction(db, async (tx: any) => {
+          const snap = await tx.get(ref);
+          const mine = new Set(sent);
+          const stored = (snap.exists() ? (snap.data().ids || []) : []).filter((x: unknown) => typeof x === 'string' && !mine.has(x as string));
+          const ids = [...new Set([...stored, ...sent])].slice(-500);
+          tx.set(ref, {ids, at: new Date().toISOString()});
+        });
         return {ok: true};
       }
     }

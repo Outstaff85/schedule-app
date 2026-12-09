@@ -18,14 +18,14 @@ import { StrictMode, useSyncExternalStore, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import css from '@/styles/manager.css?inline';
-import type * as Acc from './accounting';
+import type * as Acc from './accounting-core';
 import { LanguageScope, adoptLanguage } from '@/lib/i18n';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { UndoHost } from '@/components/shared/undo';
 import { bridge, hasBridge, provideIsland, type ManagerBridge } from './bridge';
 import { Frame } from './Frame';
 import { SignIn } from './SignIn';
-import { useFrame } from './frame';
+import { useFrame } from './frame-core';
 import { Today } from './Today';
 import { Schedule } from './Schedule';
 import { Workers } from './Workers';
@@ -45,7 +45,7 @@ import { Admin } from './Admin';
 import { FirmsScreen, FirmWindow } from './Firms';
 import { AssignWindow, UserWindow, type UserProps } from './Users';
 import type { AssignTeam } from './bridge';
-import { buildSalaryExportRows, clientBillPay, commissionFor, supplierCommissionRate, supplierDayCommission, hourApprovalSummary, salaryEntriesFor, supplierCommission, SUPPLIER_DEFAULT_RATE } from './accounting';
+import { buildSalaryExportRows, clientBillPay, commissionFor, supplierCommissionRate, supplierDayCommission, hourApprovalSummary, salaryEntriesFor, supplierCommission, SUPPLIER_DEFAULT_RATE } from './accounting-core';
 
 declare global {
   interface Window {
@@ -182,7 +182,7 @@ createRoot(undoRoot).render(<StrictMode><UndoHost /></StrictMode>);
 
 // The frame (stage 8e-1): the Shell with the title bar, the side menu and the
 // bottom bar, drawn once (synchronously, so the page's sections and the
-// Language button are in it before the page goes on); it follows frame.ts.
+// Language button are in it before the page goes on); it follows frame-core.ts.
 const frameEl = document.getElementById('frameRoot');
 if (frameEl && hasBridge()) {
   const frameRoot = createRoot(frameEl);
@@ -240,7 +240,7 @@ provideIsland({
 });
 // The Accounting figures for the page's other callers (the client and supplier
 // windows, the user form's HR commission, the bell's approvals): its one-line
-// wrappers call these (src/manager/accounting.ts is the one copy); the browser
+// wrappers call these (src/manager/accounting-core.ts is the one copy); the browser
 // tests read the export rows and the commission / billing rules here too.
 window.ManagerAcc = {
   salaryEntriesFor, commissionFor, supplierCommission, hourApprovalSummary, buildSalaryExportRows, supplierCommissionRate, supplierDayCommission, clientBillPay, SUPPLIER_DEFAULT_RATE,

@@ -997,10 +997,17 @@
 					return { ok: true };
 				}
 				case "saveNotifReads": {
-					const ids = (params.ids || []).filter((x) => typeof x === "string" && x.length <= 200).slice(-500);
-					await F.setDoc(F.doc(db, "notifReads", auth.currentUser.uid), {
-						ids,
-						at: (/* @__PURE__ */ new Date()).toISOString()
+					const sent = (params.ids || []).filter((x) => typeof x === "string" && x.length <= 200);
+					const ref = F.doc(db, "notifReads", auth.currentUser.uid);
+					await F.runTransaction(db, async (tx) => {
+						const snap = await tx.get(ref);
+						const mine = new Set(sent);
+						const stored = (snap.exists() ? snap.data().ids || [] : []).filter((x) => typeof x === "string" && !mine.has(x));
+						const ids = [.../* @__PURE__ */ new Set([...stored, ...sent])].slice(-500);
+						tx.set(ref, {
+							ids,
+							at: (/* @__PURE__ */ new Date()).toISOString()
+						});
 					});
 					return { ok: true };
 				}

@@ -30,14 +30,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import type { ClientInfo, ClientRecord, ManagerBridge } from './bridge';
 import { initials } from './worker-head';
 import { deleteLater } from './Clients';
-import { hoursShort } from './today';
+import { hoursShort } from './today-core';
 import { canChange } from './logic/access';
 import { ClientContractSection, clientContractFile } from './ClientContract';
 import type { ClientDetails } from './logic/client-contract';
 import {
   billMain, billOf, clientFormOf, joinAddress, clientRadius, clientRecordOf, margin, moneyShort, parseMapsUrl, rateNum, setBillMain, setPayUnit, setRateMode,
   type Bill, type ClientForm,
-} from './clients';
+} from './clients-core';
 
 export type ClientProps = { c: ClientRecord; editId: string | null; seq: number };
 /** The open window's handle, for the page's saveClient. */
@@ -141,12 +141,21 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
       return;
     }
     const rec = clientRecordOf(form, b, c.color || '');
-    // a client saved before the contact and contract fields: an empty one is not added (nothing changed, nothing saved)
-    for (const k of ['contactPhone', 'email', 'signerName', 'signerRole', 'contractTemplateId'] as const)
-      if (rec[k] === '' && c[k] == null) delete rec[k];
     // Without Edit pay the worker pay stays as it was, older OT / Shabbat rates
     // too (firestore.rules → clients refuses any change to them).
     if (!info.canPay) Object.assign(rec, { defaultHourlyRate: c.defaultHourlyRate ?? null, defaultOtRate: c.defaultOtRate ?? null, defaultShabbatRate: c.defaultShabbatRate ?? null });
+    // A client saved before a field existed: what the window left as it was is not
+    // added (nothing changed, nothing saved) — an empty field it never had (the
+    // contact and contract fields, the map link…), its one address line not split
+    // into street / house / city, the default radius.
+    if (editing) {
+      const r = rec as Record<string, unknown>, old = c as Record<string, unknown>;
+      for (const k of Object.keys(r)) if (old[k] == null && (r[k] === '' || r[k] == null)) delete r[k];
+      if (c.street == null && c.house == null && c.city == null && rec.address === String(c.address || '').trim()) {
+        delete r.street; delete r.house; delete r.city;
+      }
+      if (c.radius == null && rec.radius === 100) delete r.radius;
+    }
     api.commitClient(editId, rec);
   };
   React.useEffect(() => {

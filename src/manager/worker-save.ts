@@ -20,7 +20,9 @@ export async function saveWorker(api: ManagerBridge, o: {
 }): Promise<void> {
   const { values, sig } = o.state;
   let editId = o.editId;
-  const close = () => api.closeModal('workerOverlay');
+  // Every way out of the window also drops the rescan marker: a marker left behind would make a later
+  // plain edit of that worker store whatever scan is then in memory (another worker's) on it.
+  const close = () => { api.setRescanned(null); api.closeModal('workerOverlay'); };
   const name = (String(values.docGiven || '').trim() + ' ' + String(values.docSurname || '').trim()).trim();
   if (!name) {
     if (o.auto) {

@@ -8,7 +8,7 @@
 // by 10. A tap outside or Escape closes it (the page's closeBell).
 import * as React from 'react';
 import {
-  IconBell, IconBrandWhatsapp, IconCircleCheck, IconClockHour4, IconClockOff, IconFileCertificate, IconId, IconIdBadge2, IconPhone,
+  IconBell, IconBrandWhatsapp, IconCircleCheck, IconClockHour4, IconClockOff, IconFileCertificate, IconId, IconIdBadge2, IconPhone, IconScan,
 } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -22,6 +22,7 @@ export type BellItem = {
 const ICONS: Record<string, typeof IconBell> = {
   'ti-id': IconId, 'ti-id-badge-2': IconIdBadge2, 'ti-file-certificate': IconFileCertificate, 'ti-clock-off': IconClockOff,
   'ti-clock-hour-4': IconClockHour4, 'ti-circle-check': IconCircleCheck, 'ti-phone': IconPhone, 'ti-brand-whatsapp': IconBrandWhatsapp,
+  'ti-scan': IconScan,
 };
 const COLOR: Record<string, string> = { red: 'var(--bad)', amber: 'var(--warn)', blue: 'var(--info)', green: 'var(--ok)' };
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

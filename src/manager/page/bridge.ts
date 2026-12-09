@@ -16,7 +16,7 @@ import { canChange, hasEditPay, hasPermission, hrPayOnly, isAccTab, isFirmAdminS
 import { isDailyPay, localYMD, salaryPeriodKey, wOwnRate } from '../logic/pay';
 import { getSundayOfWeek, loadXlsx } from '../logic/util';
 import { csvText } from '../../lib/utils';
-import { hasBillRate } from '../accounting';
+import { hasBillRate } from '../accounting-core';
 import { editedPunchTs, punchDate } from '../logic/punches';
 import { autoSave, latestHoursBatch } from '../data/store';
 import { fsTenantId, getSession, gsAuth } from '../data/session';
@@ -353,7 +353,7 @@ provideBridge({
     catch(e: any){ return {error:'Network error'}; }
   },
   loadFirms:()=>loadFirms(),
-  openFirm:(id?: any)=>switchToTenant(id),
+  openFirm:(id?: any)=>{ void switchToTenant(id); },
   setFirmsActive:(ids?: any,active?: any)=>setTenantsActive(ids,active),
   deleteFirms:(ids?: any)=>deleteTenantsNow(ids),
   openFirmWindow:(mode?: any,id?: any)=>{ if(mode==='create') openCreateFirmForm(); else if(mode==='mine') openMyFirmForm(); else openEditFirmForm(id); },
@@ -582,7 +582,7 @@ function workerHeadOf(w?: any){
 // (user request 2026-10-11). Rates already set in them still count in pay
 // and commission (effectiveRates, w.supplierRates); true shows them again.
 // ── Accounting (stage 6e): the tab is React (src/manager/Accounting.tsx, the
-// root #accountingRoot) and its figures are src/manager/accounting.ts, which
+// root #accountingRoot) and its figures are src/manager/accounting-core.ts, which
 // the React pieces hand the page as window.ManagerAcc. The period
 // (accPeriod), the data, the server calls (hours approvals, pending batches)
 // and the pay window's save stay here; these wrappers keep the old names for

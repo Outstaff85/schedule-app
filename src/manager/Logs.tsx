@@ -80,7 +80,7 @@ function TimingKinds({ sum }: { sum: ReturnType<typeof timingsSummary> }) {
   const [open, setOpen] = React.useState<string | null>(null);
   const top = Math.max(...sum.map(x => x.p90 ?? 0), 1);
   return (
-    <div data-testid="timing-kinds-plate" className="overflow-hidden rounded-[14px] border border-white/10" style={{ background: 'var(--plate-grad)', boxShadow: 'var(--shadow-plate)' }}>
+    <div data-testid="timing-kinds-plate" className="overflow-hidden rounded-[14px] border border-white/10 bg-plate">
       <PagedList items={sum} render={(x, i) => (
         <button key={x.kind} type="button" data-testid="timing-kind" aria-expanded={x.steps.length ? open === x.kind : undefined}
           className={cn('grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2.5 gap-y-1 px-3 py-2 text-left', i > 0 && 'border-t border-white/10')}

@@ -20,6 +20,14 @@ for(const [n, v] of light){
   if(!m) errs.push(`og.css: light token --${n} missing`);
   else if(norm(m[1]) !== norm(v)) errs.push(`og.css: light --${n} is ${m[1].trim()}, tokens.json says ${v}`);
 }
+// Plates cast no shadow on the background (owner, 2026-12-09): --shadow-plate
+// holds only inset parts (the line of light on the top edge), in both themes.
+{
+  const sp = t.shadow.tokens.find(x => x.name === 'shadow-plate');
+  if(!sp) errs.push('tokens.json: shadow-plate missing');
+  else for(const v of [sp.value, sp.light].filter(Boolean))
+    for(const part of v.split(/,(?![^(]*\))/)) if(!/^\s*inset\b/.test(part)) errs.push(`tokens.json: shadow-plate has an outer shadow (${part.trim()}) — plates cast no shadow`);
+}
 for(const [n, v] of toks){
   const m = root.match(new RegExp('--' + n.replace(/[-]/g, '\\-') + '\\s*:\\s*([^;]+);'));
   if(!m) errs.push(`og.css: token --${n} missing`);

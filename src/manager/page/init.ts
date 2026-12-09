@@ -21,7 +21,7 @@ import { setSaveStatus } from './wiring';
 import { applyNavPermissions, switchTab } from './nav';
 import { renderAccounting } from './bridge';
 import { showToast } from '../toast';
-import { setFrame } from '../frame';
+import { setFrame } from '../frame-core';
 Object.defineProperties(window, {
   "installApp": {get: () => installApp, configurable: true},
 });

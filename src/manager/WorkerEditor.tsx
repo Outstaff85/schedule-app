@@ -37,7 +37,7 @@ import { PagedList } from '@/components/shared/paged-list';
 import type { Child, DayShift, EditorInfo, ManagerBridge, ScanHit, WorkerRecord } from './bridge';
 import { NoticeChipsAll, initials } from './worker-head';
 import { Line, TodayPin } from './pieces';
-import { hoursShort } from './today';
+import { hoursShort } from './today-core';
 import {
   DAYS_EN, DAYS_HE, HEALTH_FUND_LABELS, JOB_TYPES, INCOME_LABELS, MARITAL_LABELS, OTHER_INCOME_LABELS, SCAN_FIELDS, SEX_LABELS, SPOUSE_INCOME_LABELS,
   WORKER_DOC_TYPES, contractTerms, fmtDMY, formOf, type FormKey, type WorkerForm,

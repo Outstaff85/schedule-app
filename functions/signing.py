@@ -62,6 +62,7 @@ E_NO_FIRM = "No firm"
 E_NO_RIGHT = "No rights to workers"
 E_DATE = "Only a login with the right \"Set the signing date\" sets the signing date — send it again without a date"
 E_PAY = "This login may not see pay — the contract has pay marks; send it from a login that sees pay"
+E_PAY_VIEW = "This login may not see pay — the contract has pay in it"
 E_NO_WORKER = "Worker not found"
 E_NO_TEMPLATE = "Template not found"
 E_NO_REQUEST = "Nothing to sign"
@@ -600,8 +601,24 @@ def run(db, bucket, claims, body, build101, server_time=None):
             return {"error": E_SIGNED}
         return {"ok": True}
 
+    # the contract with pay in it only for a login that sees pay (as worker_docs' get_signed / get_file): the view's PDF,
+    # and the build's answer without the file's path
+    hide_pay = str(body.get("which") or "") == "contract" and holds_pay(req) and not may_see_pay(claims)
+    if hide_pay and action == "view":
+        return {"error": E_PAY_VIEW}
     worker = _worker(db, tenant, req["workerId"]) or {}
-    return _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time)
+    out = _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time)
+    if hide_pay and action == "build" and isinstance(out.get("part"), dict):
+        out = dict(out, part={k: v for k, v in out["part"].items() if k != "path"})
+    return out
+
+
+def holds_pay(req):
+    """Whether a request's contract prints pay: a pay mark with a value (what `send` checks), or a signed one whose
+    `printPay` is not False (an older request without it counts as holding pay — worker_docs' rule)."""
+    if any((req.get("values") or {}).get(m) for m in PAY_MARKS):
+        return True
+    return req.get("status") in ("signing", "signed") and req.get("printPay") is not False
 
 
 def run_worker(db, bucket, body, build101, server_time=None, finder=None):

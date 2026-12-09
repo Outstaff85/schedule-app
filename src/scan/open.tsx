@@ -9,6 +9,7 @@ import { adoptLanguage } from '@/lib/i18n';
 import type { ReadFn, ScannedPage } from './Scanner';
 import { imagesToPdf, jpegSize } from './pdf';
 import { bridge, hasBridge } from '../manager/bridge';
+import { getSession } from '../manager/data/session';
 
 let root: Root | null = null;
 let seq = 0;
@@ -31,15 +32,19 @@ export async function openScanner(opts: { initial?: ScannedPage[]; read?: ReadFn
     root = createRoot(el);
   }
   const key = ++seq;
+  // the batches kept on this device belong to this login in this firm (store.ts)
+  const s = getSession();
+  const owner = s ? s.uid + '|' + (s.viewingTenantId || s.tenantId || '') : '';
   return new Promise(resolve => {
     let settled = false;
     const end = (pages: ScannedPage[] | null) => {
       if (settled) return;
       settled = true;
-      root!.render(<React.StrictMode><TooltipProvider><Scanner key={key} open={false} onDone={() => {}} onClose={() => {}} /></TooltipProvider></React.StrictMode>);
+      // the same owner as it closes: its batches' last save (on the change of open) stays this login's and firm's
+      root!.render(<React.StrictMode><TooltipProvider><Scanner key={key} open={false} owner={owner} onDone={() => {}} onClose={() => {}} /></TooltipProvider></React.StrictMode>);
       resolve(pages);
     };
-    root!.render(<React.StrictMode><TooltipProvider><Scanner key={key} open initial={opts.initial} read={opts.read} workerId={opts.workerId} superAdmin={!!api?.admin().isSuper} onDone={p => end(p)} onClose={() => end(null)} /></TooltipProvider></React.StrictMode>);
+    root!.render(<React.StrictMode><TooltipProvider><Scanner key={key} open initial={opts.initial} read={opts.read} workerId={opts.workerId} owner={owner} superAdmin={!!api?.admin().isSuper} onDone={p => end(p)} onClose={() => end(null)} /></TooltipProvider></React.StrictMode>);
   });
 }
 

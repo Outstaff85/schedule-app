@@ -55,7 +55,7 @@
   --shadow-glass:0 8px 24px rgba(0,0,0,0.25);
   --shadow-pop:0 16px 40px rgba(0,0,0,0.45);
   --shadow-uline:0 0 10px rgba(34,211,238,0.55), 0 0 4px rgba(244,114,182,0.5);
-  --shadow-plate:inset 0 1px 0 rgba(255,255,255,0.10), 0 8px 20px rgba(0,0,0,0.35);
+  --shadow-plate:inset 0 1px 0 rgba(255,255,255,0.10);
   --font-sans:"DM Sans", "Heebo", Arial, sans-serif;
   --font-mono:"DM Mono", ui-monospace, monospace;
 }
@@ -96,7 +96,7 @@
   --shadow-glass:0 8px 24px rgba(20,24,40,0.10);
   --shadow-pop:0 16px 40px rgba(20,24,40,0.18);
   --shadow-uline:0 0 8px rgba(8,145,178,0.35), 0 0 3px rgba(219,39,119,0.3);
-  --shadow-plate:inset 0 1px 0 rgba(255,255,255,0.9), 0 6px 16px rgba(20,24,40,0.10);
+  --shadow-plate:inset 0 1px 0 rgba(255,255,255,0.9);
 }
 /* tokens:end */
 /* ── Odinson Glass foundation (docs/redesign.md): the ground, glass, plates,
@@ -121,7 +121,7 @@
 :root[data-theme="light"] .gbtn::before{box-shadow:var(--shadow-uline);}
 html{background:var(--ground);}
 /* Plates and windows: a soft gradient (plate-top → plate-bottom) over the solid --plate, a line of light on
-   the top edge and a soft shadow (--shadow-plate); windows the same gradient from the top down. */
+   the top edge (--shadow-plate; no shadow under them, owner 2026-12-09); windows the same gradient from the top down. */
 :root{--plate-grad:linear-gradient(135deg,var(--plate-top),var(--plate-bottom));--sheet-grad:linear-gradient(180deg,var(--plate-top) 0,var(--plate-bottom) 60%);}
 .bg-plate,.bg-card{background-image:var(--plate-grad);}
 body{background:transparent;}

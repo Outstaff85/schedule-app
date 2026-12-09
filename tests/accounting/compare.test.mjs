@@ -1,6 +1,6 @@
-// Accounting: the old page's figures vs src/manager/accounting.ts (docs/tests.md → Accounting).
+// Accounting: the old page's figures vs src/manager/accounting-core.ts (docs/tests.md → Accounting).
 // The old code (tests/accounting/legacy.mjs, the Accounting tab of
-// schedule-manager.html before stage 6e — never edited) and accounting.ts
+// schedule-manager.html before stage 6e — never edited) and accounting-core.ts
 // (bundled here in memory with Vite, exactly what assets/manager.js carries)
 // run on the same generated months inside one vm with a fixed clock, both on
 // payroll.js, and every figure the tab shows or exports must be identical:
@@ -34,12 +34,12 @@ function run(label, fn) {
   catch (e) { failed++; console.log((process.env.GITHUB_ACTIONS ? '::error::' : '') + `FAIL ${label}: ${e.message.split('\n').slice(0, 6).join(' | ')}`); }
 }
 
-// accounting.ts → one IIFE with the global ManagerAcc (payroll.ts bundled in, the same source as payroll.js).
+// accounting-core.ts → one IIFE with the global ManagerAcc (payroll.ts bundled in, the same source as payroll.js).
 const res = await build({
   configFile: false, root: ROOT, logLevel: 'silent', publicDir: false,
   resolve: { alias: { '@': path.join(ROOT, 'src') } },
   build: { write: false, minify: false, emptyOutDir: false, target: 'es2019',
-    lib: { entry: path.join(ROOT, 'src/manager/accounting.ts'), formats: ['iife'], name: 'ManagerAcc', fileName: () => 'acc.js' } },
+    lib: { entry: path.join(ROOT, 'src/manager/accounting-core.ts'), formats: ['iife'], name: 'ManagerAcc', fileName: () => 'acc.js' } },
 });
 const accCode = (Array.isArray(res) ? res : [res]).flatMap(r => r.output).find(o => o.type === 'chunk').code;
 

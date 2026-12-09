@@ -4,7 +4,7 @@ A supplier (a staffing agency) and a client of the firm (a site where its worker
 
 ## What both share
 
-- **The gate.** After the sign-in the manager page's gate runs `startPortal` (`src/manager/page/gate.ts`) instead of the app's start — no firm data is loaded. It writes the role's session key (`supplierPortal_session` / `clientPortal_session`), checks the Firebase sign-in (`loadFirestoreBackend().currentUser()`; gone or another user's → the sign-in), reads the login's flat rights from the ID token (`rights()`, claim `rt`) and gives the frame the role's tabs (`portalTabs(role, rights)`, `src/manager/portal.ts`).
+- **The gate.** After the sign-in the manager page's gate runs `startPortal` (`src/manager/page/gate.ts`) instead of the app's start — no firm data is loaded. It writes the role's session key (`supplierPortal_session` / `clientPortal_session`), checks the Firebase sign-in (`loadFirestoreBackend().currentUser()`; gone or another user's → the sign-in), reads the login's flat rights from the ID token (`rights()`, claim `rt`) and gives the frame the role's tabs (`portalTabs(role, rights)`, `src/manager/portal-core.ts`).
 - **The view.** `PortalView` (`src/manager/Portal.tsx`) draws the open tab into the page's `#sectionPortal` (`switchTab` and `render()` draw only that while a supplier or client is signed in, `nav.ts`); a session error in a reply signs out. A reload opens the first tab.
 - **The frame** is the manager app's: the side menu / bottom bar with the role's tabs, the Language button (the pick kept on the device and the account) and the account menu (the person's name, the firm · supplier or client, the theme, **Sign out** → both sessions and the Firebase sign-in end, the sign-in opens).
 - **`/supplier` and `/client`** (`supplier-portal.html`, `client-portal.html`, small static pages kept for bookmarks and installed apps) only send to `/schedule-manager.html`; a session key kept from the old portals is taken over by the gate (`adoptPortalSession`; `clearPortalSessions` at sign-out).
@@ -18,7 +18,7 @@ Forms on React Hook Form + Zod, the pay table on TanStack Table (the Data Table)
 
 | File | What |
 |---|---|
-| `src/manager/portal.ts` | the frame tabs of a supplier / client (`portalTabs`), the frame tab → screen map (`SUPPLIER_VIEWS`), the session keys |
+| `src/manager/portal-core.ts` | the frame tabs of a supplier / client (`portalTabs`), the frame tab → screen map (`SUPPLIER_VIEWS`), the session keys |
 | `src/manager/Portal.tsx` | `PortalView`: the open tab drawn with the screens below (`QueryClientProvider`, `Toaster`), the `hours` function's `call` for the Hours tab |
 | `src/manager/page/gate.ts` | `startPortal` (the gate for a supplier / client), `adoptPortalSession`, `clearPortalSessions` |
 | `src/supplier/api.ts` | the session key, `supplierCall`, the data shapes, the TanStack Query reads (`useSupplierData`, `useSentHours`, `refreshData`), `lastEntryFor`, `clientName` |
@@ -88,6 +88,6 @@ A client login reviews its workers' hours, with one tab, **Hours**. A client mus
 
 ### In the manager app
 
-- **The gate.** One login page for every role: after the sign-in the manager page's gate runs `startPortal` (`src/manager/page/gate.ts`) instead of the app's start — no firm data is loaded. It writes the client's session key `clientPortal_session` = `{uid, role:'client', tenantId, clientId, username, rights}` (the gate clears a client or supplier session that has no `rights` array — signed in before the flat rights; `gateApp`, `gate.ts`), checks the Firebase sign-in (`loadFirestoreBackend().currentUser()`; gone or another user's → the sign-in), and gives the frame one tab, Hours (`portalTabs`, `src/manager/portal.ts`).
+- **The gate.** One login page for every role: after the sign-in the manager page's gate runs `startPortal` (`src/manager/page/gate.ts`) instead of the app's start — no firm data is loaded. It writes the client's session key `clientPortal_session` = `{uid, role:'client', tenantId, clientId, username, rights}` (the gate clears a client or supplier session that has no `rights` array — signed in before the flat rights; `gateApp`, `gate.ts`), checks the Firebase sign-in (`loadFirestoreBackend().currentUser()`; gone or another user's → the sign-in), and gives the frame one tab, Hours (`portalTabs`, `src/manager/portal-core.ts`).
 - **The tab.** `PortalView` (`src/manager/Portal.tsx`), drawn into the page's `#sectionPortal`: `HoursReview` with its client named on top and `sign={signer: the login's name}` — the approved month is signed with a finger and kept as a PDF with the client's documents ([hours-review.md](hours-review.md) → Signing the month); its `call` posts to the `hours` function with the ID token; a session error in the reply signs out.
 - What a client receives is only the `hours` function's reply for its client (names, shifts at its site, its day entries, when and by whom the month was signed) — the page reads nothing else; `tests/e2e/main.test.js` checks the replies and the page for money, suppliers, GPS, files and tokens, and that no firm data is loaded.

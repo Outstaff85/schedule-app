@@ -176,6 +176,45 @@ def test_rights_rules():
     assert signing.run(Db(), Bucket(), {"role": "supplier", "tenantId": "t1"}, {"action": "list"}, build101) == {"error": signing.E_NO_RIGHT}
 
 
+def test_a_contract_with_pay_is_never_shown_to_a_login_that_does_not_see_pay():
+    db, bucket, t = _setup()
+    # each signed by its id (the sends share a second, so "the worker's latest" is not told apart)
+    sign = lambda rid: signing.run(db, bucket, OWNER, {"action": "sign", "id": rid, "signaturePng": base64.b64encode(PNG).decode()}, build101)
+    view = lambda claims, rid, which: signing.run(db, bucket, claims, {"action": "view", "id": rid, "which": which}, build101)
+    # sent by the owner with pay marks: the staff login without pay gets neither its view nor (below) its signed copy
+    rid = _send(db, bucket, OWNER, t, values={"given": "Avi", "rate": "45", "bank": "Leumi 123"}, printPay=True)["id"]
+    assert view(STAFF_NO_PAY, rid, "contract") == {"error": signing.E_PAY_VIEW}
+    assert view(STAFF_NO_PAY, rid, "form101")["ok"] and view(OWNER, rid, "contract")["ok"]
+    # printPay sent False does not hide the pay marks in the values
+    db.data[("tenants", "t1", "signRequests", rid)]["printPay"] = False
+    assert view(STAFF_NO_PAY, rid, "contract") == {"error": signing.E_PAY_VIEW}
+    f = finder(db)
+    assert sign(rid)["ok"]
+    b = signing.run(db, bucket, STAFF_NO_PAY, {"action": "build", "id": rid, "which": "contract"}, build101)
+    assert b["ok"] and "path" not in b["part"]
+    signing.run(db, bucket, OWNER, {"action": "build", "id": rid, "which": "form101"}, build101)
+    assert db.data[("tenants", "t1", "signRequests", rid)]["status"] == "signed"
+    assert view(STAFF_NO_PAY, rid, "contract") == {"error": signing.E_PAY_VIEW}
+    assert view(STAFF_NO_PAY, rid, "form101")["signed"] and view(OWNER, rid, "contract")["signed"]
+    assert "path" in signing.run(db, bucket, OWNER, {"action": "build", "id": rid, "which": "contract"}, build101)["part"]
+    # a signed contract that printed pay (printPay), with no pay mark in the values, the same
+    rid2 = _send(db, bucket, OWNER, t, printPay=True)["id"]
+    assert view(STAFF_NO_PAY, rid2, "contract")["ok"]  # unsigned and no pay mark: shown
+    assert sign(rid2)["ok"]
+    for which in ("form101", "contract"):
+        signing.run(db, bucket, OWNER, {"action": "build", "id": rid2, "which": which}, build101)
+    assert view(STAFF_NO_PAY, rid2, "contract") == {"error": signing.E_PAY_VIEW}
+    # a contract sent by a login without pay (no pay marks, printPay False): shown to it, before and after the signature
+    rid3 = _send(db, bucket, STAFF_NO_PAY, t, printPay=True)["id"]
+    assert view(STAFF_NO_PAY, rid3, "contract")["ok"]
+    assert sign(rid3)["ok"]
+    for which in ("form101", "contract"):
+        assert "path" in signing.run(db, bucket, STAFF_NO_PAY, {"action": "build", "id": rid3, "which": which}, build101)["part"]
+    assert view(STAFF_NO_PAY, rid3, "contract")["signed"]
+    # the worker's own page is not touched by the rule
+    assert signing.run_worker(db, bucket, {"action": "view", "token": "tok-avi", "which": "contract"}, build101, finder=f)["signed"]
+
+
 def test_the_print_hash_is_kept_with_the_send():
     db, bucket, t = _setup()
     r = _send(db, bucket, STAFF_NO_PAY, t, printHash="abc123", printPay=True)

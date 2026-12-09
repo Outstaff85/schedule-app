@@ -9,7 +9,7 @@ The look the user chose on 2026-10-12 for every page (manager app, supplier port
 ## Ground and colors
 - (Dark theme values; the light theme's are in `tokens.json` → `"light"`, see Light theme below.)
 - Background: deep ground `#10141f` with three soft, wide radial blobs — indigo `rgba(79,70,229,.50)` top left, cyan `rgba(6,182,212,.36)` right, pink `rgba(219,39,119,.34)` bottom.
-- Glass for controls (buttons, tabs, menus, bars, sheets: white 12–28 % fill + backdrop blur, 1px white 28 % edge). Plates for content (their look — fill, light, shadow — comes from the design system's tokens: `--plate-grad`, `--shadow-plate`).
+- Glass for controls (buttons, tabs, menus, bars, sheets: white 12–28 % fill + backdrop blur, 1px white 28 % edge). Plates for content (their look — fill and the line of light on the top edge — comes from the design system's tokens: `--plate-grad`, `--shadow-plate`; no plate, panel or accordion casts a shadow on the background — owner, 2026-12-09: `--shadow-plate` holds only the inset light, and a `Section` panel has no shadow).
 - Status colors: green `#6dd6a0` OK, blue `#4f8ef7` info / night, amber `#f5a623` attention, red `#ff5f6d` problem.
 - Hours and money figures: one soft green `#9fe6c0` (DM Mono), also shift times in an opened Schedule day.
 

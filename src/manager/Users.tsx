@@ -8,7 +8,7 @@
 // window (drawn into the page's #userFormModal) is section plates — Person &
 // login, Rights (the template, which says the role; whose workers; its flat
 // ticks shown, never edited here), HR commission, Own workers — and one Save; "Add workers" (#hrAssignModal) picks an HR's or a supplier's workers.
-// The requests and their rules are in users.ts; the saves of workers (hrId /
+// The requests and their rules are in users-core.ts; the saves of workers (hrId /
 // supplierId) and the server calls go through the page (ManagerBridge).
 import * as React from 'react';
 import {
@@ -37,11 +37,11 @@ import { undoDelete } from '@/components/shared/undo';
 import type { AdminSnapshot, AssignTeam, ManagerBridge, TeamWorker, UserPreset, UserWindowInfo } from './bridge';
 import { EditorHead, Field, RateInput } from './ClientEditor';
 import { useTapOpen } from './Clients';
-import { moneyShort } from './clients';
+import { moneyShort } from './clients-core';
 import {
   createBody, formOf, formParts, formProblem, isAdminRole, newForm, ROLE_LABELS, roleColor, sortUsers, UNSELECTABLE,
   updateBody, withTemplate, withOwn, flipOwn, type FormRole, type UserForm, type UserRow,
-} from './users';
+} from './users-core';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   capReason, loadTemplates, ownOf, RIGHT_ACTIONS, RIGHT_CAPS, RIGHT_HINTS, RIGHT_LABELS, RIGHT_SHOWN, RIGHT_TABS, rightsMatrix, rightsOf, templateBody, templateForm,
@@ -254,19 +254,31 @@ function RightsTable({ list, isSuper, api }: { list: PermTemplate[]; isSuper: bo
   const rows = rightsMatrix(view);
   const changed = Object.keys(edits);
   const flip = (t: PermTemplate, key: string) => setEdits(e => ({ ...e, [t.id]: toggleRight(e[t.id] || templateForm(t), key) }));
+  // A template saved before a later one fails leaves the edits and the list is read again all the same, so Undo
+  // changes and a second Save start from the server's state and never send a saved template twice.
   const save = async () => {
     setBusy(true);
     let n = 0;
+    const done: string[] = [];
     try {
       for (const id of changed) {
         const j = await api.adminCall(templateBody(edits[id]));
-        if (!j || j.error) { api.toast(tr(String(j?.error || '')) || tr('Save failed')); return; }
+        if (!j || j.error) {
+          const err = tr(String(j?.error || '')) || tr('Save failed');
+          api.toast(done.length ? err + ' · ' + tr('{0} of {1} templates saved', { 0: done.length, 1: changed.length }) : err);
+          return;
+        }
+        done.push(id);
         n += Number(j?.updated || 0);
       }
       api.toast(n ? tr('Template saved · {0} logins sign in again with the new rights', { 0: n }) : tr('Template saved'));
-      setEdits({});
-      await Promise.all([loadTemplates(api.adminCall), api.loadUsers()]);
-    } finally { setBusy(false); }
+    } finally {
+      if (done.length) {
+        setEdits(e => { const r = { ...e }; for (const id of done) delete r[id]; return r; });
+        try { await Promise.all([loadTemplates(api.adminCall), api.loadUsers()]); } catch { /* the list stays as it was */ }
+      }
+      setBusy(false);
+    }
   };
   return (
     <div className="mt-3" data-testid="rights-table" data-folded={folded ? '1' : undefined}>
