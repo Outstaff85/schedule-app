@@ -8,7 +8,6 @@ the ONNX parity...) then always run in CI. Without it (a PC with only the functi
 In CI the tests run on 4 workers (pytest-xdist); the files that may use the emulators stay together on one (_uses_emulator)."""
 import importlib
 import os
-import re
 
 import pytest
 
@@ -33,18 +32,12 @@ if os.environ.get("SCAN_TRAIN_FULL") == "1":
     pytest.importorskip = strict_importorskip
 
 
-# The files that may reach the shared emulators (and wipe them) run on one worker, one after another, when the tests run
-# in parallel (CI: pytest -n 4 --dist loadgroup, pytest-xdist): any file that imports another test file, the Admin SDK
-# or Firestore, or loads functions/main.py — found by its text, so a new such file is never left out. Without -n the
-# mark changes nothing.
-_EMULATOR_HINT = re.compile(r"^(from|import) test_|firebase_admin|google\.cloud import firestore|FIRESTORE_EMULATOR|functions_main", re.M)
-_emulator_files = {}
-
-
+# In parallel (CI: pytest -n 4 --dist loadgroup, pytest-xdist) only the scanner-training checks (test_scan_train_*: no
+# emulator, no server code — and the heaviest) spread over the workers; every other file may reach the shared emulators
+# (directly, or through the server code it imports, which wipes and writes them), so they run on one worker, one after
+# another, as without -n. Without -n the mark changes nothing.
 def _uses_emulator(path):
-    if path not in _emulator_files:
-        _emulator_files[path] = bool(_EMULATOR_HINT.search(path.read_text(encoding="utf-8", errors="replace")))
-    return _emulator_files[path]
+    return not path.name.startswith("test_scan_train_")
 
 
 @pytest.hookimpl(tryfirst=True)   # before xdist's own hook, which reads the group marks into the test ids
