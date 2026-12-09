@@ -275,16 +275,19 @@ def test_the_hard_repeat_gives_way_so_the_real_share_stays_under_the_cap():
     assert meta["realRepeat"] == 1 and 1 < meta["hardRepeatUsed"]["real"] < 50 and meta["realShare"] <= mix.REAL_CAP + 1e-9
 
 
-def test_a_hard_pool_holding_an_exam_id_or_a_picture_like_an_exam_one_is_refused(tmp_path, heldout, no_qa):
+def test_a_hard_pool_holding_an_exam_id_or_a_picture_like_an_exam_one_loses_those_rows(tmp_path, heldout, no_qa):
     cv2 = pytest.importorskip("cv2")
     np = pytest.importorskip("numpy")
     rows = [_row(i) for i in range(4)] + [_row(9, split="exam", key="g:exam")]
     folder = _index(tmp_path, rows)
-    pool = _pool(tmp_path / "pool.jsonl", [{"kind": "real", "model": "edges", "id": "att-9-0", "key": "g:other"}])
-    with pytest.raises(SystemExit, match="exam example"):
-        mix.main("edges", folder, None, seed=1, out=tmp_path / "m", work=tmp_path, hard=pool)
-    assert not (tmp_path / "m" / "mix.json").exists()
-    # a training picture that looks like an exam one (the same photo under another id): refused by its pHash
+    pool = _pool(tmp_path / "pool.jsonl", [{"kind": "real", "model": "edges", "id": "att-9-0", "key": "g:other"},
+                                           {"kind": "real", "model": "edges", "id": "att-2-0", "key": "g:2"}])
+    mix.main("edges", folder, None, seed=1, out=tmp_path / "m", work=tmp_path, hard=pool)
+    meta = json.loads((tmp_path / "m" / "mix.json").read_text(encoding="utf-8"))
+    assert meta["hard"]["droppedForExam"] == {"examExample": 1, "likeExam": 0} and meta["hard"]["real"] == 1
+    lines = [json.loads(x) for x in (tmp_path / "m" / "train.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert not any(str(r.get("id")).startswith("att-9") for r in lines)
+    # a training picture that looks like an exam one (the same photo under another id): left out by its pHash
     pic = (np.random.default_rng(3).random((240, 320, 3)) * 255).astype("uint8")
     pic = cv2.GaussianBlur(pic, (0, 0), 6)
     (folder / "img").mkdir(exist_ok=True)
@@ -292,9 +295,9 @@ def test_a_hard_pool_holding_an_exam_id_or_a_picture_like_an_exam_one_is_refused
     twin = tmp_path / "twin.jpg"
     cv2.imwrite(str(twin), pic)
     _pool(pool, [{"kind": "real", "model": "edges", "id": "att-1-0", "key": "g:1", "file": str(twin)}])
-    with pytest.raises(SystemExit, match="like an exam one"):
-        mix.main("edges", folder, None, seed=1, out=tmp_path / "m", work=tmp_path, hard=pool)
-    assert not (tmp_path / "m" / "mix.json").exists()
+    mix.main("edges", folder, None, seed=1, out=tmp_path / "m2", work=tmp_path, hard=pool)
+    meta = json.loads((tmp_path / "m2" / "mix.json").read_text(encoding="utf-8"))
+    assert meta["hard"]["droppedForExam"] == {"examExample": 0, "likeExam": 1} and meta["hard"]["real"] == 0
 
 
 # ---------- the made-up select set (gen build --split select, --select-run) ----------
