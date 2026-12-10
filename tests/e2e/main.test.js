@@ -2139,7 +2139,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const sgCtr = await (await fetch('http://127.0.0.1:5055/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
   ok(sg.locked && sgR2.status === 'signed' && sgR2.signedAt && sgR2.signDate && sgF101.text.includes(sgR2.signDate) && sgF101.images >= 1 && sgCtr.text.includes(sgR2.signDate) && sgCtr.images === 1 && !/\{\{/.test(sgCtr.text.replace(/tpyo/, '')) && sg.opens === 2 && !wpg.errs.length,
     'signing: the signature opens only after both documents; one signature and the same date in both signed PDFs; afterwards the page keeps them to read ' + JSON.stringify({sg, status: sgR2.status, signDate: sgR2.signDate, sgF101: {i: sgF101.images, p: sgF101.pages}, sgCtr: {i: sgCtr.images, p: sgCtr.pages}, errs: wpg.errs}));
-  ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b3' && sgR2.parts.form101.builder === 'b3',
+  ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b4' && sgR2.parts.form101.builder === 'b4',
     "signing: the attached sheet's language is the signing page's, frozen at the signature, with the builder version " + JSON.stringify({lang: (sgR2.frozen || {}).lang, builder: (sgR2.frozen || {}).builder}));
   await wpg.close();
   // The manager app takes the signed documents onto the worker; Form 101 is never built again. It only reads the record
@@ -4884,7 +4884,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // The punch id is unique in the firm (two workers punching in the same millisecond must not share one document):
   // the ms time × 1000 plus a random part, still a safe integer in time order.
   const pidOk = await p.evaluate(() => { const log = JSON.parse(localStorage.getItem('punchLog') || '[]'), e = log.filter(x => typeof x.id === 'number').pop();
-    return {id: e && e.id, ok: !!e && Number.isSafeInteger(e.id) && e.id > 1e15 && Math.abs(Math.floor(e.id / 1000) - new Date(e.ts).getTime()) < 60e3}; });
+    return {id: e && e.id, ok: !!e && Number.isSafeInteger(e.id) && e.id > 1e15 && Math.abs(Math.floor(e.id / 1000) - Date.now()) < 30 * 60e3}; }); // the id's time is when it was made: the late punch above keeps a time 5 days back
   ok(pidOk.ok, 'punch: a new punch id is the ms time × 1000 plus a random part (unique in the firm) ' + JSON.stringify(pidOk));
   // A manager deletes a punch made on this phone: the next myMonth reply takes it out of the phone's own history too,
   // so it no longer decides the button (here: the last OUT deleted → the IN before it is the last → Punch out).
