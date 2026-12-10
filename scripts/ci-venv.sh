@@ -2,7 +2,9 @@
 # The tests' Python (docs/tests.md → The runner on the PC): one venv per set of requirements, kept between runs in
 # ~/.ci-venvs/<hash> (on the PC; a GitHub machine starts empty and builds it), made once even when two jobs ask at the
 # same time (flock); a venv not marked whole is made again. Prints PYTHON=<its python> into $GITHUB_ENV.
-# keep this list equal to deploy-functions.yml's test venv (it runs tests/auth before deploying)
+# deploy-functions.yml's test venv holds only the first two pip calls' packages (less pytest-xdist and the OpenCV / onnx
+# extras): it runs tests/auth before deploying without the scanner's training checks (test_scan_train_*), so a package
+# a server test needs goes into both lists
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 key="$( (python -V; cat "$ROOT/functions/requirements.lock" "$ROOT/functions-auth/requirements.txt" "$ROOT/scripts/scan-train/requirements-synth.txt" "$0") | sha256sum | cut -c1-16)"

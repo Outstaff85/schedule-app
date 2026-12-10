@@ -19,11 +19,29 @@ const { chromium } = require('playwright');
 const ROOT = path.join(__dirname, '..', '..');
 const DIST = path.join(ROOT, 'dist');
 const OUT = process.env.E2E_OUT || path.join(__dirname, 'out');
-const BASE = 'http://127.0.0.1:8766/next';
+// its own server's port: the usual one, or a parallel run's (ports.js, parallel.sh)
+const { NEXT, NEXT_URL } = require('./ports');
+const BASE = NEXT_URL + '/next';
 const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.json': 'application/json' };
 let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c){ fails++; if (process.env.GITHUB_ACTIONS) console.log('::error::' + String(m).replace(/\r?\n/g, ' ').slice(0, 900)); } };
+// A fixed pause is used only where a check proves that nothing happened within that time (each one says so);
+// everything else waits for its condition with until() / settled() / waitForFunction.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Polls `check` until it gives a truthy value or `ms` pass, and returns its last value: the ok() after it
+// reports the state either way, so a slow machine waits longer instead of failing, and a real failure still fails.
+async function until(check, ms = 5000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    let v; try { v = await check(); } catch { v = undefined; }
+    if (v || Date.now() >= end) return v;
+    await sleep(50);
+  }
+}
+// Every finite animation and transition under `sel` (a window opening, a photo growing) has finished;
+// endless ones (a spinner) are left out, or this would never end.
+const settled = (p, sel) => p.evaluate(sel => Promise.all([...document.querySelectorAll(sel)].flatMap(e => e.getAnimations({ subtree: true }))
+  .filter(a => a.effect && a.effect.getComputedTiming().endTime !== Infinity).map(a => a.finished.catch(() => {}))), sel);
 
 if (!fs.existsSync(path.join(DIST, 'next', 'index.html'))) { console.log('dist/next/index.html is missing: run `npm run build` at the repo root first'); process.exit(1); }
 fs.mkdirSync(OUT, { recursive: true });
@@ -107,43 +125,62 @@ async function computer(browser) {
   // (the old pages' renderPagedList rules): a scroll by script loads nothing, a wheel up neither
   const more = p.locator('[data-slot=paged-more]');
   ok(/Show more \(4 left\)/.test(await more.innerText()), 'next: the list ends with "Show more (4 left)"');
+  // a pause on purpose: nothing may load within it (a check that nothing happened)
   await more.scrollIntoViewIfNeeded(); await sleep(400);
   ok(await plates() === 10, 'next: a scroll that no user input started loads nothing');
   const box = await more.boundingBox();
   await p.mouse.move(box.x + 20, box.y - 40);
+  // a pause on purpose: nothing may load within it (a check that nothing happened)
   await p.mouse.wheel(0, -60); await sleep(400);
   ok(await plates() === 10, 'next: a wheel up never loads, even with the row in view');
-  await p.mouse.wheel(0, 60); await sleep(500);
+  // the control for the two pauses above: the same row does load on a wheel down
+  await p.mouse.wheel(0, 60);
+  await until(async () => await plates() === 14 && await more.count() === 0);
   ok(await plates() === 14 && await more.count() === 0, 'next: a wheel down with the row in view loads the next page');
-  await p.evaluate(() => window.scrollTo(0, 0)); await sleep(200);
-  await p.click('[data-testid=plate-w0] .og-plate', { position: { x: 60, y: 20 } }); await sleep(400);
+  await p.evaluate(() => window.scrollTo(0, 0)); await p.waitForFunction(() => window.scrollY === 0);
+  await p.click('[data-testid=plate-w0] .og-plate', { position: { x: 60, y: 20 } });
+  await until(async () => /Overtime/.test(await p.locator('[data-testid=plate-w0]').innerText()));
   ok(/Overtime/.test(await p.locator('[data-testid=plate-w0]').innerText()), 'next: a tap on a plate opens its details');
-  await p.dblclick('[data-testid=plate-w1] .og-plate', { position: { x: 60, y: 20 } }); await sleep(400);
+  await p.dblclick('[data-testid=plate-w1] .og-plate', { position: { x: 60, y: 20 } });
+  await until(async () => /Edit worker/.test(await p.locator('[data-testid=window]').innerText()));
+  // the opening animation ends first (a tap during it is not a tap on the backdrop yet)
+  await settled(p, '[data-testid=window]');
   const editKind = await p.locator('[data-testid=window]').getAttribute('data-kind').catch(() => null);
   ok(editKind === 'dialog' && /Edit worker/.test(await p.locator('[data-testid=window]').innerText()), 'next: a double click opens the edit window, a centred Dialog on a computer');
   ok(await p.locator('[data-testid=window] button', { hasText: /^(Close|Cancel|✕|×)$/ }).count() === 0 && await p.locator('[data-testid=window] [data-slot=dialog-close]').count() === 0, 'next: a window has no ✕ and no Cancel');
-  await p.mouse.click(20, 880); await sleep(400);
+  await p.mouse.click(20, 880);
+  await until(async () => !(await visible(p, '[data-testid=window]')));
   ok(!(await visible(p, '[data-testid=window]')), 'next: a tap on the backdrop closes the window');
-  await p.click('[data-testid=plate-w2] button[aria-label=Actions]'); await sleep(250);
+  await p.click('[data-testid=plate-w2] button[aria-label=Actions]');
+  await until(async () => await p.locator('[role=menuitem]').count() >= 3);
+  await settled(p, '[role=menu]');
   const items = await p.locator('[role=menuitem]').allInnerTexts();
   const delColor = await p.locator('[role=menuitem]').last().evaluate(el => getComputedStyle(el).color);
   ok(items.map(s => s.trim()).join() === 'Edit,Open card,Delete' && delColor === 'rgb(255, 209, 214)', 'next: ⋮ holds the actions, Delete last in red-soft ' + JSON.stringify({ items, delColor }));
-  await p.locator('[role=menuitem]').last().click(); await sleep(500);
-  ok(await p.locator('[data-testid=plate-w2]').count() === 0 && /Andrei Popescu deleted/.test(await p.locator('[data-testid=undo-snack]').innerText()), 'next: Delete never asks — the plate goes and the Undo snack shows');
-  await p.click('[data-testid=undo-snack] .og-snack-u'); await sleep(400);
-  ok(await p.locator('[data-testid=plate-w2]').count() === 1 && !(await visible(p, '[data-testid=undo-snack]')), 'next: Undo brings the plate back');
+  await p.locator('[role=menuitem]').last().click();
+  const deleted = async () => await p.locator('[data-testid=plate-w2]').count() === 0 && /Andrei Popescu deleted/.test(await p.locator('[data-testid=undo-snack]').innerText());
+  await until(deleted);
+  ok(await deleted(), 'next: Delete never asks — the plate goes and the Undo snack shows');
+  await p.click('[data-testid=undo-snack] .og-snack-u');
+  const undone = async () => await p.locator('[data-testid=plate-w2]').count() === 1 && !(await visible(p, '[data-testid=undo-snack]'));
+  await until(undone);
+  ok(await undone(), 'next: Undo brings the plate back');
 
   // Select mode
-  await p.locator('[data-testid=plate-select] button').click(); await sleep(200);
+  await p.locator('[data-testid=plate-select] button').click();
+  await until(async () => (await p.locator('[data-testid=plate-select] button').innerText()).trim() === 'Select all');
   await p.click('[data-testid=plate-w3] .og-plate', { position: { x: 80, y: 20 } });
-  await p.click('[data-testid=plate-w4] .og-plate', { position: { x: 80, y: 20 } }); await sleep(200);
+  await p.click('[data-testid=plate-w4] .og-plate', { position: { x: 80, y: 20 } });
+  await until(async () => /2 selected/.test(await p.locator('[data-testid=select-bar]').innerText()));
   const selText = await p.locator('[data-testid=select-bar]').innerText();
   ok(/2 selected/.test(selText) && await p.locator('[data-testid=plate-w3] .og-plate.on').count() === 1 && await p.locator('[data-testid=plate-w3] button[aria-label=Actions]').count() === 0, 'next: Select — tick boxes, "2 selected", no ⋮ while selecting');
-  await p.locator('[data-testid=select-bar]').getByRole('button', { name: /Delete/ }).click(); await sleep(500);
+  await p.locator('[data-testid=select-bar]').getByRole('button', { name: /Delete/ }).click();
+  await until(async () => /2 workers deleted/.test(await p.locator('[data-testid=undo-snack]').innerText()) && !(await visible(p, '[data-testid=select-bar]')));
   ok(/2 workers deleted/.test(await p.locator('[data-testid=undo-snack]').innerText()) && !(await visible(p, '[data-testid=select-bar]')), 'next: a bulk delete shows "2 workers deleted · Undo" and ends Select');
 
   // figures as a filter
-  await p.getByRole('button', { name: /Notices/ }).click(); await sleep(400);
+  await p.getByRole('button', { name: /Notices/ }).click();
+  await until(async () => { const n = await plates(); return n < 10 && n > 0; });
   ok(await plates() < 10 && await plates() > 0, 'next: a figure filters the list');
 
   // Data Table (TanStack Table): 10 rows and Show more; a tap on a column head sorts; the totals row covers every row
@@ -152,35 +189,51 @@ async function computer(browser) {
   const dtRows = () => p.locator(dt + ' tbody tr').count();
   const first = () => p.locator(dt + ' tbody tr').first().locator('td').first().innerText();
   const r0 = {rows: await dtRows(), foot: await p.locator(dt + ' tfoot').innerText()};
-  await p.locator(dt).getByRole('button', { name: /Show more/ }).click(); await sleep(200);
+  await p.locator(dt).getByRole('button', { name: /Show more/ }).click();
+  await until(async () => await dtRows() === 14);
   r0.all = await dtRows();
-  await p.locator(dt + ' th button', { hasText: 'Worker' }).click(); await sleep(150); r0.asc = await first();
-  await p.locator(dt + ' th button', { hasText: 'Worker' }).click(); await sleep(150); r0.desc = await first();
+  // each sort waited for its expected first row (up to 5 s); the ok() below reports what was there
+  await p.locator(dt + ' th button', { hasText: 'Worker' }).click(); r0.asc = await until(async () => { const f = await first(); return f === 'Andrei Popescu' && f; }) || await first();
+  await p.locator(dt + ' th button', { hasText: 'Worker' }).click(); r0.desc = await until(async () => { const f = await first(); return f === 'Yosef Peretz' && f; }) || await first();
   ok(r0.rows === 10 && r0.all === 14 && /14/.test(r0.foot) && r0.asc === 'Andrei Popescu' && r0.desc === 'Yosef Peretz', 'next: Data Table — 10 rows then Show more, sorting by a column head, totals cover every row ' + JSON.stringify(r0));
 
   // windows: a window opened from another goes back to it
   await open(p, 'windows');
-  await p.click('[data-testid=open-window]'); await sleep(300);
-  await p.getByRole('button', { name: 'Open another window' }).click(); await sleep(400);
-  const second = await p.locator('[data-testid=window]').innerText();
-  await p.keyboard.press('Escape'); await sleep(400);
-  const back = await p.locator('[data-testid=window]').innerText().catch(() => '');
+  const winText = () => p.locator('[data-testid=window]').innerText().catch(() => '');
+  await p.click('[data-testid=open-window]');
+  await p.getByRole('button', { name: 'Open another window' }).click();
+  const second = await until(async () => { const t = await winText(); return /Bank details/.test(t) && t; }) || await winText();
+  await settled(p, '[data-testid=window]');
+  await p.keyboard.press('Escape');
+  const back = await until(async () => { const t = await winText(); return /Hourly rate/.test(t) && t; }) || await winText();
   ok(/Bank details/.test(second) && /Pay/.test(back) && /Hourly rate/.test(back), 'next: closing the second window goes back to the first');
-  await p.keyboard.press('Escape'); await sleep(300);
+  await settled(p, '[data-testid=window]');
+  await p.keyboard.press('Escape');
+  await until(async () => !(await visible(p, '[data-testid=window]')));
 
   // controls: Select, Combobox search, Date Picker, form errors
   await open(p, 'controls');
-  await p.click('[data-testid=select-trigger]'); await sleep(250);
-  await p.getByRole('option', { name: 'Ashdod Logistics' }).click(); await sleep(200);
+  // a popover's pick closes it; the next control waits until it is gone (no closing calendar left in the page)
+  const popoverGone = () => until(async () => await p.locator('[data-slot=popover-content]').count() === 0);
+  await p.click('[data-testid=select-trigger]');
+  await p.getByRole('option', { name: 'Ashdod Logistics' }).click();
+  await until(async () => /Ashdod Logistics/.test(await p.locator('[data-testid=select-trigger]').innerText()));
   ok(/Ashdod Logistics/.test(await p.locator('[data-testid=select-trigger]').innerText()), 'next: Select picks a value');
-  await p.click('#d-worker'); await sleep(250);
-  await p.keyboard.type('omar'); await sleep(250);
+  await until(async () => await p.getByRole('listbox').count() === 0);
+  await p.click('#d-worker');
+  await p.waitForFunction(() => document.activeElement && document.activeElement.matches('[data-slot=command-input]'));
+  await p.keyboard.type('omar');
+  await until(async () => await p.locator('[data-slot=command-item]').count() === 1);
   const found = await p.locator('[data-slot=command-item]').allInnerTexts();
   ok(found.length === 1 && /Omar Haddad/.test(found[0]), 'next: Combobox searches its list ' + JSON.stringify(found));
-  await p.keyboard.press('Enter'); await sleep(250);
+  await p.keyboard.press('Enter');
+  await until(async () => /Omar Haddad/.test(await p.locator('#d-worker').innerText()));
   ok(/Omar Haddad/.test(await p.locator('#d-worker').innerText()), 'next: Combobox picks the found item');
-  await p.click('#d-date'); await sleep(250);
-  await p.locator('[data-slot=popover-content] button', { hasText: /^20$/ }).first().click(); await sleep(250);
+  await popoverGone();
+  await p.click('#d-date');
+  await p.locator('[data-slot=popover-content] button', { hasText: /^20$/ }).first().click();
+  await until(async () => (await p.locator('#d-date').innerText()).includes('20/10/2026'));
+  await popoverGone();
   ok((await p.locator('#d-date').innerText()).includes('20/10/2026'), 'next: the Date Picker sets a dd/mm/yyyy date');
   // The one calendar everywhere (docs/components.md → date-picker.tsx): its header is ‹ month ▾ year ▾ ›, the years
   // reach a birth in 1940 and an expiry in 2040; an optional date empties with its line; a typed date field gets
@@ -192,24 +245,33 @@ async function computer(browser) {
   dp.tail = await p.locator('[data-slot=popover-content] [data-slot=pop-tail]').count();
   dp.sunday = await p.evaluate(() => (document.querySelector('[data-slot=date-calendar] thead th, [data-slot=date-calendar] .rdp-weekday') || {}).textContent || '');
   // no date yet: the calendar opens at this month — the 5th of it
-  await p.locator('[data-slot=date-calendar] [data-day]:not([data-outside]) button', { hasText: /^5$/ }).first().click(); await sleep(200);
+  await p.locator('[data-slot=date-calendar] [data-day]:not([data-outside]) button', { hasText: /^5$/ }).first().click();
+  await until(async () => /\d/.test(await p.locator('#d-expiry').innerText()));
   dp.picked = (await p.locator('#d-expiry').innerText()).trim();
-  await p.click('#d-expiry'); await p.click('[data-testid=date-clear]'); await sleep(200);
+  await popoverGone();
+  await p.click('#d-expiry'); await p.click('[data-testid=date-clear]');
+  await until(async () => !/\d/.test(await p.locator('#d-expiry').innerText()));
   dp.cleared = (await p.locator('#d-expiry').innerText()).trim();
+  await popoverGone();
   await p.fill('#d-dob', '12/03/1984');
   await p.click('[data-testid=demo-dates] [data-slot=date-input-calendar]'); await p.waitForSelector('[data-slot=date-calendar]');
   dp.dobMonth = await p.evaluate(() => [...document.querySelectorAll('[data-slot=date-calendar] select')].map(s => s.value).join('/'));
-  await p.locator('[data-slot=date-calendar] [data-day="1984-03-20"] button').click(); await sleep(200);
+  await p.locator('[data-slot=date-calendar] [data-day="1984-03-20"] button').click();
+  await until(async () => await p.inputValue('#d-dob') === '20/03/1984');
   dp.dob = await p.inputValue('#d-dob');
+  await popoverGone();
   await p.click('#d-period'); await p.waitForSelector('[data-slot=month-grid]');
   dp.presets = await p.locator('[data-slot=month-presets] button').count();
   const prevYm = await p.evaluate(() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); });
   if (!(await p.locator(`[data-slot=month-grid] [data-month="${prevYm}"]`).count())) await p.click('[data-slot=month-grid] button[aria-label="Previous year"]');
-  await p.click(`[data-slot=month-grid] [data-month="${prevYm}"]`); await sleep(200);
+  await p.click(`[data-slot=month-grid] [data-month="${prevYm}"]`);
+  await until(async () => await p.locator('#d-period').getAttribute('data-value') === 'm:' + prevYm);
+  await popoverGone();
   dp.period = await p.locator('#d-period').getAttribute('data-value');
   ok(dp.range && dp.tail === 1 && /^su/i.test(dp.sunday.trim()) && dp.dobMonth.includes('1984') && /^\d\d\/\d\d\/\d{4}$/.test(dp.picked) && !/\d/.test(dp.cleared) && dp.dob === '20/03/1984' && dp.presets === 3 && dp.period === 'm:' + prevYm,
     'next: the one calendar — years from 1940 to 2040 in its header, the tail, an optional date picked and emptied, a typed date field picked in the same calendar (dd/mm/yyyy), a period picked over the months ' + JSON.stringify(dp));
-  await p.locator('[data-testid=worker-form] button[type=submit]').click(); await sleep(300);
+  await p.locator('[data-testid=worker-form] button[type=submit]').click();
+  await until(async () => { const e = await p.locator('[data-testid=worker-form] [data-slot=form-message]').allInnerTexts(); return e.includes('Enter a first name') && e.includes('Enter a phone like 050-1234567'); });
   const formErr = await p.locator('[data-testid=worker-form] [data-slot=form-message]').allInnerTexts();
   ok(formErr.includes('Enter a first name') && formErr.includes('Enter a phone like 050-1234567'), 'next: the form shows its field errors ' + JSON.stringify(formErr));
   await p.screenshot({ path: path.join(OUT, 'next-computer-form-errors.png'), fullPage: true });
@@ -226,7 +288,11 @@ async function computer(browser) {
     r.noAside = !document.querySelector('[data-testid=shell-aside]');
     r.tiles = document.querySelectorAll('[data-testid=page-frame] [data-slot=figures] > button').length === 4;
     r.panels = document.querySelectorAll('[data-testid=page-frame] section[data-panel]').length === 2;
-    [...document.querySelectorAll('[data-testid=shell-menu] button')].find(b => /Workers/.test(b.textContent)).click(); await new Promise(res => setTimeout(res, 300));
+    [...document.querySelectorAll('[data-testid=shell-menu] button')].find(b => /Workers/.test(b.textContent)).click();
+    // waited for the Workers page (its panel, the lit menu item and its first plates), up to 5 s, then one frame for the layout
+    const ready = () => document.querySelector('[data-testid=shell-aside]') && crumb() === 'Workers' && document.querySelectorAll('[data-testid=page-frame] [data-slot=paged-list] > *').length >= 4;
+    for (let i = 0; i < 100 && !ready(); i++) await new Promise(res => setTimeout(res, 50));
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
     r.aside = !!document.querySelector('[data-testid=shell-aside]'); r.crumbW = crumb();
     const tops = [...document.querySelectorAll('[data-testid=page-frame] [data-slot=paged-list] > *')].slice(0, 4).map(e => Math.round(e.getBoundingClientRect().top));
     r.threeCols = tops[0] === tops[2] && tops[3] > tops[0];
@@ -245,19 +311,26 @@ async function computer(browser) {
   }));
   ok(bar.mark && /Interactive Manager/.test(bar.name) && /Everything under one roof/.test(bar.name) && /Saved/.test(bar.saved) && bar.bell === '2' && /Owner · Firm One/.test(bar.acct),
     'next: the app frame\'s title bar — the 11C mark and name, Saved, the bell with its count, the account with the firm ' + JSON.stringify(bar));
-  await p.click('[data-testid=account-btn]'); await sleep(300);
-  await p.getByRole('menuitem', { name: 'Back to the gallery' }).click(); await sleep(300);
+  await p.click('[data-testid=account-btn]');
+  await p.getByRole('menuitem', { name: 'Back to the gallery' }).click();
+  await until(async () => await p.locator('[data-testid=page-controls]').count() === 1);
   ok(await p.locator('[data-testid=page-controls]').count() === 1, 'next: the frame demo goes back to the gallery');
 
-  await p.click('[data-testid=lang-btn]'); await sleep(300);
+  await p.click('[data-testid=lang-btn]');
+  await until(async () => await p.locator('[data-testid=lang-list] .lang-li').count() >= 3);
   const langs = await p.locator('[data-testid=lang-list] .lang-li').allInnerTexts();
   ok(langs.length === 3 && /עברית/.test(langs.join()) && /Hebrew/.test(langs.join()), 'next: the Language window lists every language ' + JSON.stringify(langs));
-  await p.locator('[data-testid=lang-list] .lang-li', { hasText: 'עברית' }).click(); await sleep(800);
+  await p.locator('[data-testid=lang-list] .lang-li', { hasText: 'עברית' }).click();
   const he = JSON.parse(fs.readFileSync(path.join(ROOT, 'i18n', 'he.json'), 'utf8'));
-  const heState = await p.evaluate(() => ({ lang: document.documentElement.lang, dir: getComputedStyle(document.body).direction, h1: document.querySelector('main h1').textContent.trim(), stored: localStorage.getItem('uiLang') }));
+  const heRead = () => p.evaluate(() => ({ lang: document.documentElement.lang, dir: getComputedStyle(document.body).direction, h1: (document.querySelector('main h1') || {}).textContent?.trim(), stored: localStorage.getItem('uiLang') }));
+  await until(async () => { const s = await heRead(); return s.lang === 'he' && s.h1 === he['Components'] && s.stored === 'he'; });
+  // the language window closes after the pick; the screenshot waits for it
+  await until(async () => !(await visible(p, '[data-testid=lang-list]')));
+  const heState = await heRead();
   ok(heState.lang === 'he' && heState.dir === 'ltr' && heState.h1 === he['Components'] && heState.stored === 'he', 'next: Hebrew translates the page and keeps it left to right ' + JSON.stringify(heState));
   await p.screenshot({ path: path.join(OUT, 'next-computer-hebrew.png'), fullPage: true });
-  await p.reload({ waitUntil: 'networkidle' }); await sleep(300);
+  await p.reload({ waitUntil: 'networkidle' });
+  await until(async () => (await p.locator('main h1').innerText()).trim() === he['Components']);
   ok((await p.locator('main h1').innerText()).trim() === he['Components'], 'next: the language is kept on the device (uiLang, shared with the old pages)');
   await open(p, 'frame');
   const frHe = await p.evaluate(() => {
@@ -282,10 +355,13 @@ async function phone(browser) {
   await open(p, 'controls');
   const bar = await p.locator('[data-testid=shell-bar] button').allInnerTexts();
   ok(!(await visible(p, '[data-testid=shell-tabs]')) && bar.length === 5 && /More/.test(bar[4]), 'next: a phone gets the bottom bar, four sections and More ' + JSON.stringify(bar));
-  await p.locator('[data-testid=shell-bar] button').nth(4).tap(); await sleep(500);
+  await p.locator('[data-testid=shell-bar] button').nth(4).tap();
+  await until(async () => /Layout/.test(await p.locator('[data-testid=window]').innerText()));
+  await settled(p, '[data-testid=window]');
   const more = await p.locator('[data-testid=window]').innerText();
   ok(await p.locator('[data-testid=window]').getAttribute('data-kind') === 'sheet' && /Data/.test(more) && /Layout/.test(more), 'next: More opens a bottom sheet with the other sections');
-  await p.getByRole('button', { name: 'Layout' }).tap(); await sleep(600);
+  await p.getByRole('button', { name: 'Layout' }).tap();
+  await until(async () => await p.locator('[data-testid=page-layout]').count() === 1);
   ok(await p.locator('[data-testid=page-layout]').count() === 1, 'next: a section from More opens');
   for (const s of Object.keys(DEMOS)) { await open(p, s); await p.screenshot({ path: path.join(OUT, `next-phone-${s}.png`), fullPage: true }); }
 
@@ -300,13 +376,19 @@ async function phone(browser) {
   }, tid);
   const label = tid => p.locator(`[data-testid=${tid}] button`).innerText().then(s => s.trim());
   const st = { right: await rightOf('plate-select'), states: (await label('select-state-off')) + '|' + (await label('select-state-on')), drawn: await p.locator('[data-testid^=plate-w]').count() };
-  await p.locator('[data-testid=plate-select] button').tap(); await sleep(250);
+  const count = () => p.locator('[data-testid=select-bar] b').innerText().then(s => s.trim());
+  await p.locator('[data-testid=plate-select] button').tap();
+  await until(async () => await label('plate-select') === 'Select all' && await visible(p, '[data-testid=select-bar]'));
+  await settled(p, '[data-testid=select-bar], [data-testid=plate-select]');
   st.on = await label('plate-select'); st.rightOn = await rightOf('plate-select');
-  await p.locator('[data-testid=plate-select] button').tap(); await sleep(250);
-  st.all = (await p.locator('[data-testid=select-bar] b').innerText()).trim(); st.none = await label('plate-select');
-  await p.locator('[data-testid=plate-select] button').tap(); await sleep(250);
-  st.cleared = (await p.locator('[data-testid=select-bar] b').innerText()).trim();
-  await p.locator('[data-testid=select-bar] button[aria-label=Done]').tap(); await sleep(250);
+  await p.locator('[data-testid=plate-select] button').tap();
+  await until(async () => await label('plate-select') === 'Select none' && await count() === '14 selected');
+  st.all = await count(); st.none = await label('plate-select');
+  await p.locator('[data-testid=plate-select] button').tap();
+  await until(async () => await count() === '0 selected');
+  st.cleared = await count();
+  await p.locator('[data-testid=select-bar] button[aria-label=Done]').tap();
+  await until(async () => !(await visible(p, '[data-testid=select-bar]')) && (await label('plate-select')) === 'Select');
   st.ended = !(await visible(p, '[data-testid=select-bar]')) && (await label('plate-select')) === 'Select';
   ok(st.right && st.rightOn && st.states === 'Select|Select all' && st.drawn === 10 && st.on === 'Select all' && st.all === '14 selected' && st.none === 'Select none' && st.cleared === '0 selected' && st.ended,
     'next (phone): the Select button sits at the right of its line; a tap → "Select all", which ticks all 14 (10 drawn) → "Select none"; ✕ ends; the gallery shows both states ' + JSON.stringify(st));
@@ -322,19 +404,22 @@ async function phone(browser) {
   await p.screenshot({ path: path.join(OUT, 'next-phone-frame.png') });
 
   await open(p, 'lists');
-  await touch(p, '[data-testid=plate-w0] .og-plate', [['pointerdown', 0], ['pointermove', -40], ['pointermove', -110], ['pointerup', -110]]); await sleep(400);
+  await touch(p, '[data-testid=plate-w0] .og-plate', [['pointerdown', 0], ['pointermove', -40], ['pointermove', -110], ['pointerup', -110]]);
+  await until(() => visible(p, '[data-testid=plate-w0] .og-acts'));
   ok(await visible(p, '[data-testid=plate-w0] .og-acts'), 'next: a swipe left shows Edit and Delete behind the plate');
+  await settled(p, '[data-testid=plate-w0]');
   await p.screenshot({ path: path.join(OUT, 'next-phone-swipe.png') });
+  // not a wait but the gesture itself: the finger held down 750 ms is the long press
   await touch(p, '[data-testid=plate-w5] .og-plate', [['pointerdown', 0]]); await sleep(750);
-  await touch(p, '[data-testid=plate-w5] .og-plate', [['pointerup', 0]]); await sleep(500);
+  await touch(p, '[data-testid=plate-w5] .og-plate', [['pointerup', 0]]);
+  await until(async () => /Edit worker/.test(await p.locator('[data-testid=window]').innerText()));
   const kind = await p.locator('[data-testid=window]').getAttribute('data-kind').catch(() => null);
   ok(kind === 'sheet' && /Edit worker/.test(await p.locator('[data-testid=window]').innerText()), 'next: a long press opens the edit form, as a bottom sheet on a phone');
   await p.screenshot({ path: path.join(OUT, 'next-phone-sheet.png') });
   // the sheet's opening animation ends first (a tap during it is not a tap on the backdrop yet); its closing one takes ~0.5 s
   await p.evaluate(() => Promise.all(document.querySelector('[data-testid=window]').getAnimations({ subtree: true }).map(a => a.finished.catch(() => {}))));
   await p.mouse.click(195, 40);
-  let sheetGone = false;
-  for (let i = 0; i < 20 && !(sheetGone = !(await visible(p, '[data-testid=window]'))); i++) await sleep(150);
+  const sheetGone = await until(async () => !(await visible(p, '[data-testid=window]')));
   ok(sheetGone, 'next: a tap above the sheet closes it');
   ok(errors.length === 0, 'next: no script errors on a phone ' + JSON.stringify(errors));
   await ctx.close();
@@ -378,7 +463,9 @@ async function scanner(browser) {
   }, cam);
   ok(shape.h >= 840 && shape.statusTop && shape.barBottom && shape.stripAboveBar && shape.autoTopRight && shape.doneInBar && shape.thumbs === 3 && shape.files && shape.shutter && shape.auto === 'true' && /Done · 3/.test(shape.done),
     'scanner: the camera screen (template 6) — the status line at the top centre, Auto at the top right, the photos\' strip above the bottom bar (Photos/PDF with no type filter, the shutter, Done at the bottom right) ' + JSON.stringify(shape));
-  await sleep(2600);
+  // the fake camera's script runs ~2.1 s (found) and the third photo is read at ~1.5 s: waited for both, up to 10 s
+  await until(() => p.evaluate(() => /1 document found/.test(window.__seen[window.__seen.length - 1] || '')), 10000);
+  await until(async () => (await p.locator(cam + ' [data-testid=scan-thumb-pct]').allInnerTexts()).join() === '97%,88%,81%', 10000);
   const seen = await p.evaluate(() => window.__seen);
   ok(seen.some(t => /corner is outside the frame/.test(t)) && seen.some(t => /Hold still · 0\.6 s/.test(t)) && /1 document found/.test(seen[seen.length - 1]),
     'scanner: the status line follows the session — a corner out, Hold still · 0.6 s, 1 document found ' + JSON.stringify(seen));
@@ -392,11 +479,17 @@ async function scanner(browser) {
   await p.screenshot({ path: path.join(OUT, 'scanner-camera.png') });
 
   // the shutter takes a page (read a moment later); there is no Next: the live frame goes on by itself
-  await p.locator(cam + ' [data-testid=scan-shutter]').tap(); await sleep(150);
-  const shot = { n: await thumbs(), reading: await p.locator(cam + ' [data-testid=scan-thumb]').last().locator('[data-reading]').count(), status: await p.locator(cam + ' [data-testid=scan-status]').innerText() };
+  await p.locator(cam + ' [data-testid=scan-shutter]').tap();
+  // the spinner, "Captured" and the shutter off are passing states (the page is read ~0.9 s later, the status
+  // changes at 0.4 s): read on the first frame the new page shows, not after a guessed pause
+  const shot = await (await p.waitForFunction(cam => {
+    const r = document.querySelector(cam), t = r.querySelectorAll('[data-testid=scan-thumb]');
+    return t.length === 4 && { n: t.length, reading: t[t.length - 1].querySelectorAll('[data-reading]').length, status: r.querySelector('[data-testid=scan-status]').innerText, off: r.querySelector('[data-testid=scan-shutter]').disabled };
+  }, cam, { polling: 'raf', timeout: 5000 })).jsonValue();
+  const shotOff = shot.off; delete shot.off;
   ok(shot.n === 4 && shot.reading === 1 && /Captured in 180 ms/.test(shot.status) && /snap/.test(await calls()), 'scanner: the shutter takes a page, shown at once with a spinner while it is read ' + JSON.stringify(shot));
   // while the shot is still in work the shutter is off (a second cut would drop the shot's other documents)
-  ok(await p.locator(cam + ' [data-testid=scan-shutter]').isDisabled(), 'scanner: the shutter is off while the shot is still in work');
+  ok(shotOff, 'scanner: the shutter is off while the shot is still in work');
   await p.waitForFunction(cam => !document.querySelector(cam + ' [data-testid=scan-shutter]').disabled, cam, { timeout: 3000 });
   await p.waitForFunction(cam => /Taken/.test(document.querySelector(cam + ' [data-testid=scan-status]').textContent), cam, { timeout: 3000 });
   const after = { label: await p.locator(cam + ' [data-testid=scan-shutter]').getAttribute('aria-label'), text: await p.locator(cam + ' [data-testid=scan-shutter]').innerText(),
@@ -405,7 +498,11 @@ async function scanner(browser) {
     'scanner: no Next after a shot — the shutter stays the shutter, the status says taken and the hint asks for the next document ' + JSON.stringify(after));
 
   // a tap on a photo makes it grow in place: its type and % on top, Edit corners on its left, Delete on its right
-  await p.locator(cam + ' [data-testid=scan-thumb]').first().tap(); await sleep(350);
+  const selected = () => p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb][data-selected]')].map(e => e.dataset.id).join(), cam);
+  const thumbId = i => p.locator(cam + ' [data-testid=scan-thumb]').nth(i).getAttribute('data-id');
+  // a tap on photo i, waited until it is the grown one and its growing has ended
+  const grow = async i => { const id = await thumbId(i); await p.locator(cam + ' [data-testid=scan-thumb]').nth(i).tap(); await until(async () => await selected() === id); await settled(p, cam + ' [data-testid=scan-thumbs]'); };
+  await grow(0);
   const grown = await p.evaluate(cam => {
     const t = document.querySelector(cam + ' [data-testid=scan-thumb][data-selected]');
     if (!t) return null;
@@ -416,15 +513,19 @@ async function scanner(browser) {
   ok(!!grown && grown.id === 'p1' && grown.size === '190x124' && grown.kind === 'ID card 97%' && grown.fixLeft && grown.delRight && grown.n === 1, 'scanner: a tap makes a photo grow to 190×124 with its type and %, Edit corners and Delete ' + JSON.stringify(grown));
   await p.screenshot({ path: path.join(OUT, 'scanner-grown.png') });
   // a tap on it again shrinks it; a tap on another grows that one instead
-  await p.locator(cam + ' [data-testid=scan-thumb]').first().tap(); await sleep(150);
+  await p.locator(cam + ' [data-testid=scan-thumb]').first().tap();
+  await until(async () => await selected() === '');
   const shrunk = await p.locator(cam + ' [data-testid=scan-thumb][data-selected]').count();
-  await p.locator(cam + ' [data-testid=scan-thumb]').nth(1).tap(); await sleep(150);
-  await p.locator(cam + ' [data-testid=scan-thumb]').first().tap(); await sleep(150);
-  const moved = await p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb][data-selected]')].map(e => e.dataset.id).join(), cam);
+  await settled(p, cam + ' [data-testid=scan-thumbs]');
+  await grow(1);
+  await grow(0);
+  const moved = await selected();
   ok(shrunk === 0 && moved === 'p1', 'scanner: a tap on the grown photo shrinks it, a tap on another grows that one ' + JSON.stringify({ shrunk, moved }));
 
   // its type and % open the page large: the type chips with the model's %, Fix corners, Delete, Looks good
-  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-open]'); await sleep(200);
+  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-open]');
+  await until(async () => await p.locator(cam + ' [data-testid=page-view] [data-testid=kind-chip]').count() === 6);
+  await settled(p, cam + ' [data-testid=page-view]');
   const view = await p.evaluate(cam => {
     const v = document.querySelector(cam + ' [data-testid=page-view]');
     if (!v) return null;
@@ -434,11 +535,15 @@ async function scanner(browser) {
   }, cam);
   ok(view && view.chips === 6 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img, 'scanner: a photo\'s type opens the page large — six type chips, the model\'s answer marked 97%, Fix corners, Delete, Looks good ' + JSON.stringify(view));
   await p.screenshot({ path: path.join(OUT, 'scanner-page.png') });
-  await press(cam + ' [data-testid=kind-chip][data-kind=sefach]'); await sleep(100);
-  ok(await p.locator(cam + ' [data-testid=kind-chip][data-kind=sefach]').getAttribute('data-state') === 'on' && /Appendix/.test(await p.locator(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-kind]').innerText()), 'scanner: a chip picks another type, and the photo in the strip says it');
+  await press(cam + ' [data-testid=kind-chip][data-kind=sefach]');
+  const picked = async () => await p.locator(cam + ' [data-testid=kind-chip][data-kind=sefach]').getAttribute('data-state') === 'on' && /Appendix/.test(await p.locator(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-kind]').innerText());
+  await until(picked);
+  ok(await picked(), 'scanner: a chip picks another type, and the photo in the strip says it');
 
   // Fix corners: the corner editor; a corner dragged, Apply gives the moved corners (5 decimals) to the session
-  await press(cam + ' [data-testid=page-fix]'); await sleep(250);
+  await press(cam + ' [data-testid=page-fix]');
+  await until(() => p.evaluate(cam => { const c = document.querySelector(cam + ' [data-testid=corner-canvas]'); return !!(c && c.dataset.pts && c.dataset.fit); }, cam));
+  await settled(p, cam + ' [data-testid=corner-editor]');
   const ed = await p.evaluate(cam => { const c = document.querySelector(cam + ' [data-testid=corner-canvas]'); return c && { pts: JSON.parse(c.dataset.pts), fit: c.dataset.fit.split(',').map(Number) }; }, cam);
   ok(!!ed && ed.pts.length === 4, 'scanner: Fix corners opens the corner editor with the page\'s four corners ' + JSON.stringify(ed));
   await p.evaluate(({ cam, ed }) => {
@@ -448,7 +553,8 @@ async function scanner(browser) {
     fire('pointerdown', 0, 0); fire('pointermove', 15, 20); fire('pointermove', 30, 40); fire('pointerup', 30, 40);
   }, { cam, ed });
   await p.screenshot({ path: path.join(OUT, 'scanner-corners.png') });
-  await press(cam + ' [data-testid=corner-apply]'); await sleep(200);
+  await press(cam + ' [data-testid=corner-apply]');
+  await until(async () => /fix p1 /.test(await calls()) && !(await visible(p, cam + ' [data-testid=corner-editor]')) && await visible(p, cam + ' [data-testid=page-view]'));
   const fixed = ((await calls()).match(/fix p1 (\[\[.*?\]\])/) || [])[1];
   const pts = fixed ? JSON.parse(fixed) : null;
   ok(!!pts && pts[0][0] > ed.pts[0][0] + 0.01 && pts[0][1] > ed.pts[0][1] + 0.01 && JSON.stringify(pts.slice(1)) === JSON.stringify(ed.pts.slice(1)) && pts.flat().every(v => Math.abs(v * 1e5 - Math.round(v * 1e5)) < 1e-6)
@@ -456,26 +562,37 @@ async function scanner(browser) {
     'scanner: a dragged corner moves, Apply gives the moved corners rounded to 5 decimals and goes back to the page ' + JSON.stringify({ before: ed.pts, after: pts }));
 
   // Looks good marks this page only, and goes back to the camera
-  await press(cam + ' [data-testid=page-keep]'); await sleep(200);
+  await settled(p, cam + ' [data-testid=page-view]');
+  await press(cam + ' [data-testid=page-keep]');
+  await until(async () => await p.locator(cam + ' [data-testid=scan-thumb][data-looked]').count() === 1 && !(await visible(p, cam + ' [data-testid=page-view]')));
   const looked = await p.locator(cam + ' [data-testid=scan-thumb][data-looked]').count();
   ok(looked === 1 && /keep p1/.test(await calls()) && !(await visible(p, cam + ' [data-testid=page-view]')), 'scanner: Looks good marks that one page and goes back to the camera ' + looked);
 
   // Edit corners on the grown photo: the corner editor straight from the strip; Cancel goes back to the camera
-  await p.locator(cam + ' [data-testid=scan-thumb]').nth(2).tap(); await sleep(200);
-  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-fix]'); await sleep(250);
-  const stripFix = await visible(p, cam + ' [data-testid=corner-editor]') && !(await visible(p, cam + ' [data-testid=page-view]'));
-  await press(cam + ' [data-testid=corner-cancel]'); await sleep(200);
+  await grow(2);
+  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-fix]');
+  const stripFixOn = async () => await visible(p, cam + ' [data-testid=corner-editor]') && !(await visible(p, cam + ' [data-testid=page-view]'));
+  await until(stripFixOn);
+  const stripFix = await stripFixOn();
+  await settled(p, cam + ' [data-testid=corner-editor]');
+  await press(cam + ' [data-testid=corner-cancel]');
+  await until(async () => !(await visible(p, cam + ' [data-testid=corner-editor]')));
   ok(stripFix && !(await visible(p, cam + ' [data-testid=corner-editor]')), 'scanner: Edit corners on a grown photo opens the corner editor straight from the strip');
 
   // Delete on the grown photo: no question, the page goes, the Undo snack; Undo brings it back; Done makes the delete
-  await p.locator(cam + ' [data-testid=scan-thumb]').nth(1).tap(); await sleep(200);
-  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-delete]'); await sleep(400);
-  ok(await thumbs() === 3 && /Page deleted/.test(await p.locator('[data-testid=undo-snack]').innerText()) && !/remove/.test(await calls()), 'scanner: Delete on a grown photo never asks — the page goes and the Undo snack shows');
-  await p.locator('[data-testid=undo-snack] button').tap(); await sleep(200);
+  const snack = () => p.locator('[data-testid=undo-snack]').innerText().catch(() => '');
+  await grow(1);
+  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-delete]');
+  await until(async () => await thumbs() === 3 && /Page deleted/.test(await snack()));
+  ok(await thumbs() === 3 && /Page deleted/.test(await snack()) && !/remove/.test(await calls()), 'scanner: Delete on a grown photo never asks — the page goes and the Undo snack shows');
+  await p.locator('[data-testid=undo-snack] button').tap();
+  await until(async () => await thumbs() === 4);
   ok(await thumbs() === 4, 'scanner: Undo brings the page back');
-  await p.locator(cam + ' [data-testid=scan-thumb]').nth(1).tap(); await sleep(200);
-  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-delete]'); await sleep(300);
-  await press(cam + ' [data-testid=scan-done]'); await sleep(300);
+  await grow(1);
+  await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-delete]');
+  await until(async () => await thumbs() === 3 && /Page deleted/.test(await snack()));
+  await press(cam + ' [data-testid=scan-done]');
+  await until(async () => /done/.test(await calls()) && await thumbs() === 0 && !(await visible(p, '[data-testid=undo-snack]')));
   ok(/remove p2 · done/.test(await calls()), 'scanner: Done makes a delete still offering Undo, then ends the scan ' + await calls());
   ok(!(await visible(p, '[data-testid=undo-snack]')) && await thumbs() === 0 && await p.locator(cam + ' [data-testid=scan-done]').isDisabled(),
     'scanner: Done ends the Undo snack and the screen starts empty (its pages let go)');
@@ -516,20 +633,25 @@ async function scanner(browser) {
   await p.locator('[data-testid=scanner-fix]').screenshot({ path: path.join(OUT, 'scanner-screen-fix.png') });
 
   // Auto turning itself off: the button goes off, the amber line says why, a tap on Auto takes both back
-  await press('[data-testid=scanner-auto-stop]'); await sleep(150);
+  await press('[data-testid=scanner-auto-stop]');
+  await until(async () => await p.locator(cam + ' [data-testid=scan-auto-stopped]').count() === 1 && await p.locator(cam + ' [data-testid=scan-auto]').getAttribute('aria-pressed') === 'false');
   const autoOff = { line: await p.locator(cam + ' [data-testid=scan-auto-stopped]').allInnerTexts(), pressed: await p.locator(cam + ' [data-testid=scan-auto]').getAttribute('aria-pressed') };
   ok(autoOff.line.length === 1 && /Auto stopped after 5 shots in a row/.test(autoOff.line[0]) && autoOff.pressed === 'false', 'scanner: Auto that turned itself off shows off, with the amber line saying why ' + JSON.stringify(autoOff));
-  await press(cam + ' [data-testid=scan-auto]'); await sleep(150);
+  await press(cam + ' [data-testid=scan-auto]');
+  await until(async () => await p.locator(cam + ' [data-testid=scan-auto-stopped]').count() === 0 && await p.locator(cam + ' [data-testid=scan-auto]').getAttribute('aria-pressed') === 'true');
   const autoBack = { line: await p.locator(cam + ' [data-testid=scan-auto-stopped]').count(), pressed: await p.locator(cam + ' [data-testid=scan-auto]').getAttribute('aria-pressed') };
   ok(autoBack.line === 0 && autoBack.pressed === 'true' && /auto on/.test(await calls()), 'scanner: a tap on Auto turns it on and takes the line away ' + JSON.stringify(autoBack));
 
   // the full Window: the whole screen, closed by a swipe down from its top band or Escape
-  await p.locator('[data-testid=open-scanner]').tap(); await sleep(500);
-  // its camera shows before its "models" are up: nothing behind the shutter yet, Photos/PDF on, the status says so
+  await p.locator('[data-testid=open-scanner]').tap();
+  // its camera shows before its "models" are up (1.2 s): nothing behind the shutter yet, Photos/PDF on, the status
+  // says so — read as soon as the window's status line has its text
+  await until(async () => /\S/.test(await p.locator('[data-testid=window][data-kind=full] [data-testid=scan-status]').innerText()));
   const fwShutter = '[data-testid=window][data-kind=full] [data-testid=scan-shutter]';
   const loading = { shutter: await p.locator(fwShutter).isDisabled(), pick: await p.locator('[data-testid=window][data-kind=full] [data-testid=scan-pick]').isDisabled(), status: await p.locator('[data-testid=window][data-kind=full] [data-testid=scan-status]').innerText() };
   ok(loading.shutter && !loading.pick && /Preparing the scanner/.test(loading.status), 'scanner: while the models start under the camera the shutter is off and Photos/PDF on ' + JSON.stringify(loading));
   await p.waitForFunction(sel => !document.querySelector(sel).disabled, fwShutter, { timeout: 3000 });
+  await settled(p, '[data-testid=window][data-kind=full]');
   const full = await p.evaluate(() => { const w = document.querySelector('[data-testid=window][data-kind=full]'); if (!w) return null; const r = w.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, scanner: !!w.querySelector('[data-testid=scanner] [data-testid=scan-status]') }; });
   ok(!!full && full.x === 0 && full.y === 0 && full.w === 390 && full.h === 844 && full.scanner, 'scanner: Window full fills the screen with the scanner ' + JSON.stringify(full));
   const locked = await p.evaluate(() => ({ attr: document.body.hasAttribute('data-scroll-locked'), overflow: getComputedStyle(document.body).overflow }));
@@ -537,33 +659,46 @@ async function scanner(browser) {
   // the host's kept page (from before): first in the strip, counted in Done, opened with its type and Delete only
   const fw = '[data-testid=window][data-kind=full] [data-testid=scanner]';
   const keptShape = { first: await p.locator(fw + ' [data-testid=scan-thumb]').first().getAttribute('data-id'), n: await p.locator(fw + ' [data-testid=scan-thumb]').count(), done: await p.locator(fw + ' [data-testid=scan-done]').innerText() };
-  await p.locator(fw + ' [data-testid=scan-thumb]').first().dispatchEvent('click'); await sleep(200);
+  await p.locator(fw + ' [data-testid=scan-thumb]').first().dispatchEvent('click');
+  await until(async () => await p.locator(fw + ' [data-testid=scan-thumb][data-selected]').count() === 1);
   keptShape.stripFix = await p.locator(fw + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-fix]').count();
-  await p.locator(fw + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-open]').dispatchEvent('click'); await sleep(200);
+  await p.locator(fw + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-open]').dispatchEvent('click');
+  await until(async () => await p.locator(fw + ' [data-testid=page-view]').count() === 1);
   Object.assign(keptShape, { kept: await p.locator(fw + ' [data-testid=page-view]').getAttribute('data-kept'), fix: await p.locator(fw + ' [data-testid=page-fix]').count(), keep: await p.locator(fw + ' [data-testid=page-keep]').count(), del: await p.locator(fw + ' [data-testid=page-delete]').count() });
   ok(keptShape.first === 'kept1' && keptShape.n === 3 && /Done · 3/.test(keptShape.done) && keptShape.stripFix === 0 && keptShape.kept === 'true' && keptShape.fix === 0 && keptShape.keep === 0 && keptShape.del === 1,
     'scanner: the pages the host kept show first, count in Done and can be deleted (not fixed) ' + JSON.stringify(keptShape));
-  await p.keyboard.press('Escape'); await sleep(200);
+  // Escape takes the step on top (the page opened large) away first; the window stays
+  await p.keyboard.press('Escape');
+  await until(async () => await p.locator(fw + ' [data-testid=page-view]').count() === 0);
+  await settled(p, '[data-testid=window][data-kind=full]');
   await p.screenshot({ path: path.join(OUT, 'scanner-full.png') });
   await p.evaluate(() => {
     const band = document.querySelector('[data-testid=window-band]'), r = band.getBoundingClientRect();
     const fire = (type, y) => band.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 11, pointerType: 'touch', isPrimary: true, clientX: r.left + r.width / 2, clientY: y }));
     fire('pointerdown', r.top + 8); fire('pointermove', r.top + 60); fire('pointermove', r.top + 160); fire('pointerup', r.top + 160);
   });
-  await sleep(400);
+  const fullGone = () => until(async () => !(await visible(p, '[data-testid=window][data-kind=full]')));
+  // the window opened again, waited until it is up and its opening has ended
+  const openFull = async () => {
+    await p.locator('[data-testid=open-scanner]').tap();
+    await until(() => visible(p, '[data-testid=window][data-kind=full] [data-testid=scan-status]'));
+    await settled(p, '[data-testid=window][data-kind=full]');
+  };
+  await fullGone();
   ok(!(await visible(p, '[data-testid=window][data-kind=full]')), 'scanner: a swipe down from the top band closes the full window');
-  await p.locator('[data-testid=open-scanner]').tap(); await sleep(500);
-  await p.keyboard.press('Escape'); await sleep(400);
+  await openFull();
+  await p.keyboard.press('Escape');
+  await fullGone();
   ok(!(await visible(p, '[data-testid=window][data-kind=full]')), 'scanner: Escape closes the full window');
   // a swipe down from anywhere in the window (not a field, the camera or a drag surface) closes it too — a quick flick as well
-  await p.locator('[data-testid=open-scanner]').tap(); await sleep(500);
+  await openFull();
   await p.evaluate(() => {
     const w = document.querySelector('[data-testid=window][data-kind=full]'), r = w.getBoundingClientRect(), x = r.left + r.width / 2, y0 = r.top + r.height / 2;
     const t = y => new Touch({ identifier: 7, target: w, clientX: x, clientY: y });
     const fire = (type, y) => w.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [t(y)], changedTouches: [t(y)] }));
     fire('touchstart', y0); fire('touchmove', y0 + 20); fire('touchmove', y0 + 50); fire('touchmove', y0 + 90); fire('touchend', y0 + 90);
   });
-  await sleep(400);
+  await fullGone();
   ok(!(await visible(p, '[data-testid=window][data-kind=full]')), 'scanner: a swipe down from the middle of the full window closes it');
   ok(errors.length === 0, 'scanner: no script errors ' + JSON.stringify(errors));
   await ctx.close();
@@ -657,7 +792,7 @@ async function theme(browser) {
     await p.evaluate(() => localStorage.setItem('uiTheme', 'system'));
     await p.emulateMedia({ colorScheme: 'dark' });
     await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForSelector('[data-testid=page-windows]');
-    await sleep(100);
+    await until(async () => await look() === 'dark');
     ok(await stored() === 'system' && await look() === 'dark', `theme ${w}: a kept System on a dark device is dark ` + JSON.stringify([await stored(), await look()]));
     await p.emulateMedia({ colorScheme: 'light' });
     // the media change reaches the page's listener on its own time: waited for, up to 3 s (100 ms was sometimes short)
@@ -674,7 +809,7 @@ async function theme(browser) {
 }
 
 (async () => {
-  await new Promise(r => server.listen(8766, '127.0.0.1', r));
+  await new Promise(r => server.listen(NEXT, '127.0.0.1', r));
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   try {
     await computer(browser);
@@ -689,7 +824,7 @@ async function theme(browser) {
     ok(strip.length === 4 && strip.every(x => x.w <= x.room + 1 && x.full), 'figures in one line: the large sums fit at 360 px ' + JSON.stringify(strip));
     await sp.close();
     // The manager page is a Vite entry (stage 8c-2): built, its module in /assets, its files loaded as they are.
-    const mgr = await (await fetch('http://127.0.0.1:8766/schedule-manager.html')).text();
+    const mgr = await (await fetch(NEXT_URL + '/schedule-manager.html')).text();
     ok(/<script type="module" crossorigin src="\/assets\/manager-[^"]+\.js"><\/script>/.test(mgr) && !/\/src\//.test(mgr) && /href="og\.css"/.test(mgr) && /src="payroll\.js"/.test(mgr) && !/vite-ignore/.test(mgr),
       'next: the manager page is served built from dist/ (its module in /assets, og.css and payroll.js as they are)');
   } finally {

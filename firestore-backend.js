@@ -179,16 +179,18 @@
 		const db = fsMod.getFirestore(app);
 		const F = fsMod;
 		const emu = localStorage.getItem("fsEmulator");
+		const emuPorts = (localStorage.getItem("fsEmulatorPorts") || "").split(",").map(Number);
+		const emuPort = (i, usual) => Number.isInteger(emuPorts[i]) && emuPorts[i] > 0 ? emuPorts[i] : usual;
 		if (emu) {
-			F.connectFirestoreEmulator(db, emu, 8080);
-			authMod.connectAuthEmulator(auth, "http://" + emu + ":9099", { disableWarnings: true });
+			F.connectFirestoreEmulator(db, emu, emuPort(0, 8080));
+			authMod.connectAuthEmulator(auth, "http://" + emu + ":" + emuPort(1, 9099), { disableWarnings: true });
 		}
 		let stMod = null, storage = null, stLoading = null;
 		function loadStorage() {
 			return stLoading || (stLoading = cdn("firebase-storage.js").then((m) => {
 				stMod = m;
 				storage = m.getStorage(app);
-				if (emu) m.connectStorageEmulator(storage, emu, 9199);
+				if (emu) m.connectStorageEmulator(storage, emu, emuPort(2, 9199));
 			}).catch((e) => {
 				stLoading = null;
 				throw e;

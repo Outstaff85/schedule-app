@@ -12,6 +12,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.emulator  # reaches the shared emulators: run in one process, never beside another (conftest.py)
+
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, "..", "..", "functions-auth"))
 

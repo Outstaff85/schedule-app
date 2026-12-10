@@ -6,7 +6,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, '..', 'auth'))
 sys.path.insert(0, os.path.join(_HERE, '..', '..', 'functions-auth'))
 os.environ['ANTHROPIC_API_KEY'] = 'sk-browser-test'
-os.environ['STORAGE_EMULATOR_HOST'] = 'http://127.0.0.1:9199'
+# firebase emulators:exec sets it to the Storage emulator it started (its own port in a parallel run, parallel.sh)
+os.environ.setdefault('STORAGE_EMULATOR_HOST', 'http://127.0.0.1:9199')
 from test_core import DB, _clear, seed_legacy, T1, T2
 import main
 from firebase_admin import storage as _st
@@ -319,12 +320,21 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith('/lang/'):
             DB.collection('tenants').document(T1).set({'language': self.path[6:]}, merge=True)
             status, data = 200, b'{"ok":true}'
+        elif self.path.startswith('/userDoc/'):
+            # a login's own account document (users/<uid>, found by its username): the language and theme it keeps
+            # (updateMyLanguage / updateMyTheme), read back by the checks instead of a pause after a pick
+            link = DB.collection('usernames').document(self.path[9:]).get().to_dict() or {}
+            u = (DB.collection('users').document(link['uid']).get().to_dict() or {}) if link.get('uid') else {}
+            status, data = 200, json.dumps({'found': bool(u), 'language': u.get('language'), 'theme': u.get('theme')}).encode()
         elif self.path == '/deletePunch':
             # A manager deletes a punch (the punch page's own history must follow the server's).
             pid = str(json.loads(raw or b'{}').get('id') or '')
             if pid:
                 DB.collection('tenants').document(T1).collection('punches').document(pid).delete()
             status, data = 200, b'{"ok":true}'
+        elif self.path == '/workerIds':
+            # firm one's workers on the server (a check's own workers removed again before the later checks count them)
+            status, data = 200, json.dumps({'ids': sorted(d.id for d in DB.collection('tenants').document(T1).collection('workers').stream())}).encode()
         elif self.path == '/punches':
             docs = [d.to_dict() for d in DB.collection('tenants').document(T1).collection('punches').stream()]
             status, data = 200, json.dumps({'n': len(docs), 'ids': sorted(d['id'] if isinstance(d.get('id'), str) else str(d.get('id')) for d in docs), 'days': [d.get('day') for d in docs]}).encode()
@@ -344,5 +354,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(data)
 
 seed()
+# its port: the usual 5055, or a parallel run's own (E2E_FN_PORT, tests/e2e/ports.js); listening before `ready` (run.sh waits for it)
+_httpd = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('E2E_FN_PORT') or 5055)), H)
 print('ready', flush=True)
-ThreadingHTTPServer(('127.0.0.1', 5055), H).serve_forever()
+_httpd.serve_forever()

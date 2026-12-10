@@ -21,7 +21,7 @@ NODE="$(last "$T/node/20*/x64/bin")" JDK="$(last "$T/Java_Temurin-Hotspot_jdk/21
 [ -n "$NODE" ] && [ -n "$JDK" ] && [ -n "$PY" ] || { echo "the runners' tools are missing under $T (one CI run on the PC puts them there)"; exit 2; }
 export PATH="$NODE:$JDK/bin:$PY/bin:$PATH" JAVA_HOME="$JDK" TZ=UTC CI=1
 export LD_LIBRARY_PATH="$PY/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-mkdir -p "$W" "$LOGS"; rm -f "$LOGS"/*.log
+mkdir -p "$W" "$LOGS"; rm -f "$LOGS"/*.log "$LOGS"/*.status
 
 # ---------- the code: the commit, then the uncommitted change on it ----------
 # the Windows checkout is owned by another user for WSL's git: trusted once in the runner user's own git config
@@ -91,11 +91,7 @@ s_functions() {
   export TMPDIR="$HOME/pretest/$slot/tmp-fn" SCAN_TRAIN_FULL=1; mkdir -p "$TMPDIR"
   npm_once . install
   exec 9>"$HOME/.ci-fn.lock"; flock 9
-  bash ../../scripts/ci-emulators.sh fn 28080 29099 29199 9>&-
-  local train_tests other="true"
-  train_tests="$(echo ../auth/test_scan_train_*.py)"
-  $fn && other="$PYTHON -m pytest $(ls ../auth/test_*.py | grep -v /test_scan_train_ | tr -s '[:space:]' ' ') -q"
-  npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $train_tests -q -n 4 && $other" 9>&-
+  bash ../../scripts/ci-functions-tests.sh "$train" "$fn" 9>&-
 }
 s_e2e() {
   set -e; venv
@@ -106,17 +102,10 @@ s_e2e() {
   exec 9>"$HOME/.ci-e2e.lock"; flock 9
   {
     npx playwright install chromium >/dev/null
-    if [ -n "$e2e_only" ]; then
-      npm run build
-      for f in ${e2e_only//,/ }; do
-        case "$f" in
-          next) timeout -k 1m 25m npm run test:next ;;
-          phone) timeout -k 1m 25m npm run test:phone ;;
-          *) timeout -k 1m 25m npm run "test:$f" ;;
-        esac
-      done
-    elif $web || $fn; then timeout -k 1m 25m npm test
-    else timeout -k 1m 25m bash -c 'npm run build && npm run test:phone'; fi
+    # the files three at a time, each emulator file on its own ports (tests/e2e/parallel.sh, as tests.yml)
+    if [ -n "$e2e_only" ]; then timeout -k 1m 25m bash parallel.sh ${e2e_only//,/ }
+    elif $web || $fn; then timeout -k 1m 25m bash parallel.sh
+    else timeout -k 1m 25m bash parallel.sh phone; fi
   } 9>&-
 }
 s_golden() {

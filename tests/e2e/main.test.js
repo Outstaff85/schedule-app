@@ -5,7 +5,8 @@ const SP = process.env.E2E_OUT || (__dirname + '/out');
 fs.mkdirSync(SP, {recursive: true});
 const FB = 'https://www.gstatic.com/firebasejs/12.19.0/';
 const BUNDLE = fs.readFileSync(__dirname + '/build/firebase-all.js', 'utf8');
-const BASE = 'http://127.0.0.1:8765/';
+// the ports: the usual ones, or a parallel run's own (ports.js, parallel.sh)
+const { BASE, FN_URL, EMU_PORTS, FS, ST, portRe } = require('./ports');
 let fails = 0;
 // A failed check is also printed as a GitHub annotation (::error::), so CI shows it without the log.
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c){ fails++; if (process.env.GITHUB_ACTIONS) console.log('::error::' + String(m).replace(/\r?\n/g, ' ').slice(0, 900)); } };
@@ -20,15 +21,34 @@ const payrollCheck = (p, page, fns) => p.evaluate(([fns]) => {
   return r;
 }, [fns]).then(r => ok(r.loaded && r.wrapped && r.ymd && r.pay !== false, page + ': shift pairing and pay come from payroll.js ' + JSON.stringify(r)));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'POST', body:'{}'})).json();
+const srv = async path => (await fetch(FN_URL + path, {method:'POST', body:'{}'})).json();
+// A write the page sends without waiting for it (the language and theme kept on the account, an autosave, a punch)
+// is read back on the server until it is there — never after a fixed pause, which a loaded machine outlasts.
+// The reading that held, or null when it never did within ms.
+const untilSrv = async (path, pred, ms = 15000) => {
+  const end = Date.now() + ms;
+  for (;;) { try { const v = await srv(path); if (pred(v)) return v; } catch (e) {} if (Date.now() > end) return null; await sleep(200); }
+};
+// the account's own document (users/<uid> by its username): the language and theme it keeps
+const userDoc = username => '/userDoc/' + username;
 // an old scan sidecar seeded on the emulator (no browser writes one since documents plan N6: the 'assets' upload kind is gone)
-const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar', {method:'POST', body: JSON.stringify(body)})).json();
+const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'POST', body: JSON.stringify(body)})).json();
+
+const FS_RE = portRe(FS);
+let fsSeen = 0;
 
 (async () => {
   const b = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
   const external = [];
+  // reducedMotion: og.css cuts every animation and transition to .01 ms (prefers-reduced-motion), so a check never
+  // waits out a window's slide or a fade; a check of the motion itself turns it back on for its page
+  // (p.emulateMedia({reducedMotion: 'no-preference'}): the swipe down, the sign-in screen)
   async function newCtx(opts={}){
-    const ctx = await b.newContext(opts);
+    const ctx = await b.newContext({reducedMotion: 'reduce', ...opts});
+    // every request to the Firestore emulator, counted (the supplier check's control)
+    ctx.on('request', r => { if (FS_RE.test(r.url())) fsSeen++; });
+    // the emulators' ports for the page (src/lib/firestore-backend.ts), beside fsEmulator below
+    await ctx.addInitScript(ports => localStorage.setItem('fsEmulatorPorts', ports), EMU_PORTS);
     // The page's clock starts at E2E_NOW (run.sh), the day server.py seeds from.
     if (process.env.E2E_NOW) await ctx.clock.install({time: new Date(process.env.E2E_NOW)});
     await ctx.route('**/*', async r => {
@@ -44,7 +64,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       if (fn) {
         if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'POST'}});
         const h = r.request().headers();
-        const res = await fetch('http://127.0.0.1:5055/' + fn, {method:'POST', body:r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
+        const res = await fetch(FN_URL + '/' + fn, {method:'POST', body:r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
         if (fn === 'worker_docs' || fn === 'archive') {
           // a raw PDF (or an archive's file or zip) with its headers, read by the page through CORS (Access-Control-Expose-Headers), as the function answers it
           const headers = {'Access-Control-Allow-Origin':'*'};
@@ -99,7 +119,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
           await T.until(() => document.querySelector('[cmdk-item]'), 3000);
           const name = clients.find(c => c.id === id).name;
           [...document.querySelectorAll('[cmdk-item]')].find(x => x.textContent.includes(name)).click();
-          await T.tick(50);
+          await T.until(() => document.querySelector('[data-testid="editor-clients"] [data-client="' + id + '"]'), 3000);
         },
       };
       localStorage.setItem('fsEmulator', '127.0.0.1');
@@ -115,20 +135,39 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   }
   // a way to run the scanner's models that fails on the ONNX Runtime stand-in (no models here) is the engine's own
   // business (its log), not a page error — as in scanner.test.js
-  const page = async ctx => { const p = await ctx.newPage(); p.errs = []; p.on('pageerror', e => { if (!/ort\.all\.min\.mjs/.test(e.stack || '')) p.errs.push(e.message); }); p.on('dialog', d => d.accept()); return p; };
+  // A page's own route is never really removed: unroute only turns it off (it passes the request on, as if gone).
+  // A real unroute raced a request the page's route had passed on to the context's (r.fallback()) and that was still
+  // waiting for the functions' answer: Playwright sent it to the network at the unroute, and the context's
+  // r.fulfill() then threw "Route is already handled!" — an unhandled rejection that ended the whole file.
+  const keepRoutes = p => {
+    const mine = [], route = p.route.bind(p);
+    p.route = (url, handler, opts) => {
+      const h = Object.assign((r, req) => h.off ? r.fallback() : handler(r, req), {url: String(url), handler});
+      mine.push(h);
+      return route(url, h, opts);
+    };
+    p.unroute = async (url, handler) => { for (const h of mine) if (h.url === String(url) && (!handler || h.handler === handler)) h.off = true; };
+  };
+  const page = async ctx => { const p = await ctx.newPage(); keepRoutes(p); p.errs = []; p.on('pageerror', e => { if (!/ort\.all\.min\.mjs/.test(e.stack || '')) p.errs.push(e.message); }); p.on('dialog', d => d.accept()); return p; };
   const waitFor = async (p, fn, ms=10000) => { const end = Date.now()+ms; while (Date.now() < end) { try { if (await p.evaluate(fn)) return true; } catch (e) {} await sleep(150); } return false; };
+  // An action that reloads the page (a sign-in, a firm opened: location.reload()). The wait is started before the
+  // action, so a reload that comes at once is never missed (a wait started after it sat out its whole timeout).
+  // true once the page has reloaded, false when it did not within ms (the checks after it then show where it stood)
+  const reloadOf = async (p, act, ms = 30000) => { const nav = p.waitForNavigation({timeout: ms}).then(() => true, () => false); await act(); return nav; };
+  // a sign-in: the page reloads signed in (signIn, src/manager/page/wiring.ts) — this returns once it has
   const login = async (p, url, u, pw) => {
     await p.goto(url);
     await p.waitForSelector('#loginScreen', {state:'visible'});
     await p.fill('#loginUsername', u); await p.fill('#loginPassword', pw);
-    await p.click(await p.$('#loginBtn') ? '#loginBtn' : 'button[onclick="submitLogin()"]');
+    const btn = await p.$('#loginBtn') ? '#loginBtn' : 'button[onclick="submitLogin()"]';
+    await reloadOf(p, () => p.click(btn));
   };
 
   // ── Manager app, firm owner ──
   let ctx = await newCtx(); let p = await page(ctx);
   await login(p, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-  await p.waitForNavigation().catch(()=>{});
   ok(await waitFor(p, () => typeof workers !== 'undefined' && workers.length === 2), 'owner: workers load from Firestore');
+  ok(await p.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), 'tests: the pages run with reduced motion (newCtx), so no check waits out an animation');
   const idle = await p.evaluate(() => { switchTab('admin'); return {none: !!document.querySelector('#adminRoot [data-testid="admin-tiles"]') || !window.ManagerIsland, rows: document.querySelectorAll('#adminRoot [data-testid="punch-row"]').length, pane: __adminPane}; });
   ok(idle.none && idle.rows === 0 && idle.pane === null, 'admin opens with no section: punch log not drawn until tapped ' + JSON.stringify(idle));
   ok(await p.evaluate(() => typeof BACKEND === 'undefined' && typeof API_SECRET === 'undefined' && API_URL === 'api://app'), 'no BACKEND switch, no API_SECRET');
@@ -145,29 +184,33 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('workerOverlay');
     switchTab('accounting');
     out.listed = !!document.querySelector('#accountingRoot [data-testid="acc-salary"]') && !document.getElementById('workerPayWrap');  // one Salary section, no Worker pay
-    openPayModal('w2'); await T.tick(50);
+    openPayModal('w2'); await T.until(() => document.getElementById('payOverlay').classList.contains('open') && !!document.querySelector('#payModal [data-testid="pay-window"]'), 3000);
     out.open = document.getElementById('payOverlay').classList.contains('open') && !!document.querySelector('#payModal [data-testid="pay-window"]');
     return out;
   });
   // The pay window is React (stage 6e): its Paid select through the page, the fields as a person types.
-  await p.click('#payModal [data-testid="pay-mode"]'); await p.click('[role="option"]:has-text("By the day")'); await sleep(100);
+  await p.click('#payModal [data-testid="pay-mode"]'); await p.click('[role="option"]:has-text("By the day")');
+  await waitFor(p, () => !document.querySelector('#payModal [data-testid="pay-ot-row"]') && !!document.getElementById('payDays'), 5000);
   Object.assign(rt, await p.evaluate(async () => {
     const out = {};
     const wi = workers.findIndex(w => w.id === 'w2');
     out.otHidden = !document.querySelector('#payModal [data-testid="pay-ot-row"]') && !!document.getElementById('payDays');
     T.fill('payRate', '400'); T.fill('payTravelDay', '20'); T.fill('payTravelMonth', '150');
-    T.fill('payBank', 'Leumi'); T.fill('payBankAccount', '123'); await T.tick(20);
-    document.querySelector('#payModal [data-testid="pay-save"]').click(); await T.tick(50);
+    T.fill('payBank', 'Leumi'); T.fill('payBankAccount', '123'); await T.until(() => T.val('payBank') === 'Leumi' && T.val('payBankAccount') === '123' && T.val('payRate') === '400', 3000);
+    document.querySelector('#payModal [data-testid="pay-save"]').click(); await T.until(() => !document.getElementById('payOverlay').classList.contains('open'), 3000);
     out.closed = !document.getElementById('payOverlay').classList.contains('open');
     const w = workers[wi];
     out.saved = {mode: w.payMode, rate: w.hourlyRate, td: w.travelAllowance, tm: w.travelMonthly, bank: w.bank, acc: w.bankAccountNumber, reg: w.regRate};
     out.travel = travelPay(w, 3, 2);
-    await ManagerBridge.setPeriod('all'); setAccTab('salary'); await T.tick(50);
-    const row = [...document.querySelectorAll('#accountingRoot [data-testid="sal-table"] tbody tr')].find(r => r.textContent.includes(w.name));
+    await ManagerBridge.setPeriod('all'); setAccTab('salary');
+    const salRow = () => [...document.querySelectorAll('#accountingRoot [data-testid="sal-table"] tbody tr')].find(r => r.textContent.includes(w.name));
+    await T.until(() => salRow(), 3000);
+    const row = salRow();
     out.card = row ? row.textContent.replace(/\s+/g, ' ') : '';
-    if (row) { row.querySelector('td:nth-child(2)').click(); await T.tick(150); }
-    out.card += ' ' + ((document.querySelector('[data-testid="window"] [data-testid="sal-det"]') || {}).textContent || '');
-    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.tick(150);
+    const salDet = () => document.querySelector('[data-testid="window"] [data-testid="sal-det"]');
+    if (row) { row.querySelector('td:nth-child(2)').click(); await T.until(() => salDet(), 3000); }
+    out.card += ' ' + ((salDet() || {}).textContent || '');
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !salDet(), 3000);
     await ManagerBridge.setPeriod('week');
     return out;
   }));
@@ -176,13 +219,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const wi = workers.findIndex(w => w.id === 'w2');
     const c1 = clients.find(c => c.id === 'c1');
     // An edit in the worker modal keeps the pay fields.
-    openEditWorker(wi); await T.tick(); await saveWorker();
+    const editorOpen = () => document.getElementById('workerOverlay').classList.contains('open') && !!document.querySelector('#workerModal [data-testid="worker-editor"]');
+    const chipC2 = () => document.querySelector('[data-testid="editor-clients"] [data-client="c2"] button');
+    openEditWorker(wi); await T.until(editorOpen, 3000); await saveWorker();
     out.keptAfterEdit = workers[wi].hourlyRate === 400 && workers[wi].travelMonthly === 150 && workers[wi].bank === 'Leumi';
     // Moved to a client with its own rate: an hourly worker's own rate gives way to the client's.
     delete workers[wi].payMode; workers[wi].hourlyRate = 70;
     const c2 = clients.find(c => c.id === 'c2'); c2.defaultHourlyRate = 55;
-    openEditWorker(wi); await T.tick(); T.removeClient('c2'); await T.tick(); await saveWorker();
-    openEditWorker(wi); await T.tick(); await T.addClient('c2'); await saveWorker();
+    openEditWorker(wi); await T.until(() => editorOpen() && chipC2(), 3000); T.removeClient('c2'); await T.until(() => !chipC2(), 3000); await saveWorker();
+    openEditWorker(wi); await T.until(() => editorOpen() && document.getElementById('wClientSearch') && !chipC2(), 3000); await T.addClient('c2'); await saveWorker();
     out.moved = workers[wi].hourlyRate; delete c2.defaultHourlyRate;
     delete c1.defaultHourlyRate; workers[wi] = window.__keepW2; await gsSave(getDataObj());
     switchTab('schedule');
@@ -192,19 +237,20 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(rt.saved.mode === 'daily' && rt.saved.rate === 400 && rt.saved.td === 20 && rt.saved.tm === 150 && rt.saved.bank === 'Leumi' && rt.saved.acc === '123' && rt.travel === 360 && /₪400\/day/.test(rt.card) && /Leumi/.test(rt.card), 'worker pay: the pay modal saves mode, rate, travel per day and per month, bank; the Salary row shows them', JSON.stringify(rt));
   // Salary: one compact line per worker; a tap opens its details. The header: one account menu.
   const sc = await p.evaluate(async () => {
-    switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all'); await T.tick(50);
+    switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all');
+    await T.until(() => { const x = document.querySelector('#accountingRoot [data-testid="sal-table"] tbody tr'); return x && x.getBoundingClientRect().height > 0; }, 3000);
     const row = document.querySelector('#accountingRoot [data-testid="sal-table"] tbody tr'); if(!row) return {};
     const det = () => !!document.querySelector('[data-testid="window"] [data-testid="sal-det"]');
     const r = {h: row.getBoundingClientRect().height, before: det()};
-    row.querySelector('td:nth-child(2)').click(); await T.tick(300); r.after = det();
-    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.tick(300); r.closedDet = !det();
+    row.querySelector('td:nth-child(2)').click(); await T.until(det, 3000); r.after = det();
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !det(), 3000); r.closedDet = !det();
     await ManagerBridge.setPeriod('week');
     // The account menu is the React frame's (AccountMenu): it opens on a press of its button.
     const acct = document.querySelector('[data-testid=account-btn]');
-    acct.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await T.tick(200);
+    acct.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await T.until(() => document.querySelector('[data-testid=account-menu]'), 3000);
     const m = document.querySelector('[data-testid=account-menu]');
     r.menu = {open: !!m, lang: !!m && !m.querySelector('.lang-btn, select') && !!acct.previousElementSibling?.matches('[data-testid=lang-btn]'), out: !!m && /Sign out/.test(m.innerText), name: !!m && /My name/.test(m.innerText)};
-    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.tick(200); r.closed = !document.querySelector('[data-testid=account-menu]');
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !document.querySelector('[data-testid=account-menu]'), 3000); r.closed = !document.querySelector('[data-testid=account-menu]');
     return r;
   });
   ok(sc.h > 0 && sc.h < 60 && !sc.before && sc.after && sc.closedDet, 'salary: one compact line per worker (the Data Table), a tap opens its details in a window ' + JSON.stringify(sc));
@@ -213,18 +259,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // only — no banner at the top (removed, owner 2026-10-26).
   const ia = await p.evaluate(async () => {
     const w = workers.find(x => x.id === 'w2'), keep = JSON.parse(JSON.stringify(w)), r = {};
-    const wait = ms => new Promise(res => setTimeout(res, ms));
-    switchTab('workers');
-    w.status = 'fired'; render(); await wait(50);
     const names = () => [...document.querySelectorAll('#workersRoot [data-testid="worker-name"]')].map(x => x.title).join(' ');
     const link = () => document.querySelector('#workersRoot [data-testid="workers-inactive"]');
+    const statusChip = () => document.querySelector('#workersRoot [data-testid="workers-chips"] button[data-key="status"]');
+    const bell = () => ManagerBridge.bellItems().some(x => x.title === 'Contract ended' && /Dana Levi/.test(x.detail));
+    switchTab('workers');
+    w.status = 'fired'; render(); await T.until(() => !/Dana Levi/.test(names()) && link(), 3000);
     r.hidden = !/Dana Levi/.test(names()) && !!link() && /Inactive: 1/.test(link().innerText);
-    link().click(); await wait(50); r.shown = /Dana Levi/.test(names()) && !link();
-    w.status = 'active'; document.querySelector('#workersRoot [data-testid="workers-chips"] button[data-key="status"]').click(); render(); await wait(50); r.back = /Dana Levi/.test(names());
+    link().click(); await T.until(() => /Dana Levi/.test(names()) && !link(), 3000); r.shown = /Dana Levi/.test(names()) && !link();
+    w.status = 'active'; statusChip().click(); render(); await T.until(() => !statusChip() && /Dana Levi/.test(names()), 3000); r.back = /Dana Levi/.test(names());
     const d = new Date(); d.setMonth(d.getMonth() - 2);
     Object.assign(w, {expiryEnabled: true, expiryMonths: 1, expiryWarnMonths: 1, startDate: localYMD(d)});
-    render(); await wait(50);
-    r.bell = ManagerBridge.bellItems().some(x => x.title === 'Contract ended' && /Dana Levi/.test(x.detail));
+    render(); await T.until(bell, 3000);
+    r.bell = bell();
     r.noBanner = !document.getElementById('contractNotice') && !/Contracts:/.test(document.getElementById('appMain').innerText) && typeof window.showContractNotice === 'undefined';
     Object.keys(w).forEach(k => delete w[k]); Object.assign(w, keep); render();
     return r;
@@ -235,11 +282,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // 2026-10-26: the lit section says where you are), the date / greeting / weather in the middle, no page
   // titles, no side panel (removed, owner 2026-10-18) on any tab, the page at most 1200px; Today drawn in React.
   const v7 = await p.evaluate(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
+    const r = {};
     const box = q => document.querySelector(q).getBoundingClientRect(), shown = q => { const el = document.querySelector(q); return !!el && getComputedStyle(el).display !== 'none'; };
     const noCrumb = () => !document.querySelector('[data-testid=shell-crumb]');
     const lit = () => (document.querySelector('[data-testid=shell-menu] button[aria-current=page] > span:last-child') || {}).innerText?.trim();
-    switchTab('dashboard'); await wait(300);
+    switchTab('dashboard'); await T.until(() => lit() === 'Today' && document.querySelectorAll('#todayRoot [data-slot=figures] > button').length === 4 && document.querySelector('#todayRoot section[data-panel]'), 3000);
     const nav = box('[data-testid=shell-menu]'), t = box('[data-testid=shell-menu] button:nth-child(1)'), s2 = box('[data-testid=shell-menu] button:nth-child(2)');
     r.menu = nav.left < 2 && Math.abs(nav.width - 210) < 2 && s2.top > t.top && Math.abs(s2.left - t.left) < 2;
     r.crumbToday = noCrumb() && lit() === 'Today';
@@ -249,17 +296,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.react = !!document.querySelector('#todayRoot [data-testid=today]') && document.querySelectorAll('#todayRoot [data-slot=figures] > button').length === 4 && document.querySelectorAll('#todayRoot section[data-panel]').length >= 1;
     r.panelNoShadow = [...document.querySelectorAll('#todayRoot section[data-panel]')].every(e => getComputedStyle(e).boxShadow === 'none');
     r.width = getComputedStyle(document.getElementById('sectionDashboard')).maxWidth === '1200px';
-    switchTab('workers'); await wait(200);
+    switchTab('workers'); await T.until(() => lit() === 'Workers', 3000);
     r.sidebarWorkers = !document.querySelector('.sidebar'); r.crumbWorkers = noCrumb() && lit() === 'Workers';
-    switchTab('accounting'); setAccTab('salary'); await wait(200);
+    switchTab('accounting'); setAccTab('salary'); await T.until(() => lit() === 'Accounting' && document.querySelector('#accountingRoot [data-testid=acc-salary]') && document.querySelector('#accountingRoot [data-testid=acc-figs]') && document.getElementById('accTabs'), 3000);
     const accLayout = () => ({tabs: Math.round(box('#accTabs').top), figs: Math.round(box('#accountingRoot [data-testid=acc-figs]').top),
       labels: [...document.querySelectorAll('#accountingRoot [data-testid=acc-figs] [data-slot=figures] span.truncate')].map(x => x.textContent).join()});
     r.crumbAcc = noCrumb() && lit() === 'Accounting'; const lSal = accLayout(); r.noRepeat = !shown('#accountingRoot [data-testid=sal-sum]') && lSal.figs > lSal.tabs;
-    setAccTab('billing'); document.body.click(); await wait(100);
+    setAccTab('billing'); document.body.click(); await T.until(() => document.querySelector('#accountingRoot [data-testid=acc-billing], #accountingRoot [data-testid=acc-billing-empty]') && !document.querySelector('#accountingRoot [data-testid=acc-salary]') && document.querySelector('#accountingRoot [data-testid=acc-period-nav]'), 3000);
     r.crumbBill = noCrumb() && lit() === 'Accounting'; const lBill = accLayout(); r.figsBack = JSON.stringify(lSal) === JSON.stringify(lBill);
     const pnav = box('[data-testid=acc-period-nav]'), first = box('[data-testid=acc-earlier]'), last = box('[data-testid=acc-later]');
     r.navCentred = Math.abs((first.left - pnav.left) - (pnav.right - last.right)) < 3;
-    setAccTab('salary'); switchTab('dashboard'); await wait(200);
+    setAccTab('salary'); switchTab('dashboard'); await T.until(() => lit() === 'Today', 3000);
     return r;
   });
   ok(v7.menu && v7.crumbToday && v7.noTitle && v7.center && v7.noSidebarToday && v7.react && v7.width && v7.sidebarWorkers && v7.crumbWorkers
@@ -267,7 +314,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'V7 frame: side menu (the open section lit), no breadcrumb, date / greeting / weather in the middle, no page titles, no side panel, the glass panels cast no shadow on the background; Accounting: one layout on every section (the tabs, then the same figures, in the same place), the period centred ' + JSON.stringify(v7));
   // Hebrew mirrors the frame only: the menu on the right, the account on the left, the page left to right.
   await p.evaluate(() => setLanguage('he', {save:false})); await waitFor(p, () => I18N_LANG === 'he' && document.documentElement.lang === 'he');
-  await sleep(400);
+  // the frame mirrored and Today's words in Hebrew drawn
+  await waitFor(p, () => document.querySelector('[data-testid=shell-menu]').getBoundingClientRect().right > innerWidth - 2
+    && (document.querySelector('#todayRoot [data-testid=today] p') || {}).textContent === 'נוכחות בזמן אמת', 5000);
   const v7he = await p.evaluate(() => {
     const box = q => document.querySelector(q).getBoundingClientRect();
     return {menuRight: box('[data-testid=shell-menu]').right > innerWidth - 2, acctLeft: box('[data-testid=account-btn]').left < box('[data-testid=app-brand]').left, brandRight: box('[data-testid=app-brand]').left > innerWidth / 2, noCrumb: !document.querySelector('[data-testid=shell-crumb]'),
@@ -278,32 +327,34 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Today, drawn in React (stage 6a): the figures as glass tiles, the sections as panels; a figure filters
   // to its section ("Show all" brings the rest back), the arrow folds a section (kept on this device).
   const tf = await p.evaluate(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
-    switchTab('dashboard'); await wait(300);
+    const r = {};
+    switchTab('dashboard'); await T.until(() => document.querySelectorAll('#todayRoot [data-slot=figures] > button').length === 4 && document.querySelector('#todayRoot section[data-sec=log] button[aria-expanded]'), 3000);
     const root = document.getElementById('todayRoot'), secs = () => [...root.querySelectorAll('section[data-sec]')].map(x => x.dataset.sec);
     const figs = [...root.querySelectorAll('[data-slot=figures] > button')];
     r.figs = figs.map(b => b.querySelector('span').textContent).join();
     r.tiles = figs.every(b => getComputedStyle(b).borderTopStyle === 'solid' && parseFloat(getComputedStyle(b.querySelector('b')).fontSize) >= 26);
     r.all = secs().join();
     const notices = figs[3]; r.noticeN = Number(notices.querySelector('b').textContent);
-    notices.click(); await wait(150);
+    notices.click(); await T.until(() => secs().join() === 'notices' && root.querySelector('[data-testid=today-filter-note] button'), 3000);
     r.only = secs().join() === 'notices' && /Show all/.test((root.querySelector('[data-testid=today-filter-note]') || {}).textContent || '');
-    root.querySelector('[data-testid=today-filter-note] button').click(); await wait(150);
+    root.querySelector('[data-testid=today-filter-note] button').click(); await T.until(() => secs().join() === r.all, 3000);
     r.back = secs().join() === r.all;
     const logHead = () => root.querySelector('section[data-sec=log] button[aria-expanded]');
-    logHead().click(); await wait(700);
+    const folded = () => JSON.parse(localStorage.getItem('dashFolded') || '[]').includes('log');
     // the body collapses to no height (under the test's fake clock Motion's fade-out never ends, so it may stay in the DOM)
-    const body = logHead().closest('section').children[1];
-    r.folded = logHead().getAttribute('aria-expanded') === 'false' && (!body || body.getBoundingClientRect().height < 1) && JSON.parse(localStorage.getItem('dashFolded') || '[]').includes('log');
-    logHead().click(); await wait(450);
+    const bodyGone = () => { const body = logHead().closest('section').children[1]; return !body || body.getBoundingClientRect().height < 1; };
+    logHead().click(); await T.until(() => logHead().getAttribute('aria-expanded') === 'false' && bodyGone() && folded(), 3500);
+    r.folded = logHead().getAttribute('aria-expanded') === 'false' && bodyGone() && folded();
+    logHead().click(); await T.until(() => logHead().getAttribute('aria-expanded') === 'true' && !folded() && root.querySelector('[data-testid=today-log-empty]'), 3000);
     r.open = logHead().getAttribute('aria-expanded') === 'true' && JSON.parse(localStorage.getItem('dashFolded') || '[]').indexOf('log') < 0;
     r.emptyFrame = getComputedStyle(root.querySelector('[data-testid=today-log-empty]')).borderTopStyle === 'dashed';
     // a notice chip opens the worker's notices sheet; a plate opens the worker card
-    root.querySelector('section[data-sec=notices] [data-slot=badge]').click(); await wait(200);
-    r.sheet = document.getElementById('noticesOverlay').classList.contains('open'); closeModal('noticesOverlay'); await wait(200);
-    switchTab('accounting'); setAccTab('salary'); await new Promise(r => setTimeout(r, 300));
+    const noticesOpen = () => document.getElementById('noticesOverlay').classList.contains('open');
+    root.querySelector('section[data-sec=notices] [data-slot=badge]').click(); await T.until(noticesOpen, 3000);
+    r.sheet = noticesOpen(); closeModal('noticesOverlay'); await T.until(() => !noticesOpen(), 3000);
     const sr = () => document.querySelector('#accountingRoot [data-testid=sal-search]'), btn = () => document.querySelector('#accountingRoot [data-testid=sal-search-btn]');
-    r.hidden = !sr(); btn().click(); await wait(50); r.shown = !!sr() && document.activeElement === sr(); btn().click(); await wait(50); r.closed = !sr();
+    switchTab('accounting'); setAccTab('salary'); await T.until(() => currentTab === 'accounting' && btn(), 3000);
+    r.hidden = !sr(); btn().click(); await T.until(() => sr() && document.activeElement === sr(), 3000); r.shown = !!sr() && document.activeElement === sr(); btn().click(); await T.until(() => !sr(), 3000); r.closed = !sr();
     switchTab('dashboard');
     return r;
   });
@@ -314,21 +365,25 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // a night shift opened yesterday at 23:00 is still on shift after midnight (its IN only in the last 24 hours)
   // while it is under 16 hours old, with its hours up to now.
   const tn = await p.evaluate(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
+    const r = {};
+    const onsiteText = () => (document.querySelector('#todayRoot section[data-sec=onsite]') || {}).textContent || '';
+    const onsiteWas = onsiteText();
     const base = getPunchLog().slice(), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 0);
     r.danaH = (now - y) / 36e5; r.danaOn = r.danaH <= 16;
     const p = (id, wid, name, ts) => ({id, workerId: wid, workerName: name, type: 'in', ts: ts.toISOString(), time: String(ts.getHours()).padStart(2, '0') + ':' + String(ts.getMinutes()).padStart(2, '0'), site: '', clientId: 'c1'});
     try { savePunchLog(base.concat([p('t-avi0', 'w1', 'Avi Cohen', new Date(now.getTime() - 20 * 36e5)), p('t-avi', 'w1', 'Avi Cohen', new Date(now.getTime() - 4 * 36e5)), p('t-dana', 'w2', 'Dana Levi', y)])); } catch (e) {}
     const snap = ManagerBridge.today();
     r.recent = snap.recent.some(e => e.id === 't-dana') && !snap.log.some(e => e.id === 't-dana');
-    switchTab('dashboard'); render(); await wait(400);
+    // Today drawn again with the new punches: Avi's plate there, the section not as it was before them
+    switchTab('dashboard'); render(); await T.until(() => onsiteText() !== onsiteWas && /Avi Cohen/.test(onsiteText()), 3000);
     // the plate's hours (its right side: the figure in .text-fig)
     const plate = name => { const x = [...document.querySelectorAll('#todayRoot section[data-sec=onsite] [data-slot=plate]')].find(el => el.textContent.includes(name));
       return x ? ((x.querySelector('.text-fig') || {}).textContent || '') : ''; };
     r.avi = plate('Avi Cohen'); r.dana = plate('Dana Levi');
     r.onsite = (document.querySelector('#todayRoot section[data-sec=onsite]') || {}).textContent || '';
     try { savePunchLog(base); } catch (e) {}
-    render(); await wait(200);
+    // drawn again without the check's punches
+    render(); await T.until(() => onsiteText() !== r.onsite, 2000);
     return r;
   });
   const hoursOf = t => Number(((t || '').match(/(\d+(?:\.\d+)?)h/) || [])[1]);
@@ -337,7 +392,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'today: a shift open 4h shows 4h (a forgotten IN before it adds nothing), a night shift from before midnight is on shift with its hours while under 16h ' + JSON.stringify(tn));
   // Template 3 on a phone: Today (figures, colored lines), Workers, Accounting — screenshots for review.
   await p.setViewportSize({width: 390, height: 844});
-  const t3 = await p.evaluate(async () => { switchTab('dashboard'); await new Promise(r => setTimeout(r, 300));
+  // the phone's frame drawn: the bottom bar instead of the side menu, Today's tiles
+  const t3 = await p.evaluate(async () => { switchTab('dashboard'); await T.until(() => document.querySelector('[data-testid=shell-bar]') && !document.querySelector('[data-testid=shell-menu]')
+      && document.querySelectorAll('#todayRoot [data-slot=figures] > button').length === 4, 3000);
     const box = q => document.querySelector(q).getBoundingClientRect(), figs = [...document.querySelectorAll('#todayRoot [data-slot=figures] > button')];
     const c = box('[data-testid=shell-greeting]'), hd = box('[data-slot=shell] > header'), br = box('[data-testid=app-brand]'), a = document.querySelector('[data-testid=account-btn]').parentElement.getBoundingClientRect(), tb = getComputedStyle(document.querySelector('[data-slot=shell] > header'));
     return {stats: figs.length, row: figs.every(f => Math.abs(f.getBoundingClientRect().top - figs[0].getBoundingClientRect().top) < 1), lines: document.querySelectorAll('#todayRoot .og-plate').length,
@@ -349,10 +406,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // A long list on a phone scrolls to its end above the bottom bar: the page keeps room for the bar under its last row.
   const endGap = await p.evaluate(async () => {
     const keep = workers.slice(); for (let i = 0; i < 12; i++) workers.push({...workers[0], id: 'tall' + i, name: 'Tall ' + i});
-    switchTab('workers'); await new Promise(r => setTimeout(r, 600)); window.scrollTo(0, 1e6); await new Promise(r => setTimeout(r, 300));
+    switchTab('workers'); await T.until(() => [...document.querySelectorAll('#workersRoot .og-plate')].some(x => x.textContent.includes('Tall 11') && x.getBoundingClientRect().height > 0), 3000);
+    // scrolled to the page's end
+    window.scrollTo(0, 1e6); await T.until(() => scrollY > 0 && Math.ceil(innerHeight + scrollY) >= document.documentElement.scrollHeight - 1, 3000);
     const rows = [...document.querySelectorAll('#workersRoot .og-plate')], bar = document.querySelector('[data-testid=shell-bar]').getBoundingClientRect();
     const r = {rows: rows.length, lastBottom: Math.round(rows[rows.length - 1].getBoundingClientRect().bottom), barTop: Math.round(bar.top)};
-    workers.length = 0; workers.push(...keep); window.scrollTo(0, 0); switchTab('dashboard'); await new Promise(r => setTimeout(r, 300));
+    // back on Today, its button lit in the bottom bar (the next check reads its colour)
+    workers.length = 0; workers.push(...keep); window.scrollTo(0, 0); switchTab('dashboard');
+    await T.until(() => scrollY === 0 && (document.querySelector('[data-testid=shell-bar] > button') || {getAttribute: () => null}).getAttribute('aria-current') === 'page', 3000);
     return r;
   });
   ok(endGap.rows >= 10 && endGap.lastBottom <= endGap.barTop, 'phone: a long list scrolls to its last row above the bottom bar ' + JSON.stringify(endGap));
@@ -362,8 +423,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const shown = btns().map(t => t.querySelector('.lb').textContent.trim());
     const bar = document.querySelector('[data-testid=shell-bar]').getBoundingClientRect(), fixed = Math.abs(bar.bottom - innerHeight) < 2 && Math.abs(bar.width - innerWidth) < 2;
     const todayColor = getComputedStyle(btns()[0]).color;
-    more().click(); await new Promise(r => setTimeout(r, 400));
     const win = () => document.querySelector('[data-testid=window]');
+    more().click(); await T.until(() => win() && win().querySelector('[data-testid=more-item]'), 3000);
     const sheet = !!win(), items = win() ? [...win().querySelectorAll('button span.flex-1')].map(b => b.textContent.trim()) : [];
     // the items are plates of the list template: the bar, no browser border (the page has no preflight)
     const it0 = win() && win().querySelector('[data-testid=more-item]'), ics = it0 && getComputedStyle(it0);
@@ -373,9 +434,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const pe = document.body.style.pointerEvents; document.body.style.pointerEvents = 'auto';
     const barHit = document.elementFromPoint(innerWidth / 2, innerHeight - 20); document.body.style.pointerEvents = pe;
     const onTop = !!win() && !!barHit && win().contains(barHit);
-    if(win()) win().querySelectorAll('button span.flex-1')[0].closest('button').click(); await new Promise(r => setTimeout(r, 400));
+    if(win()) win().querySelectorAll('button span.flex-1')[0].closest('button').click();
+    await T.until(() => currentTab === 'clients' && more().getAttribute('aria-current') === 'page' && (!win() || win().dataset.state === 'closed'), 3000);
     const r = {shown, fixed, todayColor, sheet, items, plate, onTop, tab: currentTab, moreOn: more().getAttribute('aria-current') === 'page', closed: !win() || win().dataset.state === 'closed'};
-    switchTab('dashboard'); await new Promise(r => setTimeout(r, 200)); r.moreOff = more().getAttribute('aria-current') !== 'page';
+    switchTab('dashboard'); await T.until(() => more().getAttribute('aria-current') !== 'page', 3000); r.moreOff = more().getAttribute('aria-current') !== 'page';
     return r;
   });
   ok(bb.shown.join() === 'Today,Schedule,Workers,Accounting,More' && bb.fixed && bb.todayColor === 'rgb(34, 211, 238)' && bb.sheet && bb.items.join() === 'Clients,Suppliers,HR,Admin' && bb.plate && bb.onTop && bb.tab === 'clients' && bb.moreOn && bb.closed && bb.moreOff,
@@ -384,7 +446,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const W0 = await p.evaluate(async () => {
     const w0 = workers.find(w => isActiveWorker(w)); window.__keepSched = JSON.stringify(w0.schedule || []);
     w0.schedule = [{type:'off'}, {type:'work', start:'09:00', end:'17:00'}, {type:'work', start:'22:00', end:'06:00'}, {type:'off'}, {type:'off'}, {type:'off'}, {type:'off'}];
-    filterByClient(null); switchTab('schedule'); render(); await new Promise(r => setTimeout(r, 200));
+    filterByClient(null); switchTab('schedule'); render();
+    // the worker's line drawn with the week just set (off, a day, a night, off…)
+    await T.until(() => { const line = document.querySelector(`#scheduleRoot [data-testid="sched-worker"][data-id="${w0.id}"]`);
+      return !!line && [...line.querySelectorAll('[data-testid="daymarks"] i')].map(i => i.dataset.k).join('') === '-wn----'; }, 3000);
     return w0.id;
   });
   const schedPlate = `#scheduleRoot [data-testid="sched-worker"][data-id="${W0}"] > [data-slot="plate"] > [role="button"]`;
@@ -398,7 +463,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   }, schedPlate);
   await p.click(schedPlate, {position: {x: 30, y: 14}});
   sch.days = await waitFor(p, () => document.querySelectorAll('#scheduleRoot [data-testid="sched-day"]').length === 7, 3000);
-  await sleep(300); await p.screenshot({path: SP + '/t3-schedule-days.png'}).catch(()=>{});
+  await p.screenshot({path: SP + '/t3-schedule-days.png', animations: 'disabled'}).catch(()=>{});
   await p.click('#scheduleRoot [data-testid="sched-day"][data-date] >> nth=1');
   sch.editor = await waitFor(p, () => !!document.querySelector('[data-testid="shift-window"]') && /09:00/.test(document.getElementById('shiftFrom').value), 3000);
   await p.keyboard.press('Escape'); await waitFor(p, () => !document.querySelector('[data-testid="shift-window"]'), 3000);
@@ -416,22 +481,28 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   }));
   await p.click('#scheduleRoot [data-testid="site-select"]'); await p.waitForSelector('[role="option"]');
   sc6.opts = await p.evaluate(() => [...document.querySelectorAll('[role="option"]')].map(o => o.innerText.trim()));
-  await p.click('[role="option"]:has-text("' + sc6.site.name + '")'); await sleep(150);
+  await p.click('[role="option"]:has-text("' + sc6.site.name + '")');
+  await p.waitForFunction(([id, name]) => selectedClientId === id && document.querySelector('#scheduleRoot [data-testid="site-select"]').innerText.trim() === name,
+    [sc6.site.id, sc6.site.name], {timeout: 5000}).catch(() => {});
   Object.assign(sc6, await p.evaluate(id => ({
     filtered: selectedClientId === id,
     crumbSite: !document.querySelector('[data-testid=shell-crumb]') && document.querySelector('#scheduleRoot [data-testid="site-select"]').innerText.trim(),
   }), sc6.site.id));
-  await p.click('#scheduleRoot [data-testid="site-select"]'); await p.click('[role="option"]:has-text("All sites")'); await sleep(150);
+  await p.click('#scheduleRoot [data-testid="site-select"]'); await p.click('[role="option"]:has-text("All sites")');
+  await waitFor(p, () => selectedClientId === null && document.querySelector('#scheduleRoot [data-testid="site-select"]').innerText.trim() === 'All sites', 5000);
   sc6.back = await p.evaluate(() => selectedClientId === null && document.querySelector('#scheduleRoot [data-testid="site-select"]').innerText.trim() === 'All sites');
   ok(sch.arrows === 2 && sch.marks === 7 && /h$/.test(sch.hrs) && sch.kinds === '-wn----' && sc6.noTabs && sc6.shown === 'All sites'
     && sc6.opts.join() === ['All sites', ...sc6.names].join() && sc6.filtered && sc6.back
     && sc6.crumbAll && sc6.crumbSite === sc6.site.name,
     'schedule: glass arrows, one site select (All sites, then the sites by name) filters (the pick shown in the select, no breadcrumb), 7 day marks and the week\'s hours per worker ' + JSON.stringify({sch, sc6}));
   await p.evaluate(() => { workers.find(w => isActiveWorker(w)).schedule = JSON.parse(window.__keepSched); render(); });
-  await p.evaluate(async () => { localStorage.setItem('workersView', 'cards'); switchTab('workers'); await new Promise(r => setTimeout(r, 300)); });
+  await p.evaluate(async () => { localStorage.setItem('workersView', 'cards'); switchTab('workers');
+    await T.until(() => currentTab === 'workers' && [...document.querySelectorAll('#workersRoot [data-testid="worker-plate"]')].some(c => c.getBoundingClientRect().height > 0), 3000); });
   await p.screenshot({path: SP + '/t3-workers.png'}).catch(()=>{});
   // Salary on a phone: the Data Table becomes plates; a tap opens a plate's details under it.
-  const salPhone = await p.evaluate(async () => { switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all'); await new Promise(res => setTimeout(res, 200));
+  const salPhone = await p.evaluate(async () => { switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all');
+    await T.until(() => currentTab === 'accounting' && document.querySelector('#accountingRoot [data-slot=data-table]') && document.querySelector('#accountingRoot [data-testid=sal-row] .og-plate')
+      && document.querySelector('#accountingRoot [data-testid=acc-period-nav]'), 3000);
     const r = {kind: (document.querySelector('#accountingRoot [data-slot=data-table]') || {dataset: {}}).dataset.kind};
     const tabs = document.getElementById('accTabs'), tb = tabs.getBoundingClientRect(), btns = [...tabs.querySelectorAll('button')];
     r.tabsFit = tabs.scrollWidth <= tabs.clientWidth + 1 && btns.every(b => { const x = b.getBoundingClientRect(); return x.left >= tb.left - 1 && x.right <= tb.right + 1 && Math.abs(x.top - btns[0].getBoundingClientRect().top) < 1; });
@@ -439,36 +510,44 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.navCentred = Math.abs((e0.left - nav.left) - (nav.right - e1.right)) < 3;
     const plate = document.querySelector('#accountingRoot [data-testid=sal-row] .og-plate');
     if (plate) { plate.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerType: 'touch', isPrimary: true})); plate.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerType: 'touch', isPrimary: true})); }
-    await new Promise(res => setTimeout(res, 450));
-    const det = document.querySelector('#accountingRoot [data-testid=sal-row] [data-testid=sal-det]'); r.open = !!det && det.getBoundingClientRect().height > 40;
-    window.scrollTo(0, 0); document.querySelector('#sectionAccounting').scrollIntoView(); await new Promise(res => setTimeout(res, 300)); return r; });
-  await p.screenshot({path: SP + '/t3-accounting.png'}).catch(()=>{});
+    const detOf = () => document.querySelector('#accountingRoot [data-testid=sal-row] [data-testid=sal-det]');
+    await T.until(() => detOf() && detOf().getBoundingClientRect().height > 40, 3000);
+    const det = detOf(); r.open = !!det && det.getBoundingClientRect().height > 40;
+    // the scroll is instant (no smooth scrolling on the page): one frame for the screenshot below
+    window.scrollTo(0, 0); document.querySelector('#sectionAccounting').scrollIntoView(); await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))); return r; });
+  await p.screenshot({path: SP + '/t3-accounting.png', animations: 'disabled'}).catch(()=>{});
   ok(salPhone.kind === 'cards' && salPhone.open, 'salary on a phone: plates, a tap opens the details under the plate ' + JSON.stringify(salPhone));
   ok(salPhone.tabsFit && salPhone.navCentred, 'accounting on a phone: Salary / Billing / Approvals / Alerts fit whole on one line, the period centred ' + JSON.stringify(salPhone));
   // A narrow phone (360px): the tabs still fit whole, Alerts not cut.
-  await p.setViewportSize({width: 360, height: 800}); await sleep(300);
+  await p.setViewportSize({width: 360, height: 800}); await waitFor(p, () => innerWidth === 360 && document.getElementById('accTabs').clientWidth <= 360, 5000);
   const tabs360 = await p.evaluate(() => { const tabs = document.getElementById('accTabs'), tb = tabs.getBoundingClientRect(), btns = [...tabs.querySelectorAll('button')];
     return {fit: tabs.scrollWidth <= tabs.clientWidth + 1 && btns.every(b => { const x = b.getBoundingClientRect(); return x.left >= tb.left - 1 && x.right <= tb.right + 1 && Math.abs(x.top - btns[0].getBoundingClientRect().top) < 1; }),
       sw: tabs.scrollWidth, cw: tabs.clientWidth}; });
   ok(tabs360.fit, 'accounting at 360px: every tab fits whole on one line ' + JSON.stringify(tabs360));
-  await p.setViewportSize({width: 390, height: 844}); await sleep(300);
+  await p.setViewportSize({width: 390, height: 844}); await waitFor(p, () => innerWidth === 390, 5000);
   await p.evaluate(async () => { await ManagerBridge.setPeriod('week'); });
   await p.setViewportSize({width: 1280, height: 720});
   ok(t3.stats === 4 && t3.row && t3.lines >= 1, 'today: four figure tiles in one row on a phone and colored plates ' + JSON.stringify(t3));
   ok(t3.oneRow && t3.fixed && t3.greetHidden && t3.shortDate && t3.noMenu, 'V7 on a phone: one header row fixed at the top (logo · short date and weather · buttons; no breadcrumb), the greeting\'s words hidden, the bottom bar stays ' + JSON.stringify(t3));
   // On a phone a worker card is compact: one summary line instead of the detail rows.
   await p.setViewportSize({width: 390, height: 800});
-  const wc = await p.evaluate(async () => { switchTab('workers'); await new Promise(r => setTimeout(r, 200));
+  const wc = await p.evaluate(async () => { switchTab('workers');
+    await T.until(() => { const c = document.querySelector('#workersRoot [data-testid="worker-plate"]'); return c && c.getBoundingClientRect().height > 0 && c.querySelector('[data-testid="worker-hours"]'); }, 3000);
     const c = document.querySelector('#workersRoot [data-testid="worker-plate"]'); return c ? {h: c.getBoundingClientRect().height, name: c.querySelector('[data-testid="worker-name"]').textContent, full: c.querySelector('[data-testid="worker-name"]').title, hrs: (c.querySelector('[data-testid="worker-hours"]') || {}).textContent, kb: !!c.querySelector('button[aria-label="Actions"]'), sw: c.classList.contains('og-sw')} : {}; });
   await p.setViewportSize({width: 1280, height: 720});
   ok(wc.h > 0 && wc.h < 100 && wc.name && wc.name === wc.full && /h$/.test(wc.hrs) && wc.kb && wc.sw, 'workers: on a phone a worker is one plate — the full name (… when it does not fit), the month\'s hours, ⋮, swipe ' + JSON.stringify(wc));
   // On a phone the worker, client and supplier windows open at one size, the full sheet (owner).
   await p.setViewportSize({width: 390, height: 800});
-  const wsz = await p.evaluate(async () => { const w8 = () => new Promise(r => setTimeout(r, 200)); const h = id => Math.round(document.getElementById(id).getBoundingClientRect().height);
+  const wsz = await p.evaluate(async () => { const h = id => Math.round(document.getElementById(id).getBoundingClientRect().height);
+    const shown = (ov, m) => T.until(() => document.getElementById(ov).classList.contains('open') && h(m) > 0, 3000);
     // each window closed and gone before the next opens: one opened over a closing one would go back to it (__returnTo)
-    openEditWorker(0); await w8(); const worker = h('workerModal'); closeModal('workerOverlay'); await w8(); await w8();
-    openEditClient(clients[0].id); await w8(); const client = h('clientModal'); closeModal('clientOverlay'); await w8(); await w8();
-    openEditSupplier(suppliers[0].id); await w8(); const supplier = h('supplierModal'); closeModal('supplierOverlay'); await w8(); await w8();
+    const gone = () => T.until(() => !document.querySelector('.overlay.open'), 3000);
+    openEditWorker(0); await shown('workerOverlay', 'workerModal'); const worker = h('workerModal'); closeModal('workerOverlay'); await gone();
+    openEditClient(clients[0].id); await shown('clientOverlay', 'clientModal'); const client = h('clientModal'); closeModal('clientOverlay'); await gone();
+    openEditSupplier(suppliers[0].id); await shown('supplierOverlay', 'supplierModal'); const supplier = h('supplierModal'); closeModal('supplierOverlay'); await gone();
+    // negative: no window comes back after the last one closed (a window goes back to the one it was opened from
+    // 60 ms after it closes, MODAL_CHAIN_MS 250 in src/manager/page/windows.ts) — a quiet moment longer than that
+    await T.tick(400);
     return {worker, client, supplier, left: [...document.querySelectorAll('.overlay.open')].map(o => o.id)}; });
   await p.setViewportSize({width: 1280, height: 720});
   ok(wsz.worker > 600 && wsz.client === wsz.worker && wsz.supplier === wsz.worker && !wsz.left.length, 'windows: on a phone the worker, client and supplier windows are one size ' + JSON.stringify(wsz));
@@ -512,13 +591,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const r = {}, tap = () => { const ov = document.getElementById('workerOverlay'); ov.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); ov.click(); };
     const wi = workers.findIndex(w => w.id === 'w2'), keepPhone = workers[wi].phone;
     openEditWorker(wi); r.noSaveBtn = !!document.querySelector('#workerModal [data-testid="worker-editor"]') && ![...document.querySelectorAll('#workerModal button')].some(b => /^\s*(Save|Create|שמור|צור עובד)/.test(b.textContent));
+    // the window closes once its save is done (src/manager/worker-save.ts closes it last)
+    const closed = () => !document.getElementById('workerOverlay').classList.contains('open');
     T.fill('wPhone', '0547770000'); tap();
-    await new Promise(res => setTimeout(res, 300));
-    r.saved = workers[wi].phone; r.closed = !document.getElementById('workerOverlay').classList.contains('open');
-    openEditWorker(wi); T.fill('wPhone', keepPhone || ''); tap(); await new Promise(res => setTimeout(res, 300));
-    openEditWorker(wi); T.fill('wGiven', ''); T.fill('wSurname', ''); tap(); await new Promise(res => setTimeout(res, 300));
-    r.nameKept = workers[wi].name; r.closedEmpty = !document.getElementById('workerOverlay').classList.contains('open');
-    const n = workers.length; openAddWorker(); tap(); await new Promise(res => setTimeout(res, 300));
+    await T.until(() => closed() && workers[wi].phone === '0547770000', 3000);
+    r.saved = workers[wi].phone; r.closed = closed();
+    openEditWorker(wi); T.fill('wPhone', keepPhone || ''); tap(); await T.until(() => closed() && (workers[wi].phone || '') === (keepPhone || ''), 3000);
+    openEditWorker(wi); T.fill('wGiven', ''); T.fill('wSurname', ''); tap(); await T.until(closed, 3000);
+    // an empty name closes the window at once, inside the save's first step: the page's one-save-at-a-time flag
+    // is only dropped by the save's promise chain, which every microtask has run by the next task — let it, so
+    // the new worker's tap below is not refused as a second save
+    await new Promise(res => setTimeout(res, 0));
+    r.nameKept = workers[wi].name; r.closedEmpty = closed();
+    const n = workers.length; openAddWorker(); tap(); await T.until(closed, 3000);
     r.noNew = workers.length === n && !document.getElementById('workerOverlay').classList.contains('open');
     return r;
   });
@@ -532,14 +617,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   lg.sheet = await p.evaluate(l => { const el = document.querySelector(l); return {open: !!el, all: [...el.querySelectorAll('.lang-li')].map(b => b.querySelector('b').textContent + '/' + b.querySelector('small').textContent).join(), ticked: el.querySelector('.lang-li.on').dataset.lang}; }, list);
   await p.fill('#lang-search', 'hebr'); lg.sheet.found = await p.evaluate(l => [...document.querySelectorAll(l + ' .lang-li')].map(b => b.dataset.lang).join(), list);
   await p.fill('#lang-search', 'zz'); lg.sheet.none = await p.evaluate(l => document.querySelectorAll(l + ' .lang-li').length === 0 && !!document.querySelector(l + ' .lang-none'), list);
-  await p.keyboard.press('Escape'); await sleep(500);
+  await p.keyboard.press('Escape'); await waitFor(p, () => { const w = document.querySelector('[data-testid=window]'); return !w || w.dataset.state === 'closed'; }, 5000);
   lg.sheet.closed = await p.evaluate(() => { const w = document.querySelector('[data-testid=window]'); return !w || w.dataset.state === 'closed'; });
   const setLang = async l => {
     await p.click(hdrLang); await p.waitForSelector(list); await p.click(list + ' .lang-li[data-lang="' + l + '"]');
-    await sleep(300);
     return p.evaluate(async l => {
       for(let i = 0; i < 40 && I18N_LANG !== l; i++) await new Promise(res => setTimeout(res, 150));
-      switchTab('accounting'); await new Promise(res => setTimeout(res, 300));
+      // Accounting drawn in the picked language (its menu button's word), the language window closed
+      switchTab('accounting');
+      await T.until(() => { const w = document.querySelector('[data-testid=window]'), b = document.querySelector('[data-testid=shell-menu] button:has([data-testid=tab-accounting])');
+        return currentTab === 'accounting' && !!b && b.innerText.trim() === tr('Accounting') && !!document.querySelector('#accountingRoot [data-testid=sal-table] thead th')
+          && !!document.querySelector('#accountingRoot [data-testid=acc-period]') && (!w || w.dataset.state === 'closed'); }, 5000);
       const w = document.querySelector('[data-testid=window]');
       return {lang: I18N_LANG, tab: document.querySelector('[data-testid=shell-menu] button:has([data-testid=tab-accounting])').innerText.trim(),
         head: ((document.querySelector('#accountingRoot [data-testid=sal-table] thead th') || {}).textContent || '').trim(),
@@ -551,22 +639,29 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   lg.he = await setLang('he');
   lg.ru = await setLang('ru');
   lg.en = await setLang('en');
+  // each pick is also sent to the account unawaited: the last one (English) is there before the next pick, so an
+  // earlier one can never land after it
+  await untilSrv(userDoc('owner1'), d => d.language === 'en');
   ok(lg.sheet.open && lg.sheet.all === 'English/English,עברית/Hebrew,Русский/Russian' && lg.sheet.ticked === 'en' && lg.sheet.found === 'he' && lg.sheet.none && lg.sheet.closed, 'language: the Language button opens a window with every language (own name + English), the current one ticked, a search, closes with Escape ' + JSON.stringify(lg.sheet));
   ok(lg.he.lang === 'he' && lg.he.tab === 'חשבונות' && lg.he.head === 'עובד' && lg.he.sec === 'חישוב שכר' && lg.he.period === 'השבוע' && lg.he.stored === 'he' && lg.he.selects && lg.def === 'en' && !lg.firmField, 'language: English by default; the header Language button switches to Hebrew sees Accounting in Hebrew ' + JSON.stringify(lg.he));
   ok(lg.ru.lang === 'ru' && lg.ru.tab === 'Бухгалтерия' && lg.ru.head === 'Работник' && lg.ru.sec === 'Расчёт зарплаты' && lg.ru.stored === 'ru', 'language: Russian shows Accounting in Russian ' + JSON.stringify(lg.ru));
   ok(lg.en.lang === 'en' && lg.en.tab === 'Accounting' && lg.en.sec === 'Salary Calculation' && lg.en.period === 'This Week', 'language: back to English ' + JSON.stringify(lg.en));
   // One Language button per page; the user's last choice follows them to a new device.
-  await p.evaluate(() => setLanguage('he')); await sleep(1500);
+  await p.evaluate(() => setLanguage('he'));
+  ok(!!(await untilSrv(userDoc('owner1'), d => d.language === 'he')), 'language: the pick is kept on the account (updateMyLanguage)');
   {
-    const c2 = await newCtx(); const p2 = await page(c2);
+    // the sign-in screen as most people see it: with its motion (the background, the rotating titles — SignIn.tsx's still())
+    const c2 = await newCtx({reducedMotion: 'no-preference'}); const p2 = await page(c2);
     await p2.goto(BASE + 'schedule-manager.html'); await p2.waitForSelector('#loginScreen', {state:'visible'});
-    const onLogin = await p2.evaluate(() => ({card: (() => { const c = document.querySelector('.login-card'), cs = getComputedStyle(c); return cs.position === 'fixed' && cs.borderRadius === '22px' && !!c.querySelector('.og-mark') && /gbtn/.test(document.getElementById('loginBtn').className); })(), n: document.querySelectorAll('.lang-btn').length, selects: document.querySelectorAll('select.lang-select').length, inLogin: !!document.querySelector('#loginScreen [data-testid=lang-btn].on-cover'), lang: I18N_LANG}));
-    await p2.fill('#loginUsername', 'owner1'); await p2.fill('#loginPassword', 'owner-pass-1'); await p2.click('#loginBtn');
-    await p2.waitForNavigation().catch(()=>{});
+    const onLogin = await p2.evaluate(() => ({card: (() => { const c = document.querySelector('.login-card'), cs = getComputedStyle(c); return cs.position === 'fixed' && cs.borderRadius === '22px' && !!c.querySelector('.og-mark') && /gbtn/.test(document.getElementById('loginBtn').className); })(), n: document.querySelectorAll('.lang-btn').length, selects: document.querySelectorAll('select.lang-select').length, inLogin: !!document.querySelector('#loginScreen [data-testid=lang-btn].on-cover'), lang: I18N_LANG,
+      moving: !matchMedia('(prefers-reduced-motion: reduce)').matches && getComputedStyle(document.getElementById('loginFx')).display !== 'none'}));
+    await p2.fill('#loginUsername', 'owner1'); await p2.fill('#loginPassword', 'owner-pass-1');
+    await reloadOf(p2, () => p2.click('#loginBtn'));
     const after = await waitFor(p2, () => I18N_LANG === 'he' && !!document.querySelector('header [data-testid=lang-btn]') && document.querySelectorAll('.lang-btn').length === 1, 15000);
-    ok(onLogin.card, 'sign-in: a compact glass card pinned over the site, with the logo and a glass Sign in ' + JSON.stringify(onLogin));
+    ok(onLogin.card && onLogin.moving, 'sign-in: a compact glass card pinned over the site, with the logo and a glass Sign in; its moving background on ' + JSON.stringify(onLogin));
     ok(onLogin.n === 1 && !onLogin.selects && onLogin.inLogin && onLogin.lang === 'en' && after, 'language: one Language button per page (login screen, then the title bar); the user\'s last choice comes back on a new device ' + JSON.stringify(onLogin));
-    await p2.evaluate(() => setLanguage('en')); await sleep(1000);
+    await p2.evaluate(() => setLanguage('en'));
+    ok(!!(await untilSrv(userDoc('owner1'), d => d.language === 'en')), 'language: English again, kept on the account');
     await c2.close();
   }
   await p.evaluate(() => setLanguage('en', {save:false}));
@@ -575,8 +670,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   {
     const th = await p.evaluate(async () => {
       const r = {def: document.documentElement.dataset.theme, stored: localStorage.getItem('uiTheme')};
-      const wait = ms => new Promise(res => setTimeout(res, ms));
-      document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await wait(200);
+      const menu = () => document.querySelector('[data-testid=account-menu]');
+      document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await T.until(menu, 3000);
       const sw = () => document.querySelector('header [data-testid=header-theme] [data-testid=theme-switch]');
       r.notInMenu = !document.querySelector('[data-testid=account-menu] [data-testid=theme-switch]');
       r.items = [...sw().querySelectorAll('button[data-theme-v]')].map(b => b.dataset.testid.slice(6) + '/' + b.innerText.trim()).join();
@@ -591,17 +686,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         r.fits = mb.width > 0 && sw().getBoundingClientRect().width > 0;
         // no words beside it (owner, 2026-12-09): the moon and the sun inside the switch, no Theme label
         r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=header-theme]').innerText); }
-      sw().querySelector('[data-testid=theme-light]').click(); await wait(100);
+      sw().querySelector('[data-testid=theme-light]').click();
+      await T.until(() => document.documentElement.dataset.theme === 'light' && (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid === 'theme-light'
+        && sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'checked', 3000);
       r.light = document.documentElement.dataset.theme; r.saved = localStorage.getItem('uiTheme');
       r.on = (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid?.slice(6); r.toggle = sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'checked'; // the knob at the right once Light is picked
       r.open = !!document.querySelector('[data-testid=account-menu]');
       r.ground = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
-      document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200);
+      document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !menu(), 3000);
       return r;
     });
     ok(th.def === 'dark' && th.notInMenu && th.items === 'dark/Dark,light/Light' && th.toggle && th.light === 'light' && th.saved === 'light' && th.on === 'light' && th.open && th.ground === '#eef1f7', 'theme: Dark by default; the title bar\'s one switch beside the bell (Dark / Light), none in the account menu, turns the light theme on, on this device ' + JSON.stringify(th));
     ok(th.menuGlass && th.tail && th.fits && th.noWords, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), the theme switch shown ' + JSON.stringify(th));
-    await sleep(1500);
+    ok(!!(await untilSrv(userDoc('owner1'), d => d.theme === 'light')), 'theme: the light theme is kept on the account (updateMyTheme)');
     const c3 = await newCtx(); const p3 = await page(c3);
     await p3.goto(BASE + 'schedule-manager.html'); await p3.waitForSelector('#loginScreen', {state:'visible'});
     const before = await p3.evaluate(() => ({look: document.documentElement.dataset.theme, sw: document.querySelectorAll('#loginTheme [data-theme-v]').length, on: (document.querySelector('#loginTheme [data-theme-v][data-state=on]') || {}).dataset?.themeV}));
@@ -610,19 +707,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await p3.screenshot({path: SP + '/theme-light-manager.png'});
     ok(before.look === 'dark' && before.sw === 2 && before.on === 'dark' && back, 'theme: the sign-in screen has the same switch (Dark on a new device); the user\'s light theme comes back with the login ' + JSON.stringify(before));
     // and back: Dark again, on the account too
-    await p3.evaluate(async () => { const wait = ms => new Promise(res => setTimeout(res, ms));
-      document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await wait(200);
-      document.querySelector('[data-testid=header-theme] [data-testid=theme-dark]').click(); await wait(300);
-      document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200); });
-    await sleep(800);
-    ok(await p3.evaluate(() => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark' && getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() === '#10141f'), 'theme: Dark switches the light theme off again');
-    await sleep(1000);
+    await p3.evaluate(async () => { const menu = () => document.querySelector('[data-testid=account-menu]');
+      document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await T.until(menu, 3000);
+      document.querySelector('[data-testid=header-theme] [data-testid=theme-dark]').click(); await T.until(() => document.documentElement.dataset.theme === 'dark', 3000);
+      document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !menu(), 3000); });
+    ok(await waitFor(p3, () => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark' && getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() === '#10141f', 5000), 'theme: Dark switches the light theme off again');
+    ok(!!(await untilSrv(userDoc('owner1'), d => d.theme === 'dark')), 'theme: Dark is kept on the account too');
     await c3.close();
     await p.evaluate(() => setTheme('dark', {save:false}));
   }
   // Schedule: a shift for one date only wins over the weekly roster on that date (set in the React shift window).
   const dsKey = await p.evaluate(async () => {
-    filterByClient('c1'); switchTab('schedule'); await new Promise(r => setTimeout(r, 200));
+    filterByClient('c1'); switchTab('schedule');
+    await T.until(() => currentTab === 'schedule' && selectedClientId === 'c1' && document.querySelector('#scheduleRoot [data-testid="sched-worker"][data-id="w1"] > [data-slot="plate"] > [role="button"]'), 3000);
     const wi = workers.findIndex(w => w.id === 'w1'), d = new Date(weekStart); d.setDate(d.getDate() + 3);
     window.__dsWeekly = JSON.stringify(workers[wi].schedule[3]);
     return localYMD(d);
@@ -656,7 +753,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     window.__cpKeep = JSON.stringify(w.dateShifts || {}); window.__cpPunches = getPunchLog().length;
     // last week: Mon 08–12 and Tue 09–13; this week's Tue is already a day off for that date
     w.dateShifts = Object.assign({}, w.dateShifts, {[ymd(-6)]: {type:'work', start:'08:00', end:'12:00'}, [ymd(-5)]: {type:'work', start:'09:00', end:'13:00'}, [ymd(2)]: {type:'off', start:null, end:null}});
-    render(); await new Promise(r => setTimeout(r, 100));
+    render(); await T.until(() => currentTab === 'schedule' && document.querySelector('#scheduleRoot [data-testid="copy-last"]'), 3000);
     return {mon: ymd(1), tue: ymd(2), mon1: ymd(8), mon2: ymd(15)};
   });
   const cw = {};
@@ -706,27 +803,32 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.csv = (await parseHoursExcelFile(new File([csv], 'h.csv'))).map(x => x.date).join();
     const pend = async () => ((await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadPendingHours'})})).json()).batches||[]).length;
     const before = await pend();
-    openHoursImportModal('w1'); await T.tick(50);
+    openHoursImportModal('w1'); await T.until(() => document.getElementById('hoursImportOverlay').classList.contains('open') && document.getElementById('hoursImportFile'), 3000);
     const inp = document.getElementById('hoursImportFile'), dt = new DataTransfer();
     dt.items.add(new File([csv], 'bad.csv', {type: 'text/csv'}));
     inp.files = dt.files; inp.dispatchEvent(new Event('change', {bubbles: true}));
     r.red = await T.until(() => document.querySelector('#hoursImportPreview [data-testid="hours-bad-rows"]'), 5000)
       && document.querySelectorAll('#hoursImportPreview [data-bad]').length === 1;
     document.getElementById('hoursImportSubmitBtn').click();
-    await T.tick(600);
+    // the refusal is the window's own (its toast); a moment more for a request that should never start
+    r.refused = await T.until(() => /could not be read/.test(document.getElementById('toast').textContent), 3000);
+    await T.tick(600);  // negative: no request starts within it
     r.notSent = (await pend()) === before;
     closeModal('hoursImportOverlay');
     // times in other forms become HH:MM; a day with no times is dropped; a time that is not one is red and nothing is sent
     const tcsv = 'Date,In,Out\n01/10/2026,8.30,1700\n02/10/2026,8,16:30:00\n03/10/2026,,\n04/10/2026,abc,12:00\n';
     r.times = (await parseHoursExcelFile(new File([tcsv], 't.csv'))).map(x => x.inTime + '-' + x.outTime).join();
-    openHoursImportModal('w1'); await T.tick(50);
-    const inp2 = document.getElementById('hoursImportFile'), dt2 = new DataTransfer();
+    // opened anew: the last file's red rows gone
+    openHoursImportModal('w1'); await T.until(() => document.getElementById('hoursImportOverlay').classList.contains('open') && document.getElementById('hoursImportFile')
+      && !document.querySelector('#hoursImportPreview [data-testid="hours-bad-rows"]'), 3000);
+    const inp2 =document.getElementById('hoursImportFile'), dt2 = new DataTransfer();
     dt2.items.add(new File([tcsv], 'badtime.csv', {type: 'text/csv'}));
     inp2.files = dt2.files; inp2.dispatchEvent(new Event('change', {bubbles: true}));
     r.redTime = await T.until(() => document.querySelector('#hoursImportPreview [data-testid="hours-bad-rows"]'), 5000)
       && document.querySelectorAll('#hoursImportPreview [data-bad]').length === 1;
     document.getElementById('hoursImportSubmitBtn').click();
-    await T.tick(600);
+    r.refusedTime = await T.until(() => /could not be read/.test(document.getElementById('toast').textContent), 3000);
+    await T.tick(600);  // negative: no request starts within it
     r.timeNotSent = (await pend()) === before;
     closeModal('hoursImportOverlay');
     // the server refuses a time that is not HH:MM, and an OUT with no IN
@@ -738,9 +840,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.serverRefuses = !!sv.error && (await pend()) === before;
     return r;
   });
-  ok(hd.xlsx === '01/10/2026,02/10/2026' && hd.csv === '05/10/2026,31/02/2026' && hd.red && hd.notSent && hd.serverRefuses,
+  ok(hd.xlsx === '01/10/2026,02/10/2026' && hd.csv === '05/10/2026,31/02/2026' && hd.red && hd.refused && hd.notSent && hd.serverRefuses,
     'upload hours: dates in other forms become dd/MM/yyyy, a CSV is read day first, a date that is not one is red and nothing is sent ' + JSON.stringify(hd));
-  ok(hd.times === '08:30-17:00,08:00-16:30,abc-12:00' && hd.redTime && hd.timeNotSent && hd.serverRefusesTime,
+  ok(hd.times === '08:30-17:00,08:00-16:30,abc-12:00' && hd.redTime && hd.refusedTime && hd.timeNotSent && hd.serverRefusesTime,
     'upload hours: times in other forms become HH:MM, a day with no times is dropped, a time that is not one is red and nothing is sent ' + JSON.stringify(hd));
   // The worker window's save (docs/workers.md → Saving): closed with nothing changed it writes nothing; an edited
   // number that another worker has is refused for every login; a rescan that finds a passport stores its scan as one.
@@ -752,55 +854,62 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     window.alert = m => alerts.push(String(m));
     window.autoUploadWithRetry = async (isId, id) => { uploads.push([isId, id]); return true; };
     const off = () => [0, 1, 2, 3, 4, 5, 6].map(() => ({type: 'off', start: null, end: null}));
+    // the page's own save state (its 800 ms autosave, then the save under way): the cleanup below deletes only once no
+    // save holding these workers is left to land after the delete and write them back (seen under load, 2026-12-10)
+    let saveNow = 'saved'; ManagerData.on('save', s => { saveNow = s; });
     workers.push({id: 'wa4n', name: 'Noop Four', docGiven: 'Noop', docSurname: 'Four', clientIds: [], schedule: off()},
       {id: 'wa4a', name: 'Dup A', docGiven: 'Dup', docSurname: 'A', docId: '111111118', docType: 'israeli_id', clientIds: [], schedule: off()},
       {id: 'wa4b', name: 'Dup B', docGiven: 'Dup', docSurname: 'B', docId: '022222222', docType: 'israeli_id', clientIds: [], schedule: off()},
       {id: 'wa4p', name: 'Hand Added', docGiven: 'Hand', docSurname: 'Added', docId: '1234567', docType: 'israeli_id', clientIds: [], schedule: off()},
       {id: 'wa4s', name: 'Eight Digits', docGiven: 'Eight', docSurname: 'Digits', docId: '33333334', docType: 'israeli_id', clientIds: [], schedule: off()});
     const idx = id => workers.findIndex(w => w.id === id), rec = id => workers[idx(id)];
+    // the worker window open on this record (its given name in the form), and closed again
+    const isOpen = () => document.getElementById('workerOverlay').classList.contains('open');
+    const shows = given => T.until(() => isOpen() && T.val('wGiven') === given, 3000);
+    const closed = () => T.until(() => !isOpen(), 3000);
     try {
       // 1. opened and closed: no save, no start date of today, nothing stored
-      openEditWorker(idx('wa4n')); await T.tick(50);
-      await saveWorker({auto: true}); await T.tick(100);
+      openEditWorker(idx('wa4n')); await shows('Noop');
+      await saveWorker({auto: true}); await closed();
       r.noop = commits === 0 && sigs === 0 && uploads.length === 0 && !rec('wa4n').startDate && !document.getElementById('workerOverlay').classList.contains('open');
       // 2. an edited number (typed without its leading 0) that worker B has: refused, the record keeps its number
-      openEditWorker(idx('wa4a')); await T.tick(50);
-      T.fill('wDocId', '22222222'); await T.tick(20);
-      await saveWorker({auto: true}); await T.tick(100);
+      openEditWorker(idx('wa4a')); await shows('Dup');
+      T.fill('wDocId', '22222222'); await T.until(() => T.val('wDocId') === '22222222', 3000);
+      await saveWorker({auto: true}); await T.until(() => alerts.length === 1, 3000);
       r.dup = alerts.length === 1 && rec('wa4a').docId === '111111118' && commits === 0;
       closeModal('workerOverlay');
       // 2b. an older 8-digit number, another field edited: the number is written as stored (the signed print's hash stays)
-      openEditWorker(idx('wa4s')); await T.tick(50);
-      T.fill('wPhone', '0501234567'); await T.tick(20);
-      await saveWorker({auto: true}); await T.tick(100);
+      openEditWorker(idx('wa4s')); await shows('Eight');
+      T.fill('wPhone', '0501234567'); await T.until(() => T.val('wPhone') === '0501234567', 3000);
+      await saveWorker({auto: true}); await closed();
       r.keepId = commits === 1 && rec('wa4s').docId === '33333334' && rec('wa4s').phone === '0501234567' && sigs === 0 && uploads.length === 0;
       closeModal('workerOverlay');
       // 3. a worker added by hand (Israeli ID), rescanned: the passport found is stored as its scan and the type is kept
       window.__aiRescanWorkerId = 'wa4p';
       openWorkerModalFromScan({type: 'passport', given: 'HAND', surname: 'ADDED', passportNo: 'AB1234567'});
-      await T.tick(100);
-      await saveWorker({auto: true}); await T.tick(100);
+      await shows('HAND');
+      await saveWorker({auto: true}); await closed();
       r.passport = uploads.length === 1 && uploads[0][0] === false && uploads[0][1] === 'wa4p' && rec('wa4p').docType === 'passport';
       closeModal('workerOverlay'); window.__aiRescanWorkerId = null;
       // 4. a new worker from a foreign passport: single unless set (owner, 2026-12-06); from an ID card: left for its ספח
-      openWorkerModalFromScan({type: 'passport', given: 'NEW', surname: 'PASS', passportNo: 'ZZ7654321'}); await T.tick(100);
+      openWorkerModalFromScan({type: 'passport', given: 'NEW', surname: 'PASS', passportNo: 'ZZ7654321'}); await shows('NEW');
       r.single = (document.getElementById('wMaritalStatus') || {}).dataset?.value === 'marital_single';
       closeModal('workerOverlay');
-      openWorkerModalFromScan({type: 'israeli_id', given: 'חדש', surname: 'תז'}); await T.tick(100);
+      openWorkerModalFromScan({type: 'israeli_id', given: 'חדש', surname: 'תז'}); await shows('חדש');
       r.idEmpty = !(document.getElementById('wMaritalStatus') || {}).dataset?.value;
       closeModal('workerOverlay');
       // 5. a rescan closed with an empty name drops its rescan marker: a later plain edit of that worker, closed
       // with nothing changed, stores nothing (before, the scan then in memory — another worker's — was stored on it)
       window.__aiRescanWorkerId = 'wa4n';
-      openWorkerModalFromScan({type: 'israeli_id', given: 'Noop', surname: 'Four'}); await T.tick(100);
+      openWorkerModalFromScan({type: 'israeli_id', given: 'Noop', surname: 'Four'}); await shows('Noop');
       const marked = window.__aiRescannedWorkerId === 'wa4n';
-      T.fill('wGiven', ''); T.fill('wSurname', ''); await T.tick(20);
-      await saveWorker({auto: true}); await T.tick(100);
+      T.fill('wGiven', ''); T.fill('wSurname', ''); await T.until(() => T.val('wGiven') === '' && T.val('wSurname') === '', 3000);
+      await saveWorker({auto: true}); await closed();
       const cleared = !window.__aiRescannedWorkerId;
       const up5 = uploads.length, c5 = commits;
       window.__aiRescannedWorkerId = 'wa4n';  // even a marker still left over: a plain edit never counts as a rescan
-      openEditWorker(idx('wa4n')); await T.tick(50);
-      await saveWorker({auto: true}); await T.tick(100);
+      openEditWorker(idx('wa4n')); await shows('Noop');
+      await saveWorker({auto: true}); await closed();
       r.staleMarker = marked && cleared && uploads.length === up5 && commits === c5 && !window.__aiRescannedWorkerId;
       closeModal('workerOverlay');
     } finally {
@@ -808,6 +917,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       window.__aiRescannedWorkerId = null; window.__aiRescanWorkerId = null;
       document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
       // removed on the server (a save never deletes a worker: Delete worker is the server's)
+      r.savesIdle = await T.until(() => saveNow === 'saved', 15000);
       await ManagerBridge.deleteWorkers(['wa4n', 'wa4a', 'wa4b', 'wa4p', 'wa4s'].filter(id => idx(id) >= 0));
       await gsSave(getDataObj());
     }
@@ -819,6 +929,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(ws4.keepId, 'worker window: an older 8-digit ID is kept as stored when another field is edited (no new signature asked, no Form 101 stored or rebuilt) ' + JSON.stringify(ws4));
   ok(ws4.passport, 'worker window: a hand-added worker rescanned with a passport stores its scan as a passport and keeps the type ' + JSON.stringify(ws4));
   ok(ws4.staleMarker, 'worker window: a rescan closed with an empty name drops its marker, and a later plain edit of that worker stores no scan on it ' + JSON.stringify(ws4));
+  // the check's own workers gone from the server again (the later checks count Firm One's workers), the seeded ones kept
+  const wa4Left = await untilSrv('/workerIds', v => Array.isArray(v.ids) && !v.ids.some(id => /^wa4/.test(id)) && v.ids.includes('w1'));
+  ok(ws4.savesIdle && !!wa4Left, 'worker window: the check\'s workers removed on the server, no save left to write them back ' + JSON.stringify({savesIdle: ws4.savesIdle, ids: wa4Left && wa4Left.ids}));
   ok(ws4.single && ws4.idEmpty,'worker window: a new worker from a foreign passport is single (רווק) unless set; from an ID card the status is left for its ספח ' + JSON.stringify(ws4));
   // Scan again from the worker modal: typed values stay, empty ones take the scan's
   const rs = await p.evaluate(async () => {
@@ -832,7 +945,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const scanOpen = !!document.querySelector('[data-testid="scanner"]');
     T.esc(); await going;
     openWorkerModalFromScan({type:'israeli_id', given:'FromScan', surname:'Scan', city:'Haifa'});
-    await T.tick();
+    // the scan's empty field filled in the window (the typed ones are read below)
+    await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && T.val('wCity') === 'Haifa', 3000);
     const r = {scanOpen, given: T.val('wGiven'), city: T.val('wCity'), phone: T.val('wPhone'), rescanned: window.__aiRescannedWorkerId === workers[0].id, draft: window.__wDraft};
     closeModal('workerOverlay'); window.__aiRescannedWorkerId = null;
     openWorkerCard(0);
@@ -844,7 +958,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // The address suggestions (src/lib/addresses.ts over /addresses/, the official list of data.gov.il): the city from
   // what is typed, then the streets of that city; a pick fills the field, which stays free text.
   const addr = await p.evaluate(async () => {
-    openEditWorker(0); await T.tick(100);
+    openEditWorker(0); await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && document.getElementById('wCity') && document.getElementById('wAddress'), 3000);
     const was = {city: T.val('wCity'), street: T.val('wAddress')};
     const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}-list"] [role="option"]`)];
     document.getElementById('wCity').focus(); T.fill('wCity', 'תל אב');
@@ -852,15 +966,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // seen, not only there: the first option is what lies on its spot (the section's clipping once hid the list)
     { const o = opts('city')[0], b = o.getBoundingClientRect(); r.seen = b.height > 0 && o.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); }
     opts('city').find(o => o.dataset.value === 'תל אביב - יפו').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
-    await T.tick(100);
+    await T.until(() => T.val('wCity') === 'תל אביב - יפו' && !opts('city').length, 3000);
     r.city = T.val('wCity'); r.closed = !opts('city').length;
     document.getElementById('wAddress').focus(); T.fill('wAddress', 'הרצ');
     r.streetList = await T.until(() => opts('address').some(o => o.dataset.value === 'הרצל'), 8000);
     T.fill('wAddress', 'My own street');   // free text stays
-    await T.tick(300);
+    await T.until(() => T.val('wAddress') === 'My own street' && !opts('address').length, 3000);
     r.free = T.val('wAddress') === 'My own street' && !opts('address').length;
     T.fill('wCity', was.city || ''); T.fill('wAddress', was.street || '');
-    closeModal('workerOverlay'); await T.tick(200);
+    closeModal('workerOverlay'); await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 3000);
     return r;
   });
   ok(addr.cityList && addr.seen && addr.city === 'תל אביב - יפו' && addr.closed && addr.streetList && addr.free,
@@ -872,19 +986,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const open = async (city, address) => {
       window.__aiRescanWorkerId = workers[1].id;
       openWorkerModalFromScan({type:'israeli_id', given:'Avi', city, address}, [{type:'israeli_id', given:'Avi', city, address}]);
-      await T.tick(100);
+      await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && document.getElementById('wCity'), 3000);
     };
+    const shut = () => { closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; return T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 3000); };
     const settle = () => T.until(() => !document.querySelector('#workerModal [data-k="busy"]'), 3000);
     await open('תל אביב-יפו', 'הרצל'); await T.until(() => T.val('wCity') === 'תל אביב - יפו', 8000); await settle();
     r.same = T.val('wCity') === 'תל אביב - יפו' && T.scan('wCity') !== 'check' && T.val('wAddress') === 'הרצל' && T.scan('wAddress') !== 'check';
-    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
-    await open('תל אביב', 'דיזנגוב'); await T.until(() => T.val('wCity') === 'תל אביב - יפו' && T.val('wAddress') === 'דיזנגוף', 8000);
+    await shut();
+    await open('תל אביב', 'דיזנגוב'); await T.until(() => T.val('wCity') === 'תל אביב - יפו' && T.val('wAddress') === 'דיזנגוף' && T.scan('wCity') === 'check' && T.scan('wAddress') === 'check', 8000);
     r.close = T.val('wCity') === 'תל אביב - יפו' && T.scan('wCity') === 'check' && /תל אביב/.test(T.hint('city') ? T.hint('city').innerText : '')
       && T.val('wAddress') === 'דיזנגוף' && T.scan('wAddress') === 'check';
-    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
-    await open('Nowhereville', ''); await T.until(() => T.scan('wCity') === 'check', 8000);
+    await shut();
+    // this scan's own city (the last one's was framed "check" too)
+    await open('Nowhereville', ''); await T.until(() => T.val('wCity') === 'Nowhereville' && T.scan('wCity') === 'check', 8000);
     r.none = T.val('wCity') === 'Nowhereville' && T.scan('wCity') === 'check';
-    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; await T.tick(100);
+    await shut();
     return r;
   });
   ok(snap.same && snap.close && snap.none, "worker window: a scan's city and street are put into the official list's spelling (silently when only written otherwise, with before / after when likely, kept and framed when not in the list) " + JSON.stringify(snap));
@@ -892,15 +1008,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // "the scan button does not open" — it opened behind the worker window, the camera running unseen and the page dead).
   const scanTop = await p.evaluate(async () => {
     const r = {};
-    openWorkerCard(0); await T.tick(100);
+    openWorkerCard(0); await T.until(() => document.getElementById('workerCardOverlay').classList.contains('open') && document.querySelector('#workerCardModal [data-testid="card-scan"]'), 3000);
     document.querySelector('#workerCardModal [data-testid="card-scan"]').click();
     r.cardOpened = await T.until(() => document.querySelector('[data-testid="scanner"]'));
-    r.cardTop = T.onTop('[data-testid="scanner"]');
+    // on top once it has settled (a slow device draws it in a few frames): never behind, however long it waits
+    r.cardTop = await T.until(() => T.onTop('[data-testid="scanner"]'), 5000);
     r.under = document.getElementById('workerOverlay').classList.contains('open'); // the worker window waits under it for the scan
     T.esc(); await T.until(() => !document.querySelector('[data-testid="scanner"]'));
     document.querySelector('#workerModal [data-testid="editor-scan"]').click();
     r.editorOpened = await T.until(() => document.querySelector('[data-testid="scanner"]'));
-    r.editorTop = T.onTop('[data-testid="scanner"]');
+    r.editorTop = await T.until(() => T.onTop('[data-testid="scanner"]'), 5000);
     T.esc(); await T.until(() => !document.querySelector('[data-testid="scanner"]'));
     closeModal('workerOverlay'); window.__aiRescanWorkerId = null; window.__wDraft = null;
     return r;
@@ -976,7 +1093,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const two = await H.inject({attempt: s.attempt, pics: [first, {b64: b, turn: 0}]});
     const c2 = H.session().pages.get(two.ids[1]).canvas;
     r.two = await T.until(() => document.querySelectorAll('[data-testid="scan-thumb"][data-kind]').length === 2, 15000);
-    await T.tick(300);
+    await T.tick(300);  // negative: the ספח's page is not turned (replaced) by Haiku's quarter turn within it
     r.unturned = !!H.session().pages.get(two.ids[1]) && H.session().pages.get(two.ids[1]).canvas === c2;
     r.kinds0 = [...document.querySelectorAll('[data-testid="scan-thumb"]')].map(e => e.dataset.kind).join(',');
     r.attempt = s.attempt;
@@ -987,19 +1104,24 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const view = await p.evaluate(async () => {
     const H = await ManagerScan.hooks(), r = {};
     const open = async i => { await T.openThumb(document.querySelectorAll('[data-testid="scan-thumb"]')[i]); return T.until(() => document.querySelector('[data-testid="page-view"]'), 3000); };
+    const chipOn = k => (document.querySelector('[data-testid="kind-chip"][data-kind="' + k + '"]') || {dataset: {}}).dataset.state === 'on';
+    const view = () => document.querySelector('[data-testid="page-view"]');
+    const looked = i => !!(document.querySelectorAll('[data-testid="scan-thumb"]')[i] || {dataset: {}}).dataset.looked;
     r.opened = await open(1);
-    document.querySelector('[data-testid="kind-chip"][data-kind="other"]').click(); await T.tick(200);
-    document.querySelector('[data-testid="page-view"]').click(); await T.tick(200);  // a tap on the dimmed ground: back to the camera
-    r.back = !document.querySelector('[data-testid="page-view"]');
+    document.querySelector('[data-testid="kind-chip"][data-kind="other"]').click(); await T.until(() => chipOn('other'), 3000);
+    view().click(); await T.until(() => !view() && document.querySelector('[data-testid="scan-not-saved"]'), 3000);  // a tap on the dimmed ground: back to the camera
+    r.back = !view();
     r.otherDone = document.querySelector('[data-testid="scan-done"]').textContent;
     r.notSaved = !!document.querySelector('[data-testid="scan-not-saved"]');
     await open(1);
-    document.querySelector('[data-testid="kind-chip"][data-kind="contract"]').click(); await T.tick(200);
-    document.querySelector('[data-testid="page-keep"]').click(); await T.tick(200);
+    document.querySelector('[data-testid="kind-chip"][data-kind="contract"]').click(); await T.until(() => chipOn('contract'), 3000);
+    // Looks good closes the page and marks it looked at
+    document.querySelector('[data-testid="page-keep"]').click(); await T.until(() => !view() && looked(1), 3000);
     await open(0);
-    document.querySelector('[data-testid="page-keep"]').click(); await T.tick(200);
+    document.querySelector('[data-testid="page-keep"]').click(); await T.until(() => !view() && looked(0), 3000);
     r.looked = document.querySelectorAll('[data-testid="scan-thumb"][data-looked]').length;
-    await T.tick(1500);
+    // the shot's attempt decided (kept) and held on the phone for Done
+    await T.until(() => H.attempts().heldForDone.length >= 1, 7500);
     r.held = H.attempts().heldForDone.length;
     return r;
   });
@@ -1019,7 +1141,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('workerOverlay'); window.__aiScanImage = null; window.__aiPacketOtherPages = [];
     return r;
   });
-  await p.waitForTimeout(800);  // the Haiku calls of this scan come in this window (kindAtDone below)
+  // kept as a pause: the Haiku calls of this scan come in this window (kindAtDone below counts them; there is no event
+  // for "no more calls", the next checks' own calls must not be counted)
+  await p.waitForTimeout(800);
   // the attempts held on the phone go at Done, a request of their own: wait for this shot's to arrive (up to 10 s)
   for (let i = 0; i < 100 && !feedbackCalls.some(c => c.action === 'attempt' && (c.attempts || []).some(a => a.id === shot.attempt)); i++) await p.waitForTimeout(100);
   const kindAtDone = kindCalls; // the Haiku calls of this scan, before the next checks give their own pages
@@ -1107,7 +1231,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       const H = await ManagerScan.hooks(), s = H.session();
       const {ids} = await H.inject({pics: [{b64: pic, doctype, ...(faceTurn == null ? {} : {faceTurn})}], camera: false});
       const id = ids[0], out = {typed: await T.until(() => document.querySelector('[data-testid="scan-thumb"][data-id="' + id + '"][data-kind]'), 15000)};
-      await T.tick(300);
+      // the turned page is given back to the session before its type is shown (src/scan/Scanner.tsx classify)
+      await T.until(() => s.pages.get(id) && s.pages.get(id).canvas, 3000);
       const c = s.pages.get(id).canvas, g = c.getContext('2d'), W = c.width, Hh = c.height;
       const red = (x, y) => { const d = g.getImageData(x, y, 1, 1).data; return d[0] > 170 && d[1] < 100 && d[2] < 100; };
       out.size = W + 'x' + Hh;
@@ -1163,6 +1288,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.pickSaid = await T.until(() => /could not|from your files/.test(document.querySelector('[data-testid="scan-status"]').textContent), 30000);
     await T.until(() => !document.querySelector('[data-testid="scan-shutter"]').disabled, 10000);
     document.querySelector('[data-testid="scan-shutter"]').click();
+    // kept as a fixed pause: the shot runs its own course (no models here: it fails) and nothing of it is read —
+    // only that the window loads none of the lab's files meanwhile (labUrls below)
     await T.tick(1000);
     T.esc(); await going; await T.scanClosed();
     return r;
@@ -1209,7 +1336,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     A.decide('retaken', [a]);
     const b = shot({edgesModel: null, edgesMore: [[[0.5, 0.5], [0.8, 0.5], [0.8, 0.8], [0.5, 0.8]]], pages: 2});
     A.decide('kept', [b]);
-    await T.tick(2500);
+    // the retake is sent at once (its folder back from the server); the kept one meanwhile stays held for Done
+    await T.until(() => A.attemptDirs.has(a), 8000);
     const r = {a, b, held: A.heldForDone.length};
     A.done();
     r.sent = await T.until(() => A.attemptDirs.has(b), 8000);
@@ -1290,10 +1418,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const r = {depthOpen: (history.state || {}).scanBack || 0, hit: false};
     let again = null;
     const go = history.go;
-    history.go = function (n) { history.go = go; go.call(history, n); r.hit = true; again = startNewScan(); };
+    history.go = function (n) {
+      history.go = go;
+      // that history.go's popstate (src/scan/ui/back.ts onPop runs first: it closes nothing and pushes the new entry)
+      window.addEventListener('popstate', () => { r.popped = true; }, {once: true});
+      go.call(history, n); r.hit = true; again = startNewScan();
+    };
     T.esc(); await going;
     await T.until(() => r.hit, 4000);
-    await T.tick(800);
+    // the history.go landed and the new window has its own entry
+    await T.until(() => r.popped && ((history.state || {}).scanBack || 0) === 1, 4000);
     r.open = !!document.querySelector('[data-testid="scanner"] [data-testid="scan-status"]');
     r.depthAgain = (history.state || {}).scanBack || 0;
     T.esc(); await again; await T.scanClosed();
@@ -1354,7 +1488,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const list = JSON.parse(ls.getItem('scanWayFails'));
     L.clearLogs();
     L.log.noteFail('CPU ×1 · bg', 'no answer for 25 s');
-    await T.tick(300);
+    await T.until(() => /Failed — CPU ×1 · bg: hang/.test(document.querySelector('[data-testid="lab-errors"]').textContent), 3000);
     const errs = document.querySelector('[data-testid="lab-errors"]').textContent, stored = JSON.parse(ls.getItem('scanWayFails')).length;
     ls.removeItem('scanWayFails');
     // the probe's words reach the screen (a phone has no console): a pick with no frames.json
@@ -1386,6 +1520,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.pct = (document.querySelector('[data-testid="kind-model"]') || {}).textContent;
     const tick = document.querySelector('[data-testid="kind-tick"]');
     r.tick = !!tick;
+    // two taps a moment apart, as a person's double tap (a fixed gap, not a wait for anything): sent once
     if (tick) { tick.click(); await T.tick(50); tick.click(); }  // once
     r.sentShown = await T.until(() => document.querySelector('[data-testid="kind-tick"][data-sent]'), 3000);
     await close();
@@ -1410,6 +1545,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r;
   }, JPG).catch(e => ({error: e.message}));
   for (let i = 0; i < 60 && !labCalls.some(c => c.action === 'attempt'); i++) await sleep(150);
+  // kept as a fixed pause: a window in which nothing more may be sent (the pages left alone are not)
   await sleep(500);
   const labAtt = labCalls.filter(c => c.action === 'attempt').flatMap(c => c.attempts || []);
   // the lab has no Retake button: deleting every page of a camera shot still undecided is its Retake (sent
@@ -1438,6 +1574,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   }, JPG).catch(e => ({error: e.message}));
   const attSent = () => labCalls.filter(c => c.action === 'attempt').flatMap(c => c.attempts || []);
   for (let i = 0; i < 60 && !attSent().some(a => a.id === labPicks.p3); i++) await sleep(150);
+  // the types still waiting go after the attempts when the page is left: both of them (the tick and the pick) arrive
+  for (let i = 0; i < 60 && labCalls.filter(c => c.action === 'add').flatMap(c => c.examples || []).length < 2; i++) await sleep(150);
+  // kept as a fixed pause: a window in which no third type may come (an untouched answer is never sent)
   await sleep(300);
   const labAdds = labCalls.filter(c => c.action === 'add').flatMap(c => c.examples || []);
   const allAtt = attSent(), byId = id => allAtt.find(a => a.id === id) || {};
@@ -1530,30 +1669,33 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await T.until(() => w.city && !document.getElementById('cardMiss_city'));
     const r = {rowsBefore, city: w.city, cityRowGone: !document.getElementById('cardMiss_city'), addrRow: !!document.getElementById('cardMiss_address')};
     closeModal('workerCardOverlay');
-    openEditWorker(0); await T.tick();
+    openEditWorker(0); await T.until(() => T.scan('wAddress'), 3000);
     r.marked = T.scan('wAddress') === 'missing' && !T.scan('wCity');
     document.getElementById('wAddress').click();
     await T.until(() => T.hint('address'));
     r.hint = !!T.hint('address') && T.val('wAddress') === '';
-    T.fill('wAddress', 'Typed'); await T.tick();
+    T.fill('wAddress', 'Typed'); await T.until(() => !T.scan('wAddress') && !T.hint('address'), 3000);
     r.cleared = !T.scan('wAddress') && !T.hint('address');
     closeModal('workerOverlay');
     return r;
   }, {jpg: JPG, jpg2: JPG2, sideId: fsSide.id});
   await p.setViewportSize({width:420, height:900});
+  // the screenshots wait for what they show: the card with its missing rows, the worker window with its fields
+  const cardShown = () => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.getElementById('cardMiss_address');
+  const editorShown = () => document.getElementById('workerOverlay').classList.contains('open') && !!document.getElementById('wAddress');
   await p.evaluate(() => { workers[0].city=''; workers[0].address=''; openWorkerCard(0); });
-  await p.waitForTimeout(300);
+  await waitFor(p, cardShown, 5000);
   await p.screenshot({path: SP + '/shot_card.png'});
   await p.evaluate(() => { closeModal('workerCardOverlay'); openEditWorker(0); document.getElementById('wAddress').scrollIntoView({block:'center'}); });
-  await p.waitForTimeout(300);
+  await waitFor(p, editorShown, 5000);
   await p.screenshot({path: SP + '/shot_modal.png'});
   await p.evaluate(() => closeModal('workerOverlay'));
   await p.setViewportSize({width:1280, height:720});
-  await p.evaluate(() => openWorkerCard(0)); await p.waitForTimeout(300);
+  await p.evaluate(() => openWorkerCard(0)); await waitFor(p, cardShown, 5000);
   await p.screenshot({path: SP + '/shot_card_1280.png'});
-  await p.evaluate(() => { closeModal('workerCardOverlay'); openEditWorker(0); }); await p.waitForTimeout(300);
+  await p.evaluate(() => { closeModal('workerCardOverlay'); openEditWorker(0); }); await waitFor(p, editorShown, 5000);
   await p.screenshot({path: SP + '/shot_modal_1280.png'});
-  await p.evaluate(() => closeModal('workerOverlay')); await p.waitForTimeout(300);
+  await p.evaluate(() => closeModal('workerOverlay')); await waitFor(p, () => !document.querySelector('.overlay.open'), 3000);
   ok(fs.rowsBefore.every(Boolean) && fs.city === 'חיפה' && fs.cityRowGone && fs.addrRow, 'card: tapping a missing row finds the city in the saved scan and saves it ' + JSON.stringify(fs));
   ok(fs.marked && fs.hint && fs.cleared, 'modal: empty scan field marked; not found shows a hint; typing clears the mark');
   // A field whose zoomed re-read disagreed is framed "check this" until edited
@@ -1562,7 +1704,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     openWorkerModalFromScan({type:'israeli_id', given:'Avi', city:'חיפה', __uncertain:['city']}, [{type:'israeli_id', given:'Avi', city:'חיפה', __uncertain:['city']}]);
     const r = {marked: T.scan('wCity') === 'check' && !!T.hint('city'), given: T.scan('wGiven') === 'check'};
     T.fill('wCity', 'Haifa');
-    return T.tick().then(() => {
+    return T.until(() => !T.scan('wCity') && !T.hint('city'), 3000).then(() => {
       r.cleared = !T.scan('wCity') && !T.hint('city');
       closeModal('workerOverlay'); window.__aiRescannedWorkerId = null;
       return r;
@@ -1599,19 +1741,20 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const r = {};
     try {
       workers[0].address = ''; workers[0].city = '';
-      openEditWorker(0); await T.tick();
+      openEditWorker(0); await T.until(() => T.scan('wAddress'), 3000);
       r.marked = T.scan('wAddress') === 'missing';
-      document.getElementById('wAddress').click(); await T.tick(50);
+      // busy only until the search's 400 ms run out: looked for within that time
+      document.getElementById('wAddress').click(); await T.until(() => T.scan('wAddress') === 'busy', 350);
       r.busy = T.scan('wAddress') === 'busy';
       r.ended = await T.until(() => T.scan('wAddress') === 'missing', 3000);
       r.timeNote = notes.some(t => /did not answer/.test(t));
       mode = 'error';
       document.getElementById('wAddress').click();
       r.errEnded = await T.until(() => notes.some(t => /AI overloaded/.test(t)), 3000) && T.scan('wAddress') === 'missing';
-      closeModal('workerOverlay'); await T.tick(100);
+      closeModal('workerOverlay'); await T.tick(100);  // kept: the closed window settles (nothing to read)
       mode = 'hang';
-      openWorkerCard(0); await T.tick(100);
-      document.getElementById('cardMiss_address').click(); await T.tick(50);
+      openWorkerCard(0); await T.until(() => document.getElementById('cardMiss_address'), 3000);
+      document.getElementById('cardMiss_address').click(); await T.until(() => document.querySelector('#cardMiss_address .animate-spin'), 350);
       r.rowBusy = !!document.querySelector('#cardMiss_address .animate-spin');
       r.rowEnded = await T.until(() => { const el = document.getElementById('cardMiss_address'); return !!el && el.getAttribute('role') === 'button' && !el.querySelector('.animate-spin'); }, 3000);
       closeModal('workerCardOverlay');
@@ -1706,7 +1849,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const ctY = new Date().getFullYear() - 1;
   await p.click('#wdContractDate');
   await p.waitForSelector('[data-slot="popover-content"] select.rdp-years_dropdown');
-  ct2.onTop = await p.evaluate(() => T.onTop('[data-slot="popover-content"]'));
+  // the popover is placed a frame after it is drawn (Radix's popper measures first): polled until it stands where it opens
+  ct2.onTop = await p.evaluate(() => T.until(() => T.onTop('[data-slot="popover-content"]'), 3000));
   await p.selectOption('[data-slot="popover-content"] select.rdp-years_dropdown', String(ctY));
   await p.click('[data-slot="popover-content"] button:text-is("15")');
   await waitFor(p, () => !document.querySelector('[data-slot="popover-content"]'), 3000);
@@ -1728,10 +1872,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       {fileId: 'tenants/tenant-one/workers/' + w.id + '/pages/s.jpg', kind: 'sefach'}], sigFileId: '', docFileId: '', assetsFileId: ''});
     const n = workerNotices(w).find(x => x.title === 'Missing documents');
     const r = {detail: n && n.detail, label: n && n.act && n.act.label};
-    if (n && n.act) { n.act.fn(); await T.tick(300); }
+    if (n && n.act) { n.act.fn(); await T.until(() => document.getElementById('workerOverlay').classList.contains('open'), 3000); }
     r.window = document.getElementById('workerOverlay').classList.contains('open');
     r.noScanner = !document.querySelector('[data-testid="scanner"]');
-    closeModal('workerOverlay'); await T.tick(100);
+    closeModal('workerOverlay'); await T.tick(100);  // kept: the closed window settles before the worker is put back (nothing to read)
     workers[workers.indexOf(w)] = JSON.parse(keep); render();
     return r;
   });
@@ -1750,7 +1894,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       sigFileId: P + 'signature/s.png', docFileId: '', assetsFileId: '', docType: 'israeli_id', docExpiry: '', docs: []};
     const row = k => document.querySelector(`#workerModal [data-testid="editor-doc"][data-doc="${k}"]`);
     const look = async more => {
-      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(80);
+      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(80);  // kept: the closed window settles (nothing to read)
       Object.assign(w, JSON.parse(window.__dsKeep), full, more); openEditWorker(i);
       await T.until(() => !!row('id'), 5000);
       const id = row('id'), f = row('form101');
@@ -1798,7 +1942,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.setInputFiles('#wdFiles', {name: 'visa-new.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF\n')});
   await p.click('#wdSubmit');
   rn.saved = await waitFor(p, () => (workers[1].docs || []).some(d => d.type === 'visa' && d.name === 'visa-new.pdf') && !document.getElementById('workerDocOverlay').classList.contains('open'), 20000);
-  await p.waitForTimeout(400);
+  // back in the worker window, the new visa listed in it
+  await waitFor(p, () => document.getElementById('workerOverlay').classList.contains('open')
+    && [...document.querySelectorAll('#workerModal [data-testid="editor-doc"]')].some(x => /visa-new\.pdf/.test(x.textContent) || x.dataset.doc && workers[1].docs.some(d => String(d.id) === x.dataset.doc && d.name === 'visa-new.pdf')), 5000);
   Object.assign(rn, await p.evaluate(() => ({editor: document.getElementById('workerOverlay').classList.contains('open'), card: document.getElementById('workerCardOverlay').classList.contains('open'),
     listed: [...document.querySelectorAll('#workerModal [data-testid="editor-doc"]')].some(x => /visa-new\.pdf/.test(x.textContent) || x.dataset.doc && workers[1].docs.some(d => String(d.id) === x.dataset.doc && d.name === 'visa-new.pdf')),
     renews: document.querySelectorAll('#workerModal [data-testid="editor-doc-renew"]').length})));
@@ -1814,7 +1960,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.setInputFiles('#wdFiles', [{name: 'wp-1.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF\n')}, {name: 'wp-2.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF\n')}]);
   await p.click('#wdSubmit');
   rn.partFail = await waitFor(p, () => /failed/.test(document.getElementById('wdStatus').textContent) && !document.getElementById('wdSubmit').disabled, 20000);
-  await p.waitForTimeout(30);
+  await p.waitForSelector('#wdSubmit:not([disabled])', {timeout: 5000}).catch(() => {});
   await p.click('#wdSubmit');
   rn.retried = await waitFor(p, () => !document.getElementById('workerDocOverlay').classList.contains('open'), 20000);
   Object.assign(rn, await p.evaluate(() => {
@@ -1836,18 +1982,23 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     w.docs = [{id: 'vperm', type: 'visa', name: 'v.jpg', fileId: 'f', url: 'u', mediaType: 'image/jpeg', uploadedAt: new Date().toISOString(), expiry: localYMD(d)}];
     // Schedule lists only the workers with a shift this week: give this one a week of work (put back below)
     w.schedule = Array.from({length: 7}, () => ({type: 'work', start: '08:00', end: '16:00'})); render();
-    const dbl = async () => {
-      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); switchTab('schedule'); await T.tick(400);
-      const pl = document.querySelector(`#scheduleRoot [data-testid="sched-worker"][data-id="${w.id}"] > [data-slot="plate"] > [role="button"]`);
+    const plateSel = `#scheduleRoot [data-testid="sched-worker"][data-id="${w.id}"] > [data-slot="plate"] > [role="button"]`;
+    const opened = () => document.getElementById('workerOverlay').classList.contains('open');
+    const dbl = async expectOpen => {
+      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); switchTab('schedule');
+      await T.until(() => document.querySelector(plateSel), 3000);
+      const pl = document.querySelector(plateSel);
       if (!pl) return 'no plate';
-      pl.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); await T.tick(300);
-      return document.getElementById('workerOverlay').classList.contains('open');
+      pl.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+      // the window awaited where it must open; where it must not, a fixed pause in which nothing may open
+      if (expectOpen) await T.until(opened, 3000); else await T.tick(300);
+      return opened();
     };
-    const r = {adminDbl: await dbl()};
+    const r = {adminDbl: await dbl(true)};
     saveSession(Object.assign({}, s, {role: 'staff', rights: ['today', 'schedule', 'workers', 'editSchedule']}));
-    r.staffDbl = await dbl();
+    r.staffDbl = await dbl(false);
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
-    ManagerBridge.editWorker(w.id); await T.tick(200);
+    ManagerBridge.editWorker(w.id); await T.tick(200);  // kept: a fixed pause in which no window may open
     r.bridge = document.getElementById('workerOverlay').classList.contains('open');
     r.acts = workerNotices(w).filter(n => n.icon === 'ti-id-badge-2').map(n => !!n.act).join();
     saveSession(JSON.parse(keep));
@@ -1863,15 +2014,23 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await p.setViewportSize({width:w, height:h});
     const pg = await p.evaluate(async () => {
       const real = workers.slice();
+      // the 40 made-up workers live only in memory: an earlier step's save still waiting for its 800 ms (its
+      // autoSave) would write them to the firm — the header's save state says when nothing is waiting any more
+      const ind = () => document.querySelector('[data-testid="save-indicator"]');
+      for (let i = 0; i < 300 && (!ind() || ind().classList.contains('saving')); i++) await new Promise(r => setTimeout(r, 100));
+      const idle = !!ind() && !ind().classList.contains('saving');
       for (let i = 0; i < 40; i++) workers.push({id:'fake' + i, name:'Worker ' + i, colorIdx:i % 8, clientIds:[], schedule:DAYS.map(() => ({type:'work', start:'09:00', end:'17:00'}))});
-      const out = {};
+      const out = {idle};
       const wait = ms => new Promise(r => setTimeout(r, ms));
       switchTab('workers');
+      const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end && !fn()) await wait(100); return !!fn(); };
       for (const view of ['cards', 'list']) {
-        document.querySelector(`#workersRoot [data-testid="workers-view"] [aria-label="${view === 'cards' ? 'Cards' : 'List'}"]`).click(); await wait(400);
+        const btn = document.querySelector(`#workersRoot [data-testid="workers-view"] [aria-label="${view === 'cards' ? 'Cards' : 'List'}"]`);
         // the list view is a table on a computer, plates on a phone
         const sel = '#workersRoot [data-testid="worker-plate"], #workersRoot tbody tr';
+        btn.click(); await until(() => btn.dataset.state === 'on' && document.querySelectorAll(sel).length > 0, 3000);
         const first = document.querySelectorAll(sel).length;
+        // kept as a fixed pause: a window in which no more rows may come on their own (no pre-load)
         await wait(600);
         const stillFirst = document.querySelectorAll(sel).length;
         const pm = document.querySelector('#workersRoot [data-slot="paged-more"]');
@@ -1879,16 +2038,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         pm.scrollIntoView({block:'end'});
         window.dispatchEvent(new WheelEvent('wheel'));
         window.dispatchEvent(new Event('scroll'));
-        await wait(400);
+        await until(() => document.querySelectorAll(sel).length > stillFirst, 3000);
         out[view] = [first, stillFirst, document.querySelectorAll(sel).length];
       }
-      switchTab('schedule'); render(); await wait(300);
+      switchTab('schedule'); render(); await until(() => document.querySelectorAll('#scheduleRoot [data-testid="sched-worker"]').length > 0, 3000);
       out.gantt = document.querySelectorAll('#scheduleRoot [data-testid="sched-worker"]').length;
       workers.length = 0; real.forEach(x => workers.push(x)); document.querySelector('#workersRoot [data-testid="workers-view"] [aria-label="Cards"]').click(); render();
       return out;
     });
     console.log('PAGING', w, JSON.stringify(pg));
     // the Workers list pages by 19 (owner, 2026-12-09), the other lists by 10
+    ok(pg.idle, `workers at ${w}px: no save waiting before the made-up workers are added ` + JSON.stringify(pg));
     ok(pg.cards[0] === 19 && pg.cards[1] === 19 && pg.cards[2] === 38 && pg.list[0] === 19 && pg.list[1] === 19 && pg.list[2] === 38,
       `workers at ${w}px: 19 at first, no auto pre-load, +19 after scrolling to the end`);
     ok(pg.gantt === 10, `schedule rows: 10 at first at ${w}px`);
@@ -1896,7 +2056,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   for (const [w, h] of [[390, 760], [1280, 700]]) {
     await p.setViewportSize({width:w, height:h});
     await p.evaluate(() => { switchTab('workers'); window.scrollTo(0, 0); });
-    await sleep(400);
+    await p.waitForSelector('#workersRoot [data-testid="worker-plate"]', {timeout: 5000}).catch(() => {});
     await p.screenshot({path: SP + '/shot_workers_' + w + '.png'});
   }
   await p.setViewportSize({width:1280, height:720});
@@ -1905,7 +2065,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     switchTab('admin');
     const btns = [...document.querySelectorAll('#adminRoot [data-testid="admin-tabs"] button')].map(b => b.dataset.k);
     switchAdminPane('firms');
-    await new Promise(r => setTimeout(r, 2500));
+    // the own firm's plate with its loaded profile (name and deductions file)
+    await T.until(() => { const o = document.querySelector('#adminRoot [data-testid="own-firm"]'); return !!o && /Firm One/.test(o.innerText) && /012345678/.test(o.innerText); }, 10000);
     const own = document.querySelector('#adminRoot [data-testid="own-firm"]');
     const txt = own ? own.innerText : '';
     const prof = await refreshTenantProfile(0);
@@ -1948,17 +2109,18 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   const wfo = {tries: 0};
   for (; wfo.tries < 12 && wfo.status !== 200; wfo.tries++) {
-    if (wfo.tries) await sleep(1000);
+    if (wfo.tries) await sleep(1000);  // kept: the gap between tries of a loop that ends on its condition (status 200)
     const resp = p.waitForResponse(r => /cloudfunctions\.net\/worker_docs$/.test(r.url()) && r.request().method() === 'POST' && /"file"/.test(r.request().postData() || ''), {timeout: 15000}).catch(() => null);
     const pop = p.waitForEvent('popup', {timeout: 15000}).catch(() => null);
-    await p.click('#workerCardModal [data-testid="worker-doc"][data-doc="dv"] button[aria-label="Actions"]'); await sleep(200);
+    await p.click('#workerCardModal [data-testid="worker-doc"][data-doc="dv"] button[aria-label="Actions"]');
+    await p.waitForSelector('[role="menuitem"]:has-text("Open")', {state: 'visible', timeout: 5000});
     await p.click('[role="menuitem"]:has-text("Open")');
     const r = await resp;
     wfo.status = r && r.status(); wfo.type = r && r.headers()['content-type'];
     if (wfo.status === 200) { const w = await pop; wfo.popup = !!w; await waitFor(p, () => (window.__blobs || []).length > 0, 10000); wfo.body = await p.evaluate(async () => { const b = window.__blobs[window.__blobs.length - 1]; return b.type + ' ' + await b.text(); }); if (w) await w.close().catch(() => {}); }
     else { const w = await Promise.race([pop, sleep(300).then(() => null)]); if (w) await w.close().catch(() => {}); }
   }
-  await p.evaluate(async () => { ManagerBridge.removeDocs('w1', ['dv']); closeModal('workerCardOverlay'); await T.tick(100); });
+  await p.evaluate(async () => { ManagerBridge.removeDocs('w1', ['dv']); closeModal('workerCardOverlay'); await T.until(() => !document.querySelector('#workerCardModal [data-testid="worker-doc"][data-doc="dv"]'), 3000); });
   ok(wfo.status === 200 && /application\/pdf/.test(wfo.type || '') && wfo.body === 'application/pdf %PDF-1.4 visa' && wfo.popup,
     'worker documents: Open goes through worker_docs `file` (no token link) and opens the stored file in a new tab ' + JSON.stringify(wfo));
   // Scan pages (docs/contracts.md → Scanned pages, D1): each page its own JPEG, the signature a PNG. No Form 101 is built
@@ -2021,14 +2183,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   }, [JPG, JPG2, spId, spSide.id]);
   // A signature still uploading while a merged save replaces every worker object (applyData): it lands on the worker
   // the list holds now, not on the replaced object (which the save would drop).
-  const slowSig = async r => { await sleep(1500); await r.continue(); };
-  await p.route(/:9199\/v0\/b\/[^?]+\/o\?.*signature/, slowSig);
-  const rpl = await p.evaluate(async () => {
+  // (the pattern from the Storage emulator's port, ports.js; the control below: it caught the upload, never an empty route)
+  const SIG_RE = portRe(ST, 'v0\\/b\\/[^?]+\\/o\\?.*signature');
+  let sigSlowed = 0;
+  const slowSig = async r => { sigSlowed++; await sleep(1500); await r.continue(); };
+  await p.route(SIG_RE, slowSig);
+  await p.evaluate(() => {
     const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
     const id = 'wrepl' + Date.now();
     workers.push({id, name: 'Replaced Test', docType: 'israeli_id', docGiven: 'Replaced', docSurname: 'Test', clientIds: [], schedule: []});
-    const run = storeWorkerSignature(id, 'data:image/png;base64,' + PNG);
-    await T.tick(400);
+    window.__rplId = id; window.__rplRun = storeWorkerSignature(id, 'data:image/png;base64,' + PNG);
+  });
+  // the merged save comes while the signature is uploading: once the slowed route holds the upload (1.5 s)
+  for (let i = 0; i < 200 && !sigSlowed; i++) await sleep(50);
+  const rpl = await p.evaluate(async () => {
+    const id = window.__rplId, run = window.__rplRun;
     applyData(JSON.parse(JSON.stringify(getDataObj())));
     const done = await run;
     const w = workers.find(x => x.id === id);
@@ -2037,8 +2206,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await T.until(() => !workers.some(x => x.id === id), 5000);
     return r;
   });
-  await p.unroute(/:9199\/v0\/b\/[^?]+\/o\?.*signature/, slowSig);
+  await p.unroute(SIG_RE, slowSig);
   await p.unroute(/cloudfunctions\.net\/fill_form_101$/);
+  ok(sigSlowed > 0, 'scan pages (control): the slowed route caught the signature upload on the Storage emulator (:' + ST + ') ' + sigSlowed);
   ok(rpl.done && rpl.sig && rpl.at && rpl.noDoc, 'scan pages: a signature saved while a merged save replaced the worker objects lands on the live worker ' + JSON.stringify(rpl));
   ok(sp.ok1 && sp.kinds === 'id_front*,sefach' && sp.sig && sp.noSidecar && sp.paths && sp.sigPath && sp.back,
     'scan pages: a new worker from a scan stores each page as its own JPEG (with its kind, the ID card first) and the signature as a PNG, read back in one call ' + JSON.stringify(sp));
@@ -2048,7 +2218,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(sp.legacyRead && sp.split && sp.sigAgain && sp.newRead, 'scan pages: a worker on the old sidecar is read, and split into pages when a signature is saved for it (the sidecar deleted); a signature drawn again keeps the pages ' + JSON.stringify(sp));
   ok(sp.deleted, 'scan pages: deleting the worker deletes its pages and signature ' + JSON.stringify(sp));
   // Contract templates (docs/contracts.md → Contract templates, D2): Admin → Contract templates, a PDF made light, its marks, the sample, Save.
-  const cpdf2 = Buffer.from(await (await fetch('http://127.0.0.1:5055/contractPdf', {method: 'POST'})).arrayBuffer());
+  const cpdf2 = Buffer.from(await (await fetch(FN_URL + '/contractPdf', {method: 'POST'})).arrayBuffer());
   await p.evaluate(() => { window.__opened = []; window.__origOpen = window.open; window.open = (u) => { window.__opened.push(String(u)); return {}; }; switchTab('admin'); switchAdminPane('contracts'); });
   await p.waitForSelector('[data-testid="contracts-empty"]', {timeout: 30000});
   const ctTiles = await p.evaluate(() => { switchAdminPane(null); return [...document.querySelectorAll('[data-testid="admin-tile"]')].map(t => t.dataset.k).join(); });
@@ -2074,7 +2244,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.tapSample = /^blob:/.test(window.__opened[1] || '');
     return r;
   });
-  const ctStored = await (await fetch('http://127.0.0.1:5055/contractTemplates', {method: 'POST'})).json();
+  const ctStored = await (await fetch(FN_URL + '/contractTemplates', {method: 'POST'})).json();
   ok(/→/.test(ct.sizes) && ct.marks === 'given,surname,full_name,id,signature,sign_date' && /tpyo/.test(ct.unknown) && ct.name === 'Hourly contract' && ct.sampleOpened,
     'contract templates: a PDF is made light (both sizes), its marks found — the Hebrew line too — and a typo listed; the sample opens ' + JSON.stringify(ct));
   ok(ct.def && ct.cat === 'hourly' && /Hourly contract/.test(ct.row) && /0 signed/.test(ct.row) && ct.tapSample && /contracts/.test(ctTiles)
@@ -2082,16 +2252,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'contract templates: saved — the category\'s default, its line shows the category, size, date and signed count; a tap opens its sample; an Admin tile ' + JSON.stringify({ct, ctTiles, stored: ctStored.map(x => ({f: x.fileId, c: x.category, d: x.isDefault}))}));
   // The worker window's Contract section: the category's default, the worker's own terms saved on the worker.
   const wct = await p.evaluate(async () => {
-    openEditWorker(1); await T.tick(100);
+    openEditWorker(1); await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && document.querySelector('[data-sec="contract"] button'), 5000);
     document.querySelector('[data-sec="contract"] button').click();
     await T.until(() => /Hourly contract/.test((document.getElementById('wContractTemplate') || {}).innerText || '') || false, 3000);
     T.fill('wContractCategory', 'hourly'); await T.tick(50);
     await T.until(() => /The default: Hourly contract/.test(document.getElementById('wContractTemplate').innerText), 15000);
     const r = {trigger: document.getElementById('wContractTemplate').innerText};
     T.fill('wTerms1', 'Trial period: 3 months'); await T.tick(50);
-    await saveWorker(); await T.tick(300);
+    await saveWorker();
+    await T.until(() => workers[1].contractCategory === 'hourly' && JSON.stringify(workers[1].contractTerms) === '["Trial period: 3 months"]', 5000);
     const w = workers[1];
-    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);  // kept: the closed window settles (nothing to read)
     r.saved = w.contractCategory === 'hourly' && JSON.stringify(w.contractTerms) === '["Trial period: 3 months"]' && !w.contractTemplateId;
     return r;
   });
@@ -2107,12 +2278,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="sign-send"]');
   await p.waitForSelector('[data-testid="sign-sent"]', {timeout: 30000});
   sg.sent = await p.evaluate(() => ({wa: (document.querySelector('[data-testid="sign-whatsapp"]') || {}).href || '', chip: (document.querySelector('[data-testid="card-sign-state"]') || {}).dataset?.state}));
-  const sgReqs1 = await (await fetch('http://127.0.0.1:5055/signRequests', {method: 'POST'})).json();
+  const sgReqs1 = await (await fetch(FN_URL + '/signRequests', {method: 'POST'})).json();
   ok(/Hourly contract/.test(sg.form.tpl) && sg.form.date && /^https:\/\/wa\.me\/[\s\S]*tok-avi/.test(decodeURIComponent(sg.sent.wa)) && /documents to sign\. Open your personal account/.test(decodeURIComponent(sg.sent.wa)) && sg.sent.chip === 'sent'
     && sgReqs1.length === 1 && sgReqs1[0].status === 'sent' && sgReqs1[0].workerId === 'w1' && sgReqs1[0].values.full_name !== undefined && /\/contracts\/[^/]+\/v\d+\.pdf$/.test(sgReqs1[0].templatePath) && !!sgReqs1[0].templateSha256,
     'signing: Documents to sign — the category\'s default picked, the date for a login with the right; Send to sign signs on the own file of the template version (N3), offers the link for WhatsApp, the card says Sent to sign ' + JSON.stringify({sg, sgReqs1: sgReqs1.map(r => ({s: r.status, w: r.workerId, t: r.templatePath}))}));
   await p.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)));
-  await p.keyboard.press('Escape'); await sleep(300);
+  await p.keyboard.press('Escape');
+  await waitFor(p, () => !document.querySelector('.overlay.open') && !document.querySelector('[data-testid="sign-window"]'), 3000);
   // The worker signs in their own page: both documents, the end of both, one signature.
   const wpg = await page(ctx);
   await wpg.goto(BASE + 'worker-punch.html?t=tok-avi');
@@ -2133,10 +2305,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   sg.after = await wpg.evaluate(() => ({opens: document.querySelectorAll('[data-testid="documents-open"]').length, errs: 0}));
   await waitFor(wpg, () => document.querySelectorAll('[data-testid="documents-open"]').length === 2, 20000);
   sg.opens = await wpg.evaluate(() => document.querySelectorAll('[data-testid="documents-open"]').length);
-  const sgReqs2 = await (await fetch('http://127.0.0.1:5055/signRequests', {method: 'POST'})).json();
+  const sgReqs2 = await (await fetch(FN_URL + '/signRequests', {method: 'POST'})).json();
   const sgR2 = sgReqs2.find(r => r.workerId === 'w1');
-  const sgF101 = await (await fetch('http://127.0.0.1:5055/signedPdf/' + sgR2.id + '/form101', {method: 'POST'})).json();
-  const sgCtr = await (await fetch('http://127.0.0.1:5055/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
+  const sgF101 = await (await fetch(FN_URL + '/signedPdf/' + sgR2.id + '/form101', {method: 'POST'})).json();
+  const sgCtr = await (await fetch(FN_URL + '/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
   ok(sg.locked && sgR2.status === 'signed' && sgR2.signedAt && sgR2.signDate && sgF101.text.includes(sgR2.signDate) && sgF101.images >= 1 && sgCtr.text.includes(sgR2.signDate) && sgCtr.images === 1 && !/\{\{/.test(sgCtr.text.replace(/tpyo/, '')) && sg.opens === 2 && !wpg.errs.length,
     'signing: the signature opens only after both documents; one signature and the same date in both signed PDFs; afterwards the page keeps them to read ' + JSON.stringify({sg, status: sgR2.status, signDate: sgR2.signDate, sgF101: {i: sgF101.images, p: sgF101.pages}, sgCtr: {i: sgCtr.images, p: sgCtr.pages}, errs: wpg.errs}));
   ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b4' && sgR2.parts.form101.builder === 'b4',
@@ -2156,7 +2328,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const before = w.docFileId, sigBefore = w.sigFileId;
     r.regen = await storeWorkerSignature('w1', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
     r.kept = w.docFileId === before && w.sigFileId === sigBefore;
-    openWorkerCard(workers.findIndex(x => x.id === 'w1')); await T.tick(200);
+    openWorkerCard(workers.findIndex(x => x.id === 'w1'));
+    await T.until(() => /Signed/.test((document.querySelector('[data-testid="card-sign-state"]') || {}).innerText || ''), 5000);
     r.chip = (document.querySelector('[data-testid="card-sign-state"]') || {}).innerText || '';
     closeModal('workerCardOverlay');
     return r;
@@ -2218,7 +2391,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.route(/cloudfunctions\.net\/sign_documents$/, stuckRoute);
   const stuckCard = await p.evaluate(async () => {
     await ManagerBridge.reloadSignRequests();
-    openWorkerCard(workers.findIndex(x => x.id === 'w2')); await T.tick(300);
+    openWorkerCard(workers.findIndex(x => x.id === 'w2'));
+    await T.until(() => (document.querySelector('#workerCardModal [data-testid="card-sign-state"]') || {dataset: {}}).dataset.state === 'stuck' && document.querySelector('[data-testid="card-sign-error"]'), 5000);
     const c = document.querySelector('#workerCardModal [data-testid="card-sign-state"]') || {dataset: {}};
     return {state: c.dataset.state, text: c.innerText || '', why: (document.querySelector('[data-testid="card-sign-error"]') || {}).innerText || ''};
   });
@@ -2238,7 +2412,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       body: JSON.stringify({ok: true, requests: [{id: 'r-odd', workerId: 'w2', status: 'signing', sentAt: '2026-10-31T10:00:00.000Z', signedAtIso: 'not a date'}]})});
   });
   const oddDate = await p.evaluate(async () => {
-    await ManagerBridge.reloadSignRequests(); await T.tick(200);
+    await ManagerBridge.reloadSignRequests();
+    await T.until(() => (document.querySelector('#workerCardModal [data-testid="card-sign-state"]') || {dataset: {}}).dataset.state === 'stuck', 5000);
     return (document.querySelector('#workerCardModal [data-testid="card-sign-state"]') || {dataset: {}}).dataset.state;
   });
   await p.unroute(/cloudfunctions\.net\/sign_documents$/);
@@ -2264,14 +2439,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     ManagerBridge.removeDocs('wS', ['dS']);
     r.entry = !workers.find(x => x.id === 'wS').docs.some(d => d.id === 'dS');
     await ManagerBridge.deleteWorkers(['wS']);
+    // the two calls asked for, read once they are sent (Remove's is not awaited) ...
+    await T.until(() => asked.some(a => /^deleteWorker /.test(a)) && asked.some(a => / manual$/.test(a)) && !workers.some(x => x.id === 'wS'), 5000);
+    // ... then a pause in which nothing else may be sent: the check below wants exactly these two
     await T.tick(200);
     window.fetch = f0;
     r.gone = !workers.some(x => x.id === 'wS');
     r.asked = [...new Set(asked)].sort();   // a delete passes fetch twice: the page's call and the backend's call to the function
     return r;
   });
-  const keepF101 = await (await fetch('http://127.0.0.1:5055/signedPdf/' + sgR2.id + '/form101', {method: 'POST'})).json();
-  const keepCtr = await (await fetch('http://127.0.0.1:5055/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
+  const keepF101 = await (await fetch(FN_URL + '/signedPdf/' + sgR2.id + '/form101', {method: 'POST'})).json();
+  const keepCtr = await (await fetch(FN_URL + '/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
   ok(keep.refused.every(e => /signed document is kept/.test(e)) && keep.sigBack === 1 && keepF101.pages > 0 && keepCtr.pages > 0,
     'signed files are kept: a delete on its own (no manual) is refused for the signed Form 101, contract and signature ' + JSON.stringify(keep));
   const kP = 'tenants/tenant-one/workers/wS/';
@@ -2289,17 +2467,20 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const phone = w.phone; w.phone = '0509999999';
     const n = workerNotices(w).find(x => x.title === 'Documents changed — needs a new signature');
     r.changed = !!n && n.lvl === 'amber' && !!n.act;
-    n.act.fn(); await T.tick(300);
+    n.act.fn();
+    await T.until(() => document.querySelector('[data-testid="sign-window"]') && T.onTop('[data-testid="sign-window"]'), 5000);
     r.window = !!document.querySelector('[data-testid="sign-window"]') && T.onTop('[data-testid="sign-window"]');
     r.noScanner = !document.querySelector('[data-testid="scanner"]');
-    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
+    await T.until(() => !document.querySelector('.overlay.open'), 3000);
     w.phone = phone;
     r.back = !has();
     return r;
   });
   ok(!d4.fresh && !d4.firm && d4.changed && d4.window && d4.noScanner && d4.back,
     'new signature (D4): a changed phone marks Documents changed — needs a new signature, its Sign opens the sign window on top of the card (no scanner); a change to the firm\'s details does not ' + JSON.stringify(d4));
-  await p.keyboard.press('Escape'); await sleep(300);
+  await p.keyboard.press('Escape');
+  await waitFor(p, () => !document.querySelector('[data-testid="sign-window"]') && document.body.style.pointerEvents !== 'none', 5000);
   // D5 / documents plan S2: Download data on the worker card — the picker window (Form 101 and the ID sheet ticked by
   // default, the contract and the other documents not), then one PDF from worker_docs: the summary first, the parts picked.
   // the PDF is saved as a file under the worker's name (an <a download> click), never opened in a tab (owner, 2026-12-08:
@@ -2309,7 +2490,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick.call(this); };
     try { localStorage.removeItem('downloadDataPicks'); } catch (e) {}
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); openWorkerCard(workers.findIndex(w => w.id === 'w1')); });
-  await p.click('#workerCardModal [data-testid="card-more"]'); await sleep(200);
+  await p.click('#workerCardModal [data-testid="card-more"]');
+  await p.waitForSelector('[role="menuitem"]:has-text("Download documents")', {timeout: 5000});
   await p.click('[role="menuitem"]:has-text("Download documents")');
   await p.waitForSelector('[data-testid="download-window"]', {timeout: 10000});
   // the window slides in: measured once it stands still over the card
@@ -2355,13 +2537,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // over the signature; ⋮ turns the tick off and the sample has neither.
   await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); ManagerBridge.openFirmWindow('mine'); });
   await p.waitForSelector('#firmModal [data-testid="firm-seal"][data-can="1"]', {timeout: 30000});
-  const stampPhoto = Buffer.from(await (await fetch('http://127.0.0.1:5055/stampPhoto', {method: 'POST'})).arrayBuffer());
+  const stampPhoto = Buffer.from(await (await fetch(FN_URL + '/stampPhoto', {method: 'POST'})).arrayBuffer());
   await p.setInputFiles('#firmModal [data-testid="firm-seal-file-stamp"]', {name: 'stamp.jpg', mimeType: 'image/jpeg', buffer: stampPhoto});
   await p.waitForSelector('#firmModal [data-testid="firm-seal-preview-stamp"]', {timeout: 30000});
   await p.click('#firmModal [data-testid="firm-seal-draw"]');
   await p.waitForSelector('[data-testid="firm-seal-draw-window"] [data-testid="signature-pad"]', {timeout: 10000});
-  await sleep(500);  // the window slides in
-  const fsPad = await (await p.$('[data-testid="firm-seal-draw-window"] [data-testid="signature-pad"]')).boundingBox();
+  // the window slides in: drawn on once the pad stands on top of everything
+  await waitFor(p, () => T.onTop('[data-testid="firm-seal-draw-window"] [data-testid="signature-pad"]'), 5000);
+  const fsPad =await (await p.$('[data-testid="firm-seal-draw-window"] [data-testid="signature-pad"]')).boundingBox();
   await p.mouse.move(fsPad.x + 30, fsPad.y + 40); await p.mouse.down();
   for (let i = 1; i <= 12; i++) await p.mouse.move(fsPad.x + 30 + i * 18, fsPad.y + 40 + (i % 2 ? 30 : -5));
   await p.mouse.up();
@@ -2370,7 +2553,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const fsUi = await p.evaluate(() => ({sig: document.querySelector('#firmModal [data-testid="firm-seal-signature"]').dataset.set,
     stamp: document.querySelector('#firmModal [data-testid="firm-seal-stamp"]').dataset.set,
     section: !!document.querySelector('#firmModal [data-testid="firm-seal-section"]')}));
-  const fsRec = await (await fetch('http://127.0.0.1:5055/firmSeal', {method: 'POST'})).json();
+  const fsRec = await (await fetch(FN_URL + '/firmSeal', {method: 'POST'})).json();
   ok(fsUi.section && fsUi.sig === '1' && fsUi.stamp === '1' && fsRec.stamp && fsRec.stamp.exists && /^tenants\/tenant-one\/firmSeal\/stamp-/.test(fsRec.stamp.path)
     && fsRec.signature && fsRec.signature.exists && fsRec.signature.way === 'drawn' && fsRec.stamp.w <= 800,
     'firm\'s signature and stamp: Firm details has the section; a stamp photo uploaded and the signature drawn, each shown, stored under the firm (firmSeal) ' + JSON.stringify({fsUi, fsRec}));
@@ -2386,7 +2569,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
       return btoa(s);
     });
-    return (await fetch('http://127.0.0.1:5055/pdfInfo', {method: 'POST', body: Buffer.from(b64, 'base64')})).json();
+    return (await fetch(FN_URL + '/pdfInfo', {method: 'POST', body: Buffer.from(b64, 'base64')})).json();
   };
   const fsChip = await p.evaluate(() => !!document.querySelector('[data-testid="contract-row"] [data-testid="contract-seal"]') && !!document.querySelector('[data-testid="contract-seal-open"]'));
   const fsOn = await sealSample();
@@ -2401,7 +2584,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(fsOff[0].images.filter(i => i.bbox[0] > fsOff[0].w / 2 && i.bbox[1] > fsOff[0].h / 2).length === 0,
     'firm\'s signature and stamp: without the tick the sample has no seal at the bottom ' + JSON.stringify(fsOff));
   // a template saved before the tick (no field) reads as on: its chip, ⋮ offers to turn it off, its sample has the seal
-  await fetch('http://127.0.0.1:5055/contractSealFieldDrop', {method: 'POST'});
+  await fetch(FN_URL + '/contractSealFieldDrop', {method: 'POST'});
   await p.evaluate(() => { switchAdminPane(null); switchAdminPane('contracts'); });
   await p.waitForSelector('[data-testid="contract-row"] [data-testid="contract-seal"]', {timeout: 30000});
   const fsOld = await sealSample();
@@ -2412,9 +2595,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     && await waitFor(p, () => !document.querySelector('[data-testid="contract-row"] [data-testid="contract-seal"]'), 15000),
     'firm\'s signature and stamp: a template without the field reads as on (chip, ⋮ turn off, the seal in its sample); turned off again ' + JSON.stringify({fsOldMenu, fsOld}));
   await p.evaluate(() => { window.open = window.__sealOrigOpen; });
-  await fetch('http://127.0.0.1:5055/firmSealClear', {method: 'POST'});
+  await fetch(FN_URL + '/firmSealClear', {method: 'POST'});
   // D6: a worker of firm two moves to this firm — the request, the worker's consent and signing in their own page, the copy.
-  await fetch('http://127.0.0.1:5055/transferSetup', {method: 'POST'});
+  await fetch(FN_URL + '/transferSetup', {method: 'POST'});
   await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); switchTab('workers'); });
   await p.click('[data-testid="workers-new-more"]');
   await p.click('[data-testid="workers-transfer"]');
@@ -2423,7 +2606,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.fill('#transferNo', '039337423');
   await p.click('[data-testid="transfer-send"]');
   await p.waitForSelector('[data-testid="transfer-sent"]', {timeout: 20000});
-  await p.keyboard.press('Escape'); await sleep(300);
+  await p.keyboard.press('Escape');
+  await waitFor(p, () => !document.querySelector('[data-testid="transfer-sent"]') && document.body.style.pointerEvents !== 'none', 5000);
   const tPage = await page(ctx);
   await tPage.goto(BASE + 'worker-punch.html?t=tok-9');
   await tPage.waitForSelector('[data-testid="tile-transfer"]', {timeout: 30000});
@@ -2441,12 +2625,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await tPage.click('#screenTransfer [data-testid="sign-button"]');
   await tPage.waitForSelector('[data-testid="transfer-done"]', {timeout: 60000});
   await tPage.close();
-  const tState = await (await fetch('http://127.0.0.1:5055/transferState', {method: 'POST'})).json();
+  const tState = await (await fetch(FN_URL + '/transferState', {method: 'POST'})).json();
   const tNew = tState.moved[0] || {};
   ok(/Firm One/.test(tTile) && tState.moved.length === 1 && tNew.docId === '039337423' && !(tNew.clientIds || []).length && !tNew.notes && tNew.token !== 'tok-9' && tNew.signedAt && (tNew.docs || [])[0]?.signed
     && tState.old.status === 'fired' && tState.old.movedToOtherFirm && tState.old.clientIds[0] === 'c9' && tState.reqs.includes('done') && tState.log === 1,
     'transfer: the request, the worker approves by signing; only the personal data and the signed documents are copied, the old firm keeps the worker as Inactive, the copy is logged ' + JSON.stringify({tTile, n: tState.moved.length, tNew: {docId: tNew.docId, clients: tNew.clientIds, notes: tNew.notes, tok: tNew.token}, old: tState.old, reqs: tState.reqs, log: tState.log}));
-  await fetch('http://127.0.0.1:5055/transferCleanup', {method: 'POST'});
+  await fetch(FN_URL + '/transferCleanup', {method: 'POST'});
   // In person, on the manager's phone: Dana signs in the window.
   await p.evaluate(() => { switchTab('workers'); openWorkerCard(workers.findIndex(w => w.id === 'w2')); });
   await p.waitForSelector('[data-testid="card-sign"]');
@@ -2477,22 +2661,28 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Delete through ⋮ and the Undo snack: the template and its file go.
   // The client's address in three fields with the official list's suggestions, saved joined in address (owner, 2026-12-08).
   const cad = await p.evaluate(async () => {
-    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
+    await T.until(() => !document.querySelector('.overlay.open'), 3000);
     const c = clients.find(x => x.id === 'c1'), keep = {address: c.address, street: c.street, house: c.house, city: c.city};
-    openEditClient('c1'); await T.tick(200);
-    document.querySelector('#clientModal [data-sec="place"] button').click(); await T.tick(150);
+    openEditClient('c1');
+    await T.until(() => document.querySelector('#clientModal [data-sec="place"] button'), 5000);
+    document.querySelector('#clientModal [data-sec="place"] button').click();
+    await T.until(() => ['cCity', 'cStreet', 'cHouse'].every(id => !!document.getElementById(id)), 3000);
     const opts = k => [...document.querySelectorAll(`[data-testid="suggest-${k}-list"] [role="option"]`)];
     const r = {fields: ['cCity', 'cStreet', 'cHouse'].every(id => !!document.getElementById(id)) && !document.getElementById('cAddr')};
     document.getElementById('cCity').focus(); T.fill('cCity', 'תל אב');
     r.cityList = await T.until(() => opts('cCity').some(o => o.dataset.value === 'תל אביב - יפו'), 8000);
     opts('cCity').find(o => o.dataset.value === 'תל אביב - יפו').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
-    await T.tick(100);
+    await T.until(() => document.getElementById('cCity').value === 'תל אביב - יפו' && !opts('cCity').length, 3000);
     document.getElementById('cStreet').focus(); T.fill('cStreet', 'הרצ');
     r.streetList = await T.until(() => opts('cStreet').some(o => o.dataset.value === 'הרצל'), 8000);
     opts('cStreet').find(o => o.dataset.value === 'הרצל').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
-    await T.tick(100);
-    T.fill('cHouse', '12'); await T.tick(100);
-    saveClient({auto: true}); await T.tick(400);   // as a tap outside the window
+    await T.until(() => document.getElementById('cStreet').value === 'הרצל' && !opts('cStreet').length, 3000);
+    T.fill('cHouse', '12');
+    await T.until(() => document.getElementById('cHouse').value === '12', 3000);
+    await T.tick(100);   // React commits the typed value to its state (no sign of it in the page to wait for)
+    saveClient({auto: true});   // as a tap outside the window
+    await T.until(() => { const s = clients.find(x => x.id === 'c1'); return !!s && s.address !== keep.address && s.house === '12'; }, 5000);
     const saved = clients.find(x => x.id === 'c1');
     r.saved = {address: saved.address, street: saved.street, house: saved.house, city: saved.city};
     Object.assign(saved, keep); render(); autoSave();
@@ -2505,20 +2695,22 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="contract-row"] button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
   const ctMenu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
   await p.click('[role="menuitem"]:has-text("Delete")');
-  await p.waitForTimeout(5000);  // the Undo window
+  // the Undo window: its snack shown, then gone when its 5 s run out and the delete is sent
+  await p.waitForSelector('[data-testid="undo-snack"]', {timeout: 5000}).catch(() => {});
+  await p.waitForSelector('[data-testid="undo-snack"]', {state: 'detached', timeout: 15000});
   // then the contract_templates call: wait for the template to be kept hidden (up to 15 s more)
   let ctAfter;
-  for (let i = 0; i < 75; i++) { ctAfter = await (await fetch('http://127.0.0.1:5055/contractTemplates', {method: 'POST'})).json(); if (ctAfter.length && ctAfter.every(t => t.deletedAt && t.isDefault === false)) break; await sleep(200); }
+  for (let i = 0; i < 75; i++) { ctAfter = await (await fetch(FN_URL + '/contractTemplates', {method: 'POST'})).json(); if (ctAfter.length && ctAfter.every(t => t.deletedAt && t.isDefault === false)) break; await sleep(200); }
   ok(ctMenu === 'Edit,Category,Replace file,Stamp on every page: turn on,Delete' && ctAfter.every(t => t.deletedAt && t.isDefault === false), 'contract templates: ⋮ holds Edit (the name), Category, Replace file, the every-page stamp (turned off above), Delete; Delete goes through the Undo snack — this one was signed on above, so it is kept hidden (deletedAt); one no one signed on goes for real (tests/auth/test_contracts.py) ' + JSON.stringify({ctMenu, after: ctAfter.map(t => ({d: !!t.deletedAt, def: t.isDefault, n: t.signedCount}))}));
   // D7: several files at once — a PDF and a Word file — each prepared and saved in the background.
-  const docxBuf = Buffer.from(await (await fetch('http://127.0.0.1:5055/contractDocx', {method: 'POST'})).arrayBuffer());
+  const docxBuf = Buffer.from(await (await fetch(FN_URL + '/contractDocx', {method: 'POST'})).arrayBuffer());
   await p.setInputFiles('[data-testid="contract-file"]', [
     {name: 'Monthly.pdf', mimeType: 'application/pdf', buffer: cpdf2},
     {name: 'Word contract.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: docxBuf}]);
   const d7busy = await p.evaluate(() => document.querySelectorAll('[data-testid="contract-pending"][data-state="busy"]').length);
   ok(await waitFor(p, () => document.querySelectorAll('[data-testid="contract-row"]').length === 2 && !document.querySelector('[data-testid="contract-pending"]'), 90000),
     'word templates: two files at once — each line says Preparing… and becomes a template ' + JSON.stringify({d7busy}));
-  const d7 = await (await fetch('http://127.0.0.1:5055/contractTemplates', {method: 'POST'})).json();
+  const d7 = await (await fetch(FN_URL + '/contractTemplates', {method: 'POST'})).json();
   const word = d7.find(t => t.name === 'Word contract') || {};
   ok(d7busy === 2 && (word.marks || []).includes('full_name') && (word.marks || []).includes('signature') && /\.pdf$/.test(word.fileId || ''),
     'word templates: a .docx is turned into a PDF (LibreOffice), made light and its marks found — the Hebrew line too ' + JSON.stringify(d7.map(t => ({n: t.name, m: t.marks}))));
@@ -2532,7 +2724,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // saved; Send to sign → a wa.me/972… link with the text and the link, Copy; the client's own page (/client-sign, no
   // login) — its details prefilled, one changed, the end of the contract, one signature → the signed PDF on the client and
   // its empty contact fields filled (never what the firm typed); Sign here in the window; a login without the right: no Send.
-  const ccPdf = Buffer.from(await (await fetch('http://127.0.0.1:5055/clientContractPdf', {method: 'POST'})).arrayBuffer());
+  const ccPdf = Buffer.from(await (await fetch(FN_URL + '/clientContractPdf', {method: 'POST'})).arrayBuffer());
   // Every mark is listed once, with what fills it: the list of the upload window's marks and this window are one set
   await p.click('[data-testid="contract-marks-open"]');
   await p.waitForSelector('[data-testid="contract-marks"]');
@@ -2552,7 +2744,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="contract-save"]');
   ok(await waitFor(p, () => !!document.querySelector('[data-testid="contracts-clients"] [data-testid="contract-row"] [data-testid="contract-kind"][data-kind="client"]'), 30000),
     'client contracts: a template uploaded For a client is listed under For clients');
-  const ccTpl = (await (await fetch('http://127.0.0.1:5055/contractTemplates', {method: 'POST'})).json()).find(t => t.kind === 'client') || {};
+  const ccTpl = (await (await fetch(FN_URL + '/contractTemplates', {method: 'POST'})).json()).find(t => t.kind === 'client') || {};
   ok(ccUp.kind === 'client' && /\{\{given\}\}/.test(ccUp.notFilled) && ccTpl.isDefault && (ccTpl.marks || []).includes('client_signature') && (ccTpl.marks || []).includes('client_name'),
     'client contracts: the upload window has the kind picked (For a client), names the worker marks it leaves empty; the first client template is their default ' + JSON.stringify({ccUp, kind: ccTpl.kind, d: ccTpl.isDefault, m: ccTpl.marks}));
   // the client window: contact phone and email typed, the signer left empty; Send to sign
@@ -2566,13 +2758,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const ccSent = await p.evaluate(() => ({link: document.querySelector('[data-testid="client-contract-link"]').innerText.trim(),
     wa: (document.querySelector('[data-testid="client-contract-whatsapp"]') || {}).href || '', copy: !!document.querySelector('[data-testid="client-contract-copy"]')}));
   const ccWa = decodeURIComponent(ccSent.wa);
-  ok(/The default: Service agreement/.test(ccTrigger) && /^http:\/\/127\.0\.0\.1:8765\/client-sign\?t=[\w-]{30,}$/.test(ccSent.link) && /^https:\/\/wa\.me\/972501234567\?text=/.test(ccSent.wa)
+  ok(/The default: Service agreement/.test(ccTrigger) && new RegExp('^' + BASE.replace(/[.]/g, '\\.') + 'client-sign\\?t=[\\w-]{30,}$').test(ccSent.link) && /^https:\/\/wa\.me\/972501234567\?text=/.test(ccSent.wa)
     && ccWa.includes('Site A') && ccWa.includes('You have a contract to sign') && ccWa.includes(ccSent.link) && ccSent.copy,
     'client contracts: Send to sign — the firm\'s default client template, the link to /client-sign, Send on WhatsApp to the contact phone (972…) with the name, what to do and the link, Copy ' + JSON.stringify({ccTrigger, ccSent}));
   await p.click('#clientModal [data-testid="client-save"]');
   ok(await waitFor(p, () => { const c = clients.find(x => x.id === 'c1'); return !!c && c.contactPhone === '050-1234567' && c.email === 'office@site-a.co.il' && !c.signerRole; }, 10000),
     'client contracts: the client window saves the contact phone and email');
-  const ccReqs1 = await (await fetch('http://127.0.0.1:5055/clientSignRequests', {method: 'POST'})).json();
+  const ccReqs1 = await (await fetch(FN_URL + '/clientSignRequests', {method: 'POST'})).json();
   const ccTok = ccSent.link.split('?t=')[1];
   ok(ccReqs1.length === 1 && ccReqs1[0].status === 'sent' && ccReqs1[0].tokenHash && !JSON.stringify(ccReqs1).includes(ccTok) && /\/contracts\/[^/]+\/v\d+\.pdf$/.test(ccReqs1[0].templatePath) && !!ccReqs1[0].templateSha256
     && ccReqs1[0].details.contactPhone === '050-1234567' && ccReqs1[0].values.company === 'Firm One' && ccReqs1[0].values.client_rate !== undefined,
@@ -2603,9 +2795,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(await waitFor(ccBad, () => !!document.querySelector('[data-testid="client-sign-invalid"]') && !document.querySelector('[data-testid="client-sign-flow"]'), 20000),
     'client contracts: a wrong link shows that it is no longer valid, nothing of the firm');
   await cctx.close();
-  const ccReqs2 = await (await fetch('http://127.0.0.1:5055/clientSignRequests', {method: 'POST'})).json();
+  const ccReqs2 = await (await fetch(FN_URL + '/clientSignRequests', {method: 'POST'})).json();
   const ccR = ccReqs2[0] || {};
-  const ccPdfOut = ccR.part ? await (await fetch('http://127.0.0.1:5055/clientSignedPdf/' + ccR.id, {method: 'POST'})).json() : {};
+  const ccPdfOut = ccR.part ? await (await fetch(FN_URL + '/clientSignedPdf/' + ccR.id, {method: 'POST'})).json() : {};
   ok(ccPre.name === 'Site A' && ccPre.phone === '050-1234567' && ccPre.email === 'office@site-a.co.il' && /Firm One/.test(ccPre.firm) && ccPre.lang && /end of the document/.test(ccLocked)
     && ccR.status === 'signed' && /^tenants\/tenant-one\/clients\/c1\/documents\/\d+-contract-/.test((ccR.part || {}).path || '') && ccR.clientDetails.signerName === 'Moshe Levi'
     && ccPdfOut.pages === 2 && /Moshe Levi/.test(ccPdfOut.text) && /050-9999999/.test(ccPdfOut.text) && ccPdfOut.images >= 2 && !/\{\{/.test(ccPdfOut.text) && !ccErrs.length,
@@ -2619,7 +2811,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     && await p.evaluate(() => T.val('cContactPhone') === '050-1234567' && document.querySelector('[data-testid="client-contract-status"]').dataset.state === 'signed'),
     'client contracts: the signed contract is listed on the client; the signing fills its empty signer fields and keeps the phone the firm typed');
   // the signed contract is one of the client's documents (written once by the server), and the window lists it from there
-  const ccDocs1 = await (await fetch('http://127.0.0.1:5055/clientDocs', {method: 'POST'})).json();
+  const ccDocs1 = await (await fetch(FN_URL + '/clientDocs', {method: 'POST'})).json();
   await waitFor(p, () => [...document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]')].every(e => e.dataset.from === 'doc'), 15000);
   const ccListed1 = await p.evaluate(() => [...document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]')].map(e => ({id: e.dataset.id, from: e.dataset.from})));
   ok(ccDocs1.length === 1 && ccDocs1[0].id === ccR.id && ccDocs1[0].type === 'contract' && ccDocs1[0].signed === true && ccDocs1[0].signRequestId === ccR.id
@@ -2642,7 +2834,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="client-contract-here-window"] [data-testid="sign-button"]');
   ok(await waitFor(p, () => !document.querySelector('[data-testid="client-contract-here-window"]') && document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]').length === 2, 40000),
     'client contracts: Sign here — signed in the window, the second signed contract listed');
-  const ccDocs2 = await (await fetch('http://127.0.0.1:5055/clientDocs', {method: 'POST'})).json();
+  const ccDocs2 = await (await fetch(FN_URL + '/clientDocs', {method: 'POST'})).json();
   await waitFor(p, () => [...document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]')].every(e => e.dataset.from === 'doc'), 15000);
   const ccListed2 = await p.evaluate(() => [...document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]')].map(e => e.dataset.from));
   ok(ccDocs2.length === 2 && new Set(ccDocs2.map(d => d.id)).size === 2 && ccDocs2.every(d => d.type === 'contract' && d.signed === true && d.id === d.signRequestId)
@@ -2660,13 +2852,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     };
     await p.route(/cloudfunctions\.net\/sign_documents$/, expRoute);
     ccExpired[way] = await p.evaluate(async () => {
-      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
-      openEditClient('c1'); await T.tick(200);
+      document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
+      await T.until(() => !document.querySelector('.overlay.open'), 3000);
+      openEditClient('c1');
+      await T.until(() => document.querySelector('#clientModal [data-sec="contract"] button'), 5000);
       document.querySelector('#clientModal [data-sec="contract"] button').click();
       const st = () => document.querySelector('#clientModal [data-testid="client-contract-status"]');
       await T.until(() => st() && ['expired', 'sent'].includes(st().dataset.state), 20000);
       const r = {state: (st() || {dataset: {}}).dataset.state, text: (st() || {}).innerText || ''};
-      closeModal('clientOverlay'); await T.tick(200);
+      closeModal('clientOverlay');
+      await T.until(() => !document.getElementById('clientOverlay').classList.contains('open'), 3000);
       return r;
     });
     await p.unroute(/cloudfunctions\.net\/sign_documents$/, expRoute);
@@ -2675,16 +2870,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'client contracts: a remote send past its expiresAt says Link expired — send again; a Sign here send stays Sent to sign ' + JSON.stringify(ccExpired));
   // a staff login without the right "Firm's signature and stamp; client contracts" sees the status, not Send
   const ccStaff = await p.evaluate(async () => {
-    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
+    await T.until(() => !document.querySelector('.overlay.open'), 3000);
     const key = 'schedMgr_session', raw = localStorage.getItem(key), s = JSON.parse(raw);
     localStorage.setItem(key, JSON.stringify(Object.assign({}, s, {role: 'staff', rights: ['clients', 'workers']})));
-    openEditClient('c1'); await T.tick(200);
+    openEditClient('c1');
+    await T.until(() => document.querySelector('#clientModal [data-sec="contract"] button'), 5000);
     document.querySelector('#clientModal [data-sec="contract"] button').click();
     await T.until(() => document.querySelector('#clientModal [data-testid="client-contract-status"]'), 20000);
     const r = {status: !!document.querySelector('#clientModal [data-testid="client-contract-status"]'), send: !!document.querySelector('#clientModal [data-testid="client-contract-send"]'),
       here: !!document.querySelector('#clientModal [data-testid="client-contract-here"]'), seal: !!document.querySelector('#clientModal [data-testid="client-contract-seal"]')};
     localStorage.setItem(key, raw);
-    closeModal('clientOverlay'); await T.tick(200);
+    closeModal('clientOverlay');
+    await T.until(() => !document.getElementById('clientOverlay').classList.contains('open'), 3000);
     return r;
   });
   ok(ccStaff.status && !ccStaff.send && !ccStaff.here && !ccStaff.seal, 'client contracts: a login without the right sees the status, no Send to sign, Sign here or seal ' + JSON.stringify(ccStaff));
@@ -2695,21 +2893,27 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(await p.evaluate(async () => (await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'nope'})})).json()).error === 'Unknown action: nope'), 'unknown action answers an error');
   // A supplier login's card in Users: its supplier's workers, add and unassign
   const sw = await p.evaluate(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms));
-    switchTab('admin'); switchAdminPane('users'); await wait(1500);
+    switchTab('admin'); switchAdminPane('users');
+    // the users list loaded (its cache filled by the pane's load)
+    await T.until(() => (loadAdminCache('users_' + activeTenantIdForAdmin()) || []).some(u => u.username === 'sup1'), 15000);
     const sup = loadAdminCache('users_' + activeTenantIdForAdmin()).find(u => u.username === 'sup1');
-    await openEditUserForm(sup.id); await wait(300);
+    await openEditUserForm(sup.id);
+    await T.until(() => document.querySelector('#userFormModal [data-testid="user-team"]') && document.querySelector('#userFormModal [data-testid="user-add-workers"]'), 5000);
     // the user window and "Add workers" are React (stage 6f-2), drawn into #userFormModal / #hrAssignModal
     const team = () => document.querySelector('#userFormModal [data-testid="user-team"]').textContent;
     const r = {shown: !!document.querySelector('#userFormModal [data-sec="workers"]'), before: team()};
-    document.querySelector('#userFormModal [data-testid="user-add-workers"]').click(); await wait(300);
+    document.querySelector('#userFormModal [data-testid="user-add-workers"]').click();
+    await T.until(() => document.getElementById('hrAssignOverlay').classList.contains('open') && document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]'), 5000);
     r.offered = document.querySelector('#hrAssignModal [data-testid="assign-list"]').textContent;
     r.over = document.getElementById('userFormOverlay').classList.contains('open') && document.getElementById('hrAssignOverlay').classList.contains('open');
-    document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]').click(); await wait(50);
-    document.querySelector('#hrAssignModal [data-testid="assign-save"]').click(); await wait(500);
+    document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]').click();
+    await T.until(() => document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]').dataset.state === 'checked', 3000);
+    document.querySelector('#hrAssignModal [data-testid="assign-save"]').click();
+    await T.until(() => !document.getElementById('hrAssignOverlay').classList.contains('open') && workers.find(w => w.id === 'w2').supplierId && /Dana Levi/.test(team()), 8000);
     r.after = team(); r.assignClosed = !document.getElementById('hrAssignOverlay').classList.contains('open');
     r.w2 = workers.find(w => w.id === 'w2').supplierId;
-    document.querySelector('#userFormModal [data-testid="team-worker"][data-wid="w2"] [data-testid="team-unassign"]').click(); await wait(400);
+    document.querySelector('#userFormModal [data-testid="team-worker"][data-wid="w2"] [data-testid="team-unassign"]').click();
+    await T.until(() => !workers.find(w => w.id === 'w2').supplierId && !/Dana Levi/.test(team()), 8000);
     r.back = workers.find(w => w.id === 'w2').supplierId; r.end = team();
     closeModal('userFormOverlay');
     return r;
@@ -2730,7 +2934,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       __punchLogMem = null;
       try { savePunchLog(base.concat(extra)); } catch (e) {}
       switchTab('admin'); switchAdminPane('punchlog');
-      await new Promise(r => setTimeout(r, 800));
+      await T.until(() => document.querySelectorAll('#adminRoot [data-testid="punch-row"]').length >= 10 && document.querySelector('#adminRoot [data-testid="punchlog"] [data-slot="paged-more"]'), 8000);
       const rows = document.querySelectorAll('#adminRoot [data-testid="punch-row"]').length;
       const more = !!document.querySelector('#adminRoot [data-testid="punchlog"] [data-slot="paged-more"]');
       try { savePunchLog(base); } catch (e) {}
@@ -2740,33 +2944,38 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     ok(pl[0] === 10 && pl[1], 'punch log: 10 plates and Show more with 64 punches (' + w + 'px) ' + JSON.stringify(pl));
   }
   // A worker card left open by an earlier check would cover the tab.
-  await p.evaluate(() => [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id))); await sleep(300);
+  await p.evaluate(() => [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id)));
+  await waitFor(p, () => !document.querySelector('.overlay.open'), 3000);
   for (const [w, h] of [[390, 760], [1280, 720]]) {
     await p.setViewportSize({width:w, height:h});
     await p.evaluate(() => { switchTab('admin'); switchAdminPane(null); window.scrollTo(0,0); });
-    await sleep(300);
+    await waitFor(p, () => !!document.querySelector('#adminRoot [data-testid="admin-tile"]'), 5000);
     await p.screenshot({path: SP + '/shot_admin_idle_' + w + '.png'});
     await p.evaluate(() => switchAdminPane('punchlog'));
-    await sleep(400);
+    await waitFor(p, () => !!document.querySelector('#adminRoot [data-testid="punch-row"]'), 5000);
     await p.screenshot({path: SP + '/shot_admin_log_' + w + '.png'});
   }
   await p.setViewportSize({width:1280, height:720});
   // The tiles while no section is chosen; a tile opens its section; Admin lit in the menu, no breadcrumb.
   const at = await p.evaluate(async () => {
-    switchTab('admin'); switchAdminPane(null); await new Promise(r => setTimeout(r, 100));
+    switchTab('admin'); switchAdminPane(null);
+    await T.until(() => document.querySelector('#adminRoot [data-testid="admin-tile"]') && !document.querySelector('#adminRoot [data-testid="punch-row"]'), 5000);
     return {tiles: [...document.querySelectorAll('#adminRoot [data-testid="admin-tile"]')].map(t => t.dataset.k).join(), crumb0: document.querySelector('[data-testid=shell-crumb]') ? 'crumb' : (document.querySelector('[data-testid=shell-menu] button[aria-current=page] > span:last-child') || {}).innerText?.trim(),
       noRows: !document.querySelector('#adminRoot [data-testid="punch-row"]'), oldBar: !!document.getElementById('adminPaneBar'),
       superadmin: !!document.querySelector('#adminTabs [data-k="timings"]')};
   });
-  await p.click('#adminRoot [data-testid="admin-tile"][data-k="punchlog"] [role="button"]'); await sleep(250);
+  await p.click('#adminRoot [data-testid="admin-tile"][data-k="punchlog"] [role="button"]');
+  await waitFor(p, () => __adminPane === 'punchlog' && !!document.querySelector('#adminRoot [data-testid="punchlog"]') && !document.querySelector('#adminRoot [data-testid="admin-tiles"]'), 5000);
   Object.assign(at, await p.evaluate(() => ({
     opened: __adminPane === 'punchlog' && !!document.querySelector('#adminRoot [data-testid="punchlog"]') && !document.querySelector('#adminRoot [data-testid="admin-tiles"]'),
     crumb: !document.querySelector('[data-testid=shell-crumb]'),
     figs: [...document.querySelectorAll('#adminRoot [data-slot="figures"] button span:first-of-type')].map(x => x.textContent).join()})));
   // Entering the tab again (Admin in the menu) brings the tiles back: no section is kept from before.
-  at.back = await p.evaluate(async () => { switchTab('dashboard'); switchTab('admin'); await new Promise(r => setTimeout(r, 100));
+  at.back = await p.evaluate(async () => { switchTab('dashboard'); switchTab('admin');
+    await T.until(() => __adminPane === null && document.querySelector('#adminRoot [data-testid="admin-tiles"]'), 5000);
     const back = __adminPane === null && !!document.querySelector('#adminRoot [data-testid="admin-tiles"]');
-    switchAdminPane('punchlog'); await new Promise(r => setTimeout(r, 250)); // the checks below go on in the Punch Log
+    switchAdminPane('punchlog'); // the checks below go on in the Punch Log
+    await T.until(() => document.querySelector('#adminRoot [data-testid="punchlog"] [data-testid="punch-row"]') && !document.querySelector('#adminRoot [data-testid="admin-tiles"]'), 5000);
     return back; });
   // A super-admin also gets the Scanner, the Archive and the Scanner lab tile (it opens /scan-lab/ in a new tab).
   ok(at.tiles === 'punchlog,firms,users,contracts' + (at.superadmin ? ',scanner,archive,scanlab' : '') && at.crumb0 === 'Admin' && at.noRows && !at.oldBar && at.opened && at.crumb && at.figs === 'Total IN,Total OUT,Today,Total' && at.back,
@@ -2775,7 +2984,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const pickFilter = async (k, label) => {
     await p.click(PL + ' [data-testid="punch-filter-' + k + '"]'); await p.waitForSelector('[role="option"]');
     if (label != null) await p.getByRole('option', {name: label, exact: true}).click(); else await p.keyboard.press('Escape');
-    await sleep(150);
+    // the list closes with the pick, the log drawn again under the new filter in the same render
+    await p.waitForSelector('[role="option"]', {state: 'detached', timeout: 5000});
   };
   const count = () => p.evaluate(sel => document.querySelector(sel + ' [data-testid="punch-count"]').textContent, PL);
   // The date filter is the one Date Picker: its calendar opens at the newest day with punches, only the days
@@ -2789,12 +2999,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return {on, punchDays: on.every(d => days.has(d)), clear: !!document.querySelector('[data-testid="date-clear"]'), native: !!document.querySelector('input[type=date]')};
   }));
   df.newest = [...df.on].sort().pop();
-  if (df.newest) { await p.click('[data-slot="date-calendar"] [data-day="' + df.newest + '"] button'); await sleep(200); }
+  if (df.newest) { await p.click('[data-slot="date-calendar"] [data-day="' + df.newest + '"] button');
+    // the picked day shown on the filter (d/m/y), the log filtered in the same render
+    await p.waitForFunction(([sel, d]) => document.querySelector(sel + ' [data-testid="punch-filter-date"]').innerText.trim() === d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4),
+      [PL, df.newest], {timeout: 5000}).catch(() => {}); }
   df.shown = await p.evaluate(sel => document.querySelector(sel + ' [data-testid="punch-filter-date"]').innerText.trim(), PL);
   df.one = await count();
   df.rows = await p.evaluate(sel => document.querySelectorAll(sel + ' [data-testid="punch-row"]').length, PL);
   await p.click(PL + ' [data-testid="punch-filter-date"]'); await p.waitForSelector('[data-testid="date-clear"]');
-  await p.click('[data-testid="date-clear"]'); await sleep(200);
+  await p.click('[data-testid="date-clear"]');
+  await p.waitForFunction(([sel, n]) => document.querySelector(sel + ' [data-testid="punch-count"]').textContent === n, [PL, df.all0], {timeout: 5000}).catch(() => {});
   df.all1 = await count();
   const ymdToDmy = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4) : '';
   ok(df.on.length >= 1 && df.punchDays && df.clear && !df.native && df.shown === ymdToDmy(df.newest) && df.rows > 0 && df.all1 === df.all0,
@@ -2809,18 +3023,27 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   pls.box0 = await p.evaluate(sel => !document.querySelector(sel + ' .og-box'), PL);
   await p.click(PL + ' [data-testid="punch-row"] button[aria-label="Actions"] >> nth=0'); await p.waitForSelector('[role="menuitem"]');
   pls.menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
-  await p.keyboard.press('Escape'); await sleep(150);
+  await p.keyboard.press('Escape');
+  await p.waitForSelector('[role="menuitem"]', {state: 'detached', timeout: 5000});
   pls.n0 = await p.evaluate(() => getPunchLog().length);
-  await p.click(PL + ' [data-testid="punch-select"] button:has-text("Select")'); await sleep(150);
+  pls.c0 = await count();
+  await p.click(PL + ' [data-testid="punch-select"] button:has-text("Select")');
+  await p.waitForSelector(PL + ' .og-box', {timeout: 5000}).catch(() => {});
   pls.shown = await p.evaluate(sel => document.querySelectorAll(sel + ' .og-box').length > 0, PL);
-  await p.click(PL + ' [data-testid="punch-row"] >> nth=0', {position: {x: 30, y: 14}}); await sleep(80);
-  await p.click(PL + ' [data-testid="punch-row"] >> nth=1', {position: {x: 30, y: 14}}); await sleep(80);
+  const selected = n => p.waitForFunction(n => new RegExp('^' + n + ' ').test((document.querySelector('[data-testid="select-bar"] b') || {}).textContent || ''), n, {timeout: 3000}).catch(() => {});
+  await p.click(PL + ' [data-testid="punch-row"] >> nth=0', {position: {x: 30, y: 14}}); await selected(1);
+  await p.click(PL + ' [data-testid="punch-row"] >> nth=1', {position: {x: 30, y: 14}}); await selected(2);
   pls.count = await p.evaluate(() => (document.querySelector('[data-testid="select-bar"] b') || {}).textContent);
   pls.noWindow = await p.evaluate(() => !document.querySelector('[data-testid="punch-window"]'));
-  await p.click('[data-testid="select-bar"] button:has-text("Delete")'); await sleep(400);
+  await p.click('[data-testid="select-bar"] button:has-text("Delete")');
+  // the snack up and the two plates hidden from the log
+  await p.waitForFunction(([sel, c0]) => !!document.querySelector('[data-testid="undo-snack"]') && document.querySelector(sel + ' [data-testid="punch-count"]').textContent !== c0,
+    [PL, pls.c0], {timeout: 5000}).catch(() => {});
   pls.snack = await p.evaluate(() => /2 punches/.test(document.querySelector('[data-testid="undo-snack"]').textContent));
   pls.hidden = await count();
-  await p.click('[data-testid="undo-snack"] button'); await sleep(400);
+  await p.click('[data-testid="undo-snack"] button');
+  await p.waitForFunction(([sel, c0, n0]) => !document.querySelector('[data-testid="undo-snack"]') && getPunchLog().length === n0 && document.querySelector(sel + ' [data-testid="punch-count"]').textContent === c0,
+    [PL, pls.c0, pls.n0], {timeout: 5000}).catch(() => {});
   pls.kept = await p.evaluate(n0 => getPunchLog().length === n0, pls.n0);
   pls.back = await count();
   ok(pls.box0 && pls.menu === 'Edit,Delete' && pls.shown && pls.count === '2 selected' && pls.noWindow && pls.snack && pls.hidden === '2 records' && pls.kept && pls.back === '4 records',
@@ -2832,7 +3055,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click(PL + ' [data-testid="punch-row"] >> nth=0', {position: {x: 30, y: 14}}); await p.waitForSelector('[data-testid="punch-window"]');
   pw.title = await p.evaluate(() => /Edit Punch Record/.test(document.querySelector('[data-testid="window"]').innerText));
   await p.fill('[data-testid="punch-notes"]', 'checked by e2e');
-  await p.click('[data-testid="punch-save"]'); await sleep(400);
+  await p.click('[data-testid="punch-save"]');
+  await p.waitForFunction(id => { const e = getPunchLog().find(x => String(x.id) === id); return !!e && e.notes === 'checked by e2e' && !!e.editedAt && !document.querySelector('[data-testid="punch-window"]'); },
+    pid, {timeout: 8000}).catch(() => {});
   const pAfter = await p.evaluate(id => ({...getPunchLog().find(e => String(e.id) === id)}), pid);
   // editedBy stays local (updatePunch writes type, time, site, notes, clientId and editedAt); the live listener may bring the row back without it.
   pw.saved = pAfter.notes === 'checked by e2e' && !!pAfter.editedAt && pAfter.type === pBefore.type && pAfter.clientId === pBefore.clientId;
@@ -2862,22 +3087,28 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(pe.mon === 9 && pe.monDate === '05/10/2026' && pe.eve === 1.5 && pe.lone === '20 20/10/2026',
     'punch window: an edited time lands on the day that keeps the shift whole (9h, not 33h; 1.5h, not 25.5h), a lone punch keeps its day ' + JSON.stringify(pe));
   // By Client: a section per client with its workers.
-  await p.click(PL + ' [data-testid="punchlog-view"] [data-v="clients"]'); await sleep(250);
+  await p.click(PL + ' [data-testid="punchlog-view"] [data-v="clients"]');
+  await p.waitForSelector(PL + ' [data-testid="punch-client"][data-cid="c2"] [data-testid="punch-sub"]', {timeout: 5000}).catch(() => {});
   const bc = await p.evaluate(sel => ({secs: document.querySelectorAll(sel + ' [data-testid="punch-client"]').length, n: clients.length,
     dana: /Dana Levi/.test((document.querySelector(sel + ' [data-testid="punch-client"][data-cid="c2"]') || {}).innerText || ''), subs: document.querySelectorAll(sel + ' [data-testid="punch-client"][data-cid="c2"] [data-testid="punch-sub"]').length,
     noFilters: !document.querySelector(sel + ' [data-testid="punch-filters"]')}), PL);
-  await p.click(PL + ' [data-testid="punchlog-view"] [data-v="log"]'); await sleep(200);
+  await p.click(PL + ' [data-testid="punchlog-view"] [data-v="log"]');
+  await p.waitForSelector(PL + ' [data-testid="punch-filters"]', {timeout: 5000}).catch(() => {});
   ok(bc.secs === bc.n && bc.dana && bc.subs >= 1 && bc.noFilters, 'punch log: By Client — a section per client, its workers and their last punches ' + JSON.stringify(bc));
   // Clear Log behind the Alert Dialog: the months with their counts; Delete only with a month and DELETE typed; Cancel deletes nothing.
   await p.click(PL + ' [data-testid="punch-clear"]'); await p.waitForSelector('[data-testid="clear-log"]');
   const clr = {};
   clr.months = await p.evaluate(() => document.querySelectorAll('[data-testid="clear-month"]').length);
   clr.off0 = await p.evaluate(() => document.querySelector('[data-testid="clear-submit"]').disabled);
-  await p.click('[data-testid="clear-month"] >> nth=0'); await sleep(80);
+  await p.click('[data-testid="clear-month"] >> nth=0');
+  // the month ticked (its box checked); Delete still off without DELETE typed
+  await p.waitForSelector('[data-testid="clear-month"] [data-state="checked"]', {timeout: 3000}).catch(() => {});
   clr.off1 = await p.evaluate(() => document.querySelector('[data-testid="clear-submit"]').disabled);
-  await p.fill('[data-testid="clear-confirm"]', 'DELETE'); await sleep(80);
+  await p.fill('[data-testid="clear-confirm"]', 'DELETE');
+  await p.waitForFunction(() => !document.querySelector('[data-testid="clear-submit"]').disabled, null, {timeout: 3000}).catch(() => {});
   clr.on = await p.evaluate(() => !document.querySelector('[data-testid="clear-submit"]').disabled && /record/.test(document.querySelector('[data-testid="clear-submit"]').textContent));
-  await p.click('[data-testid="clear-log"] button:has-text("Cancel")'); await sleep(400);
+  await p.click('[data-testid="clear-log"] button:has-text("Cancel")');
+  await p.waitForSelector('[data-testid="clear-log"]', {state: 'detached', timeout: 5000}).catch(() => {});
   clr.closed = await p.evaluate(() => !document.querySelector('[data-testid="clear-log"]'));
   clr.kept = await p.evaluate(n0 => getPunchLog().length === n0, pls.n0);
   ok(clr.months >= 1 && clr.off0 && clr.off1 && clr.on && clr.closed && clr.kept, 'punch log: Clear Log asks in the Alert Dialog — months, DELETE typed, Cancel keeps every punch ' + JSON.stringify(clr));
@@ -2886,22 +3117,25 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(c1rows === '0 records', 'client filter: Avi\'s current client has no punches (' + c1rows + ')');
   await pickFilter('client', 'All clients');
   // CSV columns
-  const [csv, csvBom] = await p.evaluate(async () => { let txt='', bom=''; const orig=URL.createObjectURL; URL.createObjectURL = b => { b.text().then(t=>txt=t); b.arrayBuffer().then(a=>bom=[...new Uint8Array(a).slice(0,3)].join()); return 'blob:x'; }; HTMLAnchorElement.prototype.click = function(){}; await exportPunchCSV(); await new Promise(r=>setTimeout(r,300)); URL.createObjectURL=orig; return [txt, bom]; });
+  const [csv, csvBom] = await p.evaluate(async () => { let txt='', bom=''; const orig=URL.createObjectURL; URL.createObjectURL = b => { b.text().then(t=>txt=t); b.arrayBuffer().then(a=>bom=[...new Uint8Array(a).slice(0,3)].join()); return 'blob:x'; }; HTMLAnchorElement.prototype.click = function(){}; await exportPunchCSV(); await T.until(() => txt && bom, 5000); URL.createObjectURL=orig; return [txt, bom]; });
   ok(csvBom === '239,187,191', 'CSV: starts with a UTF-8 BOM, so Excel shows Hebrew names ' + csvBom);
   const lines = csv.split('\n').map(l => l.split('","').length);
   ok(lines.length === 5 && lines.every(n => n === lines[0]) && lines[0] === 10, 'CSV: every row has the 10 header columns');
   ok(/"8","n-p\d"/.test(csv), 'CSV: GPS Accuracy is filled (8) and Notes follow it');
   // payable by supplier
   await p.evaluate(async () => { switchTab('accounting'); await ManagerBridge.setPeriod('all'); });
-  await sleep(500);
-  const billing = await p.evaluate(async () => { setAccTab('billing'); await T.tick(50);
+  const billing = await p.evaluate(async () => { setAccTab('billing');
+    // the payable table drawn with its supplier rows (the Agency row below)
+    await T.until(() => document.querySelector('#accountingRoot [data-testid=acc-payable]') && document.querySelector('#accountingRoot [data-testid=payable-row] .og-plate'), 8000);
     const el = document.querySelector('#accountingRoot [data-testid=acc-payable]');
     const r = {pay: el ? el.innerText : '', shown: !!document.querySelector('#accountingRoot [data-testid=acc-billable]'), rows: document.querySelectorAll('#accountingRoot [data-testid=billable-row]').length};
     // A tap on the supplier's line: its workers behind the sum.
     const row = document.querySelector('#accountingRoot [data-testid=payable-row] .og-plate');
-    if (row) { row.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerType: 'touch', isPrimary: true})); row.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerType: 'touch', isPrimary: true})); await T.tick(300); }
+    if (row) { row.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerType: 'touch', isPrimary: true})); row.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerType: 'touch', isPrimary: true}));
+      await T.until(() => /Total/.test((document.querySelector('[data-testid=acc-detail]') || {}).innerText || ''), 3000); }
     r.detail = ((document.querySelector('[data-testid=acc-detail]') || {}).innerText || '').replace(/\s+/g, ' ');
-    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.tick(200);
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    await T.until(() => !document.querySelector('[data-testid=acc-detail]'), 3000);
     setAccTab('salary'); return r; });
   const pay = billing.pay, bill = {shown: billing.shown, rows: billing.rows};
   ok(!/No supplier assigned/.test(pay), 'Payable by supplier: no row for workers without a supplier');
@@ -2915,15 +3149,22 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const sum = () => ManagerAcc.buildSalaryExportRows(accData(), 'all').filter(r => r.worker === 'Dana Levi').reduce((s, r) => s + r.pay, 0);
     const out = {hourly: dana().total, hourlyExport: sum()};
     w2.payMode = 'daily'; render(); out.daily = dana().total; out.dailyExport = sum(); out.days = dana().countedDays;
-    openPayModal('w2'); await T.tick(50); out.daysField = !!document.getElementById('payDays') && document.getElementById('payDays').placeholder === '1';
-    T.fill('payDays', '5'); await T.tick(20); document.querySelector('#payModal [data-testid=pay-save]').click(); await T.tick(50);
+    openPayModal('w2');
+    await T.until(() => document.getElementById('payDays') && document.querySelector('#payModal [data-testid=pay-save]'), 3000);
+    out.daysField = !!document.getElementById('payDays') && document.getElementById('payDays').placeholder === '1';
+    T.fill('payDays', '5'); await T.tick(20);   // React commits the typed value to its state (no sign of it in the page to wait for)
+    document.querySelector('#payModal [data-testid=pay-save]').click();
+    await T.until(() => dana().total !== out.daily, 3000);
     out.over = dana().total; out.overExport = sum();
-    setAccTab('salary'); await T.tick(50);
-    const row = [...document.querySelectorAll('#accountingRoot [data-testid=sal-table] tbody tr')].find(r => r.textContent.includes('Dana Levi'));
-    if (row) { row.querySelector('td:nth-child(2)').click(); await T.tick(250); }
+    setAccTab('salary');
+    const danaRow = () => [...document.querySelectorAll('#accountingRoot [data-testid=sal-table] tbody tr')].find(r => r.textContent.includes('Dana Levi'));
+    await T.until(danaRow, 3000);
+    const row = danaRow();
+    if (row) { row.querySelector('td:nth-child(2)').click(); await T.until(() => document.querySelector('[data-testid=window] [data-testid=sal-det]'), 3000); }
     const det = document.querySelector('[data-testid=window] [data-testid=sal-det]');
     out.cellInput = out.daysField && !!row && !row.querySelector('input') && !!det && /punches: 1/.test(det.textContent);
-    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.tick(200);
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    await T.until(() => !document.querySelector('[data-testid=window] [data-testid=sal-det]'), 3000);
     out.aviDays = ManagerAcc.salaryEntriesFor(accData(), 'all').byWorker.w1.countedDays;
     delete w2.dayOverrides; delete w2.payMode; render(); out.back = dana().total;
     return out;
@@ -2937,7 +3178,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     workers.find(w => w.id === 'w2').payMode = 'daily';
     openHoursImportModal('w2');
     const addBtn = () => document.querySelector('#hoursImportModal [data-testid="hours-add-row"]');
-    addBtn().click(); await T.tick(); addBtn().click(); await T.tick(); addBtn().click(); await T.tick();
+    // a row added: drawn before the next tap, which takes the day after the last row's
+    const nRows = () => document.querySelectorAll('#hoursManualRows [data-row]').length;
+    const addRow = async () => { const n = nRows(); addBtn().click(); await T.until(() => nRows() > n, 3000); };
+    await T.until(addBtn, 3000);
+    await addRow(); await addRow(); await addRow();
     r.dates = [...document.querySelectorAll('#hoursManualRows [data-row]')].map(i => i.dataset.date);
     r.btnOn = !document.getElementById('hoursImportSubmitBtn').disabled;
     const before = await pend();
@@ -2949,7 +3194,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('hoursImportOverlay');
     delete workers.find(w => w.id === 'w2').payMode;
     openHoursImportModal('w2');
-    addBtn().click(); await T.tick();
+    await T.until(() => addBtn() && !nRows(), 3000);
+    await addRow();
     const before2 = await pend();
     // The toasts shown (src/manager/toast.ts draws each into #toast).
     const toasts = [], toastEl = document.getElementById('toast');
@@ -2957,6 +3203,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     seen.observe(toastEl, {childList: true, subtree: true, characterData: true});
     click('#hoursImportSubmitBtn');
     for(let i = 0; i < 40 && !toasts.length; i++) await new Promise(res => setTimeout(res, 100));
+    // kept as a pause: the window in which nothing more may come (no second toast, no batch sent — sentHourly 0)
     await new Promise(res => setTimeout(res, 300));
     seen.disconnect();
     r.sentHourly = (await pend()) - before2; r.toast = toasts.join(' | ');
@@ -2975,7 +3222,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const acc = await p.evaluate(async () => {
     await loadXlsx();
     let wb = null, name = ''; const orig = XLSX.writeFile; XLSX.writeFile = (w, n) => { wb = w; name = n; };
-    switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all'); await T.tick(50);
+    switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all');
+    await T.until(() => document.querySelector('#accountingRoot [data-testid=sal-export]'), 3000);
     document.querySelector('#accountingRoot [data-testid=sal-export]').click(); await T.until(() => document.querySelector('[data-testid=sal-export-accountant]'), 3000);
     document.querySelector('[data-testid=sal-export-accountant]').click(); await T.until(() => wb, 5000); XLSX.writeFile = orig;
     await ManagerBridge.setPeriod('week');
@@ -2995,7 +3243,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const nums = await p.evaluate(async () => {
     const out = {diffs: [], checked: 0};
     const eq = (a, b, what) => { out.checked++; if (JSON.stringify(a) !== JSON.stringify(b)) out.diffs.push(what + ': ' + JSON.stringify(a) + ' vs old ' + JSON.stringify(b)); };
-    const root = document.getElementById('accountingRoot'), wait = ms => new Promise(r => setTimeout(r, ms));
+    const root = document.getElementById('accountingRoot');
     const keepClients = JSON.parse(JSON.stringify(clients));
     clients.forEach((c, i) => { c.billRate = 70; c.rateMode = i ? 'fixed' : 'tiered'; c.fixedBillRate = 55; });  // billing rates, so Billable by client has rows
     const w1 = workers.find(w => w.id === 'w1'), keepW1 = JSON.parse(JSON.stringify(w1)); w1.travelAllowance = 12.5;
@@ -3003,9 +3251,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await loadXlsx();
     const money2 = n => '₪' + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US'), money0 = n => '₪' + n.toFixed(0), hrs1 = h => tr('{h}h', {h: h.toFixed(1)});
     for (const period of ['week', 'month', 'all']) {
-      switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod(period); await wait(100);
+      switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod(period);
       const O = legacyAccounting({workers, clients, suppliers, log: getPunchLog(), tr, uiLocale: uiLocale(), session: null, hrUsers: hrUsers(), isFirmAdmin: isFirmAdminSession(), Payroll});
       const F = O.salaryFigures(period, '');
+      // the period's table drawn: its rows are the old code's (compared in full below)
+      await T.until(() => JSON.stringify([...root.querySelectorAll('[data-testid=sal-table] tbody tr')].map(t => t.dataset.rowId)) === JSON.stringify(F.rows.map(r => r.workerId))
+        && root.querySelector('[data-testid=acc-figs] [data-slot=figures] b'), 3000);
       // Salary: the rows (Data Table) and the totals.
       const rows = [...root.querySelectorAll('[data-testid=sal-table] tbody tr')].map(tr0 => { const c = [...tr0.cells].map(x => x.innerText.trim()); return {id: tr0.dataset.rowId, worker: c[0], hours: c[1], days: c[3], pay: c[5], travel: c[6], total: c[7]}; });
       eq(rows.map(r => r.id), F.rows.map(r => r.workerId), period + ' salary rows');
@@ -3016,48 +3267,54 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       const foot = [...root.querySelectorAll('[data-testid=sal-table] tfoot td')].map(x => x.innerText.trim());
       if (F.rows.length) eq([foot[1], foot[5], foot[7]], [hrs1(F.totals.hours), money2(F.totals.pay), money2(F.totals.total)], period + ' table totals');
       // The figures on top (shown on the other tabs) and the alerts.
-      setAccTab('alerts'); await wait(50);
+      setAccTab('alerts');
+      await T.until(() => root.querySelectorAll('[data-testid=alert-row]').length === F.alerts.length && root.querySelector('[data-testid=acc-figs] [data-slot=figures] b'), 3000);
       eq([...root.querySelectorAll('[data-testid=acc-figs] [data-slot=figures] b')].slice(0, 3).map(b => b.innerText.trim()), sum, period + ' figures (the same on every section)');
       eq([...root.querySelectorAll('[data-testid=alert-row]')].map(a => a.innerText.replace(/\s+/g, ' ').trim()), F.alerts.map(a => (a.title + ' ' + a.sub).replace(/\s+/g, ' ').trim()), period + ' alerts');
       // Billing: Payable by supplier (and its detail windows), by HR, Billable by client (and its details).
-      setAccTab('billing'); await wait(50);
+      setAccTab('billing');
       const SP = O.supplierPayableFigures(F.entries);
+      await T.until(() => root.querySelectorAll('[data-testid=payable-row]').length === SP.rows.length && !root.querySelector('[data-testid=alert-row]'), 3000);
       eq([...root.querySelectorAll('[data-testid=payable-row]')].map(r => [r.dataset.sid, r.innerText.replace(/\s+/g, ' ').trim()]), SP.rows.map(r => [r.id, (suppliers.find(x => x.id === r.id).name + ' ' + hrs1(r.hours) + ' ' + r.shown)]), period + ' payable by supplier');
       for (const d of SP.details) {
-        T.tap(root.querySelector('[data-testid=payable-row][data-sid="' + d.id + '"]')); await wait(250);
+        T.tap(root.querySelector('[data-testid=payable-row][data-sid="' + d.id + '"]'));
+        await T.until(() => document.querySelectorAll('[data-testid=acc-detail] .grid-cols-\\[1fr_auto_auto\\]').length === d.rows.length + 1, 3000);
         const lines = [...document.querySelectorAll('[data-testid=acc-detail] .grid-cols-\\[1fr_auto_auto\\]')].map(x => [...x.children].map(c => c.innerText.trim()));
         eq(lines, [...d.rows.map(r => [r.n, r.h, r.m]), [tr('Total'), d.total.h, d.total.m]], period + ' supplier detail ' + d.id);
-        T.esc(); await wait(250);
+        T.esc(); await T.until(() => !document.querySelector('[data-testid=acc-detail]'), 3000);
       }
       eq([...root.querySelectorAll('[data-testid=hr-payable-row]')].length, O.hrPayableFigures(F.entries).length, period + ' payable by HR');
       const CB = O.clientBillableFigures(F.clientBillEntries, F.entries);
       eq([...root.querySelectorAll('[data-testid=billable-row]')].map(r => [r.dataset.cid, r.innerText.replace(/\s+/g, ' ').trim()]), CB.map(r => [r.id, clients.find(x => x.id === r.id).name + ' ' + hrs1(r.hours) + ' · ' + r.mode + ' ' + r.shown]), period + ' billable by client');
       for (const c of CB) {
-        T.tap(root.querySelector('[data-testid=billable-row][data-cid="' + c.id + '"]')); await wait(250);
+        T.tap(root.querySelector('[data-testid=billable-row][data-cid="' + c.id + '"]'));
+        await T.until(() => document.querySelectorAll('[data-testid=acc-detail] .grid-cols-\\[1fr_auto_auto\\]').length === c.detail.rows.length + 1, 3000);
         const lines = [...document.querySelectorAll('[data-testid=acc-detail] .grid-cols-\\[1fr_auto_auto\\]')].map(x => [...x.children].map(e => e.innerText.trim()));
         eq(lines, [...c.detail.rows.map(r => [r.n, r.h, '']), [tr('Total'), c.detail.total.h, c.detail.total.m]], period + ' client detail ' + c.id);
-        T.esc(); await wait(250);
+        T.esc(); await T.until(() => !document.querySelector('[data-testid=acc-detail]'), 3000);
       }
       // The pay window: the days counted (a daily worker) and the client's rate in the placeholder.
       const w2 = workers.find(w => w.id === 'w2'); w2.payMode = 'daily';
-      openPayModal('w2'); await wait(80);
+      openPayModal('w2');
       const pw = O.payWindowFigures('w2', period, F.entries);
+      await T.until(() => document.getElementById('payDays') && document.getElementById('payDays').placeholder === String(pw.counted), 3000);
       eq(document.getElementById('payDays').placeholder, String(pw.counted), period + ' pay window: days counted');
-      closeModal('payOverlay'); await wait(50); delete w2.payMode;
+      closeModal('payOverlay'); await T.until(() => !document.getElementById('payOverlay').classList.contains('open'), 3000); delete w2.payMode;
       // The exports: the tables written (the aoa SheetJS gets), every format, and the accountant workbook.
       const sheets = []; const origA = XLSX.utils.aoa_to_sheet, origW = XLSX.writeFile;
       XLSX.utils.aoa_to_sheet = aoa => { sheets.push(JSON.parse(JSON.stringify(aoa))); return origA(aoa); }; XLSX.writeFile = () => {};
-      setAccTab('salary'); await wait(50);
+      setAccTab('salary'); await T.until(() => root.querySelector('[data-testid=sal-export]'), 3000);
       root.querySelector('[data-testid=sal-export]').click(); await T.until(() => document.querySelector('[data-testid=sal-export-excel]'), 3000);
       document.querySelector('[data-testid=sal-export-excel]').click(); await T.until(() => sheets.length === 1, 3000);
       eq(sheets[0], JSON.parse(JSON.stringify(O.salaryExportAoa(period))), period + ' salary export');
-      root.querySelector('[data-testid=sal-export]').click(); await T.until(() => document.querySelector('[data-testid=sal-export-accountant]'), 3000);
-      document.querySelector('[data-testid=sal-export-accountant]').click(); await T.until(() => sheets.length >= 3, 5000); await wait(200);
       const month = O.salaryMonthOf(period), docs = month ? await hourApprovalsOf(month, true) : null;
       const AS = O.accountantSheets(period, docs, (activeTenantProfile() || {}).companyName || '');
+      root.querySelector('[data-testid=sal-export]').click(); await T.until(() => document.querySelector('[data-testid=sal-export-accountant]'), 3000);
+      // every sheet of the workbook written: the salary export's one, then the summary, the shifts and (with a month) the approvals
+      document.querySelector('[data-testid=sal-export-accountant]').click(); await T.until(() => sheets.length >= 3 + (AS.approvals ? 1 : 0), 5000);
       eq(sheets.slice(1), JSON.parse(JSON.stringify([AS.summary, AS.shifts, ...(AS.approvals ? [AS.approvals] : [])])), period + ' accountant workbook');
       if (SP.rows.length) {
-        setAccTab('billing'); await wait(50); sheets.length = 0;
+        setAccTab('billing'); await T.until(() => root.querySelector('[data-testid=payable-excel]'), 3000); sheets.length = 0;
         root.querySelector('[data-testid=payable-excel]').click(); await T.until(() => sheets.length, 3000);
         eq(sheets[0], JSON.parse(JSON.stringify(O.payableAoa(SP.exportRows))), period + ' payable summary export');
       }
@@ -3074,9 +3331,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Workers search: by ID / passport number (dashes ignored) and by client.
   const srch = await p.evaluate(async () => {
     const avi = workers.find(w => w.id === 'w1'), keep = avi.docId; avi.docId = '12345678-2';
-    switchTab('workers'); render(); await new Promise(r => setTimeout(r, 50));
+    switchTab('workers'); render();
+    await T.until(() => document.querySelector('#workersRoot [data-testid="workers-search"]'), 5000);
     const box = document.querySelector('#workersRoot [data-testid="workers-search"]');
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    // kept as a short pause: the filtered list has no sign of its own to wait for (React draws it with the input event)
     const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true})); await new Promise(r => setTimeout(r, 50));
       return ' ' + document.querySelectorAll('#workersRoot [data-testid="worker-plate"]').length; };
     const out = {id: await find('123456782')};
@@ -3091,8 +3350,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const a = workers.find(w => w.id === 'w1'), d = workers.find(w => w.id === 'w2');
     const keep = [a.createdAt, d.createdAt];
     a.createdAt = new Date(Date.now() - 2 * 864e5).toISOString(); d.createdAt = new Date(Date.now() - 4 * 864e5).toISOString();
-    switchTab('workers'); await new Promise(r => setTimeout(r, 300));
-    const cards = [...document.querySelectorAll('#workersRoot [data-testid="worker-plate"]')].map(c => ({name: c.querySelector('[data-testid="worker-name"]').title, isNew: !!c.querySelector('[data-testid="new-badge"]')}));
+    switchTab('workers');
+    await T.until(() => document.querySelector('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [data-testid="new-badge"]'), 3000);
+    const cards =[...document.querySelectorAll('#workersRoot [data-testid="worker-plate"]')].map(c => ({name: c.querySelector('[data-testid="worker-name"]').title, isNew: !!c.querySelector('[data-testid="new-badge"]')}));
     a.createdAt = keep[0]; d.createdAt = keep[1];
     return cards;
   });
@@ -3105,20 +3365,25 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     w1.contractUploadFailed = true;
     // A clean start: an earlier step's window (the worker form opened from a card) can still be on its way back
     // (__returnTo brings the card back ~60 ms after it closes) and would open the card under this step.
+    // Kept as a pause: it waits for something that may or may not come, so there is no sign to wait for.
     await wait(300);
     for (let i = 0; i < 5 && document.querySelector('.overlay.open'); i++) {
       document.querySelectorAll('.overlay').forEach(o => { o.__returnTo = null; o.classList.remove('open'); });
       await wait(300);
     }
-    switchTab('workers'); render(); await wait(200);
+    switchTab('workers'); render();
+    await T.until(() => document.querySelector('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [data-testid="worker-chip1"] [data-testid="notice-chip"]'), 3000);
     const plate = document.querySelector('#workersRoot [data-testid="worker-plate"][data-wid="w1"]'), r = {};
     const chip = plate.querySelector('[data-testid="worker-chip1"] [data-testid="notice-chip"]');
     r.chip = chip && chip.dataset.lvl; r.more = !plate.querySelector('[data-testid="notice-more"]') && plate.querySelectorAll('[data-testid="notice-chip"]').length === 2; r.bar = plate.querySelector('.og-plate').style.getPropertyValue('--bar');
-    chip.click(); await wait(150);
-    r.sheet = document.getElementById('noticesOverlay').classList.contains('open'); r.notices = [...document.querySelectorAll('#noticesModal [data-testid="notice"] b')].map(b => b.textContent);
+    chip.click();
+    await T.until(() => document.getElementById('noticesOverlay').classList.contains('open') && document.querySelector('#noticesModal [data-testid="notices-open-card"]'), 3000);
+    r.sheet =document.getElementById('noticesOverlay').classList.contains('open'); r.notices = [...document.querySelectorAll('#noticesModal [data-testid="notice"] b')].map(b => b.textContent);
     r.head = document.querySelector('#noticesModal [data-testid="worker-head-name"]').textContent; r.card0 = document.getElementById('workerCardOverlay').classList.contains('open');
-    document.querySelector('#noticesModal [data-testid="notices-open-card"]').click(); await wait(300);
-    r.card = document.getElementById('workerCardOverlay').classList.contains('open') && !document.getElementById('noticesOverlay').classList.contains('open');
+    document.querySelector('#noticesModal [data-testid="notices-open-card"]').click();
+    await T.until(() => document.getElementById('workerCardOverlay').classList.contains('open') && !document.getElementById('noticesOverlay').classList.contains('open')
+      && document.querySelector('#workerCardModal [data-testid="worker-card"] [data-testid="card-info"]'), 3000);
+    r.card =document.getElementById('workerCardOverlay').classList.contains('open') && !document.getElementById('noticesOverlay').classList.contains('open');
     const card = document.querySelector('#workerCardModal [data-testid="worker-card"]'), shown = el => !!el && el.getClientRects().length > 0;
     r.onePage = !card.querySelector('[data-testid="card-panes"]') && !card.querySelector('[data-p]')
       && ['card-info', 'card-docs'].every(t => shown(card.querySelector('[data-testid="' + t + '"]')));
@@ -3128,17 +3393,23 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     closeModal('workerCardOverlay');
     for (let i = 0; i < 20 && !document.getElementById('noticesOverlay').classList.contains('open'); i++) await wait(150);
     r.backToNotices = document.getElementById('noticesOverlay').classList.contains('open'); closeModal('noticesOverlay'); if (window.__wpKeep.failed === undefined) delete w1.contractUploadFailed; else w1.contractUploadFailed = window.__wpKeep.failed;
-    workers.push({id:'wtmp', name:'Temp Worker Del', colorIdx:1, clientIds:[], schedule:[]}); render(); await wait(100);
+    workers.push({id:'wtmp', name:'Temp Worker Del', colorIdx:1, clientIds:[], schedule:[]}); render();
+    await T.until(() => document.querySelector('#workersRoot [data-testid="worker-plate"][data-wid="wtmp"]'), 3000);
     return r;
   });
   // Delete: Undo keeps the worker; a second Delete removes it only after 5 s.
   const tmpSel = '#workersRoot [data-testid="worker-plate"][data-wid="wtmp"]';
-  const delTmp = async () => { await p.click(tmpSel + ' button[aria-label="Actions"]'); await sleep(150);
+  const delTmp = async () => { await p.click(tmpSel + ' button[aria-label="Actions"]');
+    await p.waitForSelector('[role="menuitem"]:has-text("Delete")', {timeout: 5000});
     const menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
-    await p.click('[role="menuitem"]:has-text("Delete")'); await sleep(400); return menu; };
+    await p.click('[role="menuitem"]:has-text("Delete")');
+    // the snack up and the plate left out of the list (the worker itself kept until the 5 s run out)
+    await p.waitForFunction(sel => !!document.querySelector('[data-testid="undo-snack"]') && !document.querySelector(sel), tmpSel, {timeout: 3000}).catch(() => {});
+    return menu; };
   wp.menu = await delTmp();
   Object.assign(wp, await p.evaluate(sel => ({pendingHidden: !document.querySelector(sel), stillThere: workers.some(w => w.id === 'wtmp')}), tmpSel));
-  await p.click('[data-testid="undo-snack"] button'); await sleep(400);
+  await p.click('[data-testid="undo-snack"] button');
+  await p.waitForFunction(sel => !document.querySelector('[data-testid="undo-snack"]') && !!document.querySelector(sel), tmpSel, {timeout: 3000}).catch(() => {});
   wp.undone = await p.evaluate(sel => !!document.querySelector(sel) && workers.some(w => w.id === 'wtmp'), tmpSel);
   await delTmp();
   Object.assign(wp, await p.evaluate(sel => { render(); return {leftOut: !document.querySelector(sel), notYet: workers.some(w => w.id === 'wtmp')}; }, tmpSel));
@@ -3146,11 +3417,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Select: a Select button above the plates and no boxes; after it the same button reads "Select all" and the bar "0 selected", a tick → Vacation.
   const wsel = '#workersRoot [data-testid="workers-select"]';
   wp.selHead = await p.evaluate(sel => { const h = document.querySelector(sel); return !!h && /^Select$/.test(h.innerText.trim()) && !document.querySelector('#workersRoot .og-box') && !document.querySelector('[data-testid="select-bar"]'); }, wsel);
-  await p.click(wsel + ' button:has-text("Select")'); await sleep(100);
+  const wSelected = n => p.waitForFunction(n => new RegExp('^' + n + ' selected').test((document.querySelector('[data-testid="select-bar"] b') || {}).textContent || ''), n, {timeout: 3000}).catch(() => {});
+  await p.click(wsel + ' button:has-text("Select")'); await wSelected(0);
   wp.selOn = await p.evaluate(sel => document.querySelector(sel).innerText.trim() === 'Select all' && /0 selected/.test((document.querySelector('[data-testid="select-bar"] b') || {}).textContent), wsel);
-  await p.click('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [role="button"]', {position: {x: 30, y: 14}}); await sleep(100);
+  await p.click('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [role="button"]', {position: {x: 30, y: 14}}); await wSelected(1);
   wp.sel = await p.evaluate(() => (document.querySelector('[data-testid="select-bar"] b') || {}).textContent);
-  await p.click('[data-testid="sel-vacation"]'); await sleep(150);
+  await p.click('[data-testid="sel-vacation"]');
+  await p.waitForFunction(() => workers.find(w => w.id === 'w1').status === 'vacation' && !document.querySelector('[data-testid="select-bar"]'), null, {timeout: 3000}).catch(() => {});
   wp.vac = await p.evaluate(sel => workers.find(w => w.id === 'w1').status === 'vacation' && !document.querySelector('[data-testid="select-bar"]') && /^Select$/.test(document.querySelector(sel).innerText.trim()), wsel);
   await p.evaluate(() => { workers.find(w => w.id === 'w1').status = window.__wpKeep.status; render(); autoSave(); });
   ok(wp.chip === 'red' && wp.more && wp.bar === 'var(--red)' && wp.sheet && wp.notices.includes('Contract not saved') && wp.head === 'Avi Cohen' && wp.card && wp.backToNotices, 'worker plate: a red notice chip opens the notices sheet; "Open worker card" opens the card, closing it goes back to the sheet ' + JSON.stringify(wp));
@@ -3161,9 +3434,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // after the worker's summary sheet (owner, 2026-12-09).
   await p.evaluate(() => { window.__saved = []; window.__origClick3 = HTMLAnchorElement.prototype.click;
     HTMLAnchorElement.prototype.click = function () { if (this.download) window.__saved.push({href: this.href, name: this.download}); else window.__origClick3.call(this); }; });
-  await p.click(wsel + ' button:has-text("Select")'); await sleep(100);
-  await p.click('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [role="button"]', {position: {x: 30, y: 14}}); await sleep(100);
-  await p.click('[data-testid="sel-download"]'); await sleep(150);
+  await p.click(wsel + ' button:has-text("Select")'); await wSelected(0);
+  await p.click('#workersRoot [data-testid="worker-plate"][data-wid="w1"] [role="button"]', {position: {x: 30, y: 14}}); await wSelected(1);
+  await p.click('[data-testid="sel-download"]');
+  await p.waitForSelector('[data-testid="sel-download-form101"]', {timeout: 5000});
   await p.click('[data-testid="sel-download-form101"]');
   const bulkOk = await waitFor(p, () => window.__saved.length === 1, 60000);
   const bulk = await p.evaluate(async () => {
@@ -3181,21 +3455,27 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // One look for every name on the list (owner, 2026-10-27): a name all in Latin capitals is drawn a little smaller, a
   // Hebrew one a little larger, so the letters stand the same height (Plate nameScale).
   const nm = await p.evaluate(async () => {
-    switchTab('workers'); await T.tick(100);
+    switchTab('workers'); await T.until(() => document.querySelector('#workersRoot [data-testid="worker-plate"] b'), 3000);
     const keep = workers.map(w => w.name);
-    workers[0].name = 'SURESH MARTIN'; workers[1].name = 'אלכס ליברמן'; render(); await T.tick(150);
+    const named = n => [...document.querySelectorAll('#workersRoot [data-testid="worker-name"]')].some(e => e.textContent === n);
+    workers[0].name = 'SURESH MARTIN'; workers[1].name = 'אלכס ליברמן'; render();
+    await T.until(() => named('SURESH MARTIN') && named('אלכס ליברמן'), 3000);
     const size = n => { const el = [...document.querySelectorAll('#workersRoot [data-testid="worker-name"]')].find(e => e.textContent === n);
       return el ? parseFloat(getComputedStyle(el).fontSize) : 0; };
-    const base = parseFloat(getComputedStyle(document.querySelector('#workersRoot [data-testid="worker-plate"] b')).fontSize);
-    const r = {base, caps: size('SURESH MARTIN'), he: size('אלכס ליברמן')};
-    workers.forEach((w, i) => { w.name = keep[i]; }); render(); await T.tick(100);
+    const base = () => parseFloat(getComputedStyle(document.querySelector('#workersRoot [data-testid="worker-plate"] b')).fontSize);
+    // the names' own sizes come with the list's draw of the new names: read once both stand apart from the base
+    await T.until(() => size('SURESH MARTIN') !== base() && size('אלכס ליברמן') !== base(), 3000);
+    const r = {base: base(), caps: size('SURESH MARTIN'), he: size('אלכס ליברמן')};
+    if (!(r.caps < r.base && r.he > r.base)) r.html = [...document.querySelectorAll('#workersRoot [data-testid="worker-name"]')].filter(e => /SURESH|אלכס/.test(e.textContent)).map(e => e.parentElement.parentElement.outerHTML.slice(0, 300));
+    workers.forEach((w, i) => { w.name = keep[i]; }); render();
+    await T.until(() => !named('SURESH MARTIN') && !named('אלכס ליברמן'), 3000);
     return r;
   });
   ok(nm.base > 0 && nm.caps > 0 && nm.he > 0 && nm.caps < nm.base && nm.he > nm.base,
     'workers: a name in Latin capitals drawn a little smaller and a Hebrew name a little larger, so both look the same size ' + JSON.stringify(nm));
   // every worker plate the same height, with or without a notice chip or a site (owner, 2026-10-27)
   const plateH = await p.evaluate(async () => {
-    switchTab('workers'); await T.tick(100);
+    switchTab('workers'); await T.until(() => document.querySelectorAll('#workersRoot [data-testid="worker-plate"]').length > 1, 3000);
     const hs = [...document.querySelectorAll('#workersRoot [data-testid="worker-plate"]')].map(e => Math.round(e.getBoundingClientRect().height));
     return {hs, chip: !!document.querySelector('#workersRoot [data-testid="worker-chip1"]'), chips: document.querySelectorAll('#workersRoot [data-testid="worker-chip1"]').length, space: !!document.querySelector('#workersRoot [data-testid="worker-chip-space"]')};
   });
@@ -3206,12 +3486,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
     const w = workers[0]; window.__wdKeep = w.docs;
     w.docs = [{id:'d1', type:'contract', name:'contract.pdf', url:'#', uploadedAt:'2026-01-02'}, {id:'d2', type:'other', name:'visa.jpg', url:'#', uploadedAt:'2026-01-01'}];
-    switchTab('workers'); await wait(100);
-    openWorkerCard(0); await wait(300);
+    switchTab('workers'); await T.until(() => document.querySelector('#workersRoot [data-testid="worker-plate"]'), 3000);
+    openWorkerCard(0);
+    await T.until(() => document.querySelectorAll('#workerCardModal [data-testid="worker-doc"]').length === 2 && document.querySelector('#workerCardModal [data-testid="card-docs"]'), 3000);
     const docs = () => [...document.querySelectorAll('#workerCardModal [data-testid="worker-doc"]')];
     r.plates = docs().length; r.boxes0 = !document.querySelector('#workerCardModal .og-box');
     const head = () => document.querySelector('#workerCardModal [data-testid="card-docs"]');
-    [...head().querySelectorAll('button')].find(b => b.textContent.trim() === 'Select').click(); await wait(100);
+    [...head().querySelectorAll('button')].find(b => b.textContent.trim() === 'Select').click();
+    await T.until(() => document.querySelectorAll('#workerCardModal .og-box').length === 2 && document.querySelector('[data-testid="select-bar"]'), 3000);
     const docSel = () => head().querySelector('[data-testid="docs-select"] button');
     r.head = docSel().textContent.trim() === 'Select all' && /0 selected/.test(document.querySelector('[data-testid="select-bar"]').textContent) && document.querySelectorAll('#workerCardModal .og-box').length === 2;
     docSel().click(); await wait(100);
@@ -3224,7 +3506,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   await p.click('#workerCardModal [data-testid="worker-doc"][data-doc="d2"] button[aria-label="Actions"]'); await sleep(200);
   wd.menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => (/red-soft/.test(b.className) ? '!' : '') + b.innerText.trim()).join());
-  await p.click('[role="menuitem"]:has-text("Delete")'); await sleep(5600);
+  await p.click('[role="menuitem"]:has-text("Delete")'); await p.waitForSelector('[data-testid="undo-snack"]');
+  // the snack's 5 s on the page's clock (undo.tsx's setTimeout), then its commit: the snack gone
+  await p.clock.fastForward(5100); await waitFor(p, () => !document.querySelector('[data-testid="undo-snack"]'), 5000);
   Object.assign(wd, await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {}, w = workers[0];
     r.deleted = w.docs.map(d => d.id).join();
@@ -3243,10 +3527,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // both columns with + Add, "Saved:" at the bottom left with Edit and ⋮ at the bottom right; the hours actions under ⋮.
   const wcd = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
-    document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); }); await wait(200);
+    document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); });
+    await T.until(() => !document.querySelector('.overlay.open'), 3000);
     const w = workers[0], keep = JSON.parse(JSON.stringify(w));
     w.status = 'vacation'; w.supplierId = ''; w.hrId = ''; w.city = 'Haifa'; w.address = 'Herzl'; w.houseNumber = '5';
-    switchTab('workers'); openWorkerCard(0); await wait(400);
+    switchTab('workers'); openWorkerCard(0);
+    // the card drawn with this worker's stored vacation (not a card left from before)
+    await T.until(() => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.querySelector('#workerCardModal [data-testid="card-actions"]')
+      && /On vacation/.test((document.querySelector('#workerCardModal [data-testid="card-status-word"]') || {}).textContent || ''), 5000);
     const m = document.getElementById('workerCardModal'), q = s => m.querySelector(s), kv = k => q('[data-kv="' + k + '"]');
     const sw = q('[data-testid="card-status-switch"]'), head = q('[data-testid="worker-head"]'), mr = m.getBoundingClientRect(), sr = sw.getBoundingClientRect();
     r.topRight = head.contains(sw) && sr.right > mr.right - 90 && sr.top < mr.top + 110;
@@ -3268,29 +3556,34 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const got = [], real = navigator.clipboard && navigator.clipboard.writeText;
     try { Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: t => { got.push(t); return Promise.resolve(); }}}); } catch (e) { got.push('no stub'); }
     const cn = q('[data-testid="card-copy-name"]'), ci = q('[data-testid="card-copy-id"]');
-    cn && cn.click(); ci && ci.click(); await wait(200);
+    cn && cn.click(); ci && ci.click(); await T.until(() => got.length >= (cn ? 1 : 0) + (ci ? 1 : 0), 3000);
     r.copy = !!cn && got[0] === String(w.name).trim() && (!ci || got[1] === ci.textContent.trim());
     r.copied = got;
-    sw.click(); await wait(400);
+    const swState = () => (document.querySelector('#workerCardModal [data-testid="card-status-switch"]') || {getAttribute: () => null}).getAttribute('aria-checked');
+    sw.click(); await T.until(() => w.status === 'fired' && swState() === 'false', 4000);
     r.flipOff = w.status === 'fired';
     const sw2 = document.querySelector('#workerCardModal [data-testid="card-status-switch"]');
     r.offShown = sw2.getAttribute('aria-checked') === 'false' && /Inactive/.test(document.querySelector('#workerCardModal [data-testid="card-status-word"]').textContent);
-    sw2.click(); await wait(400);
+    sw2.click(); await T.until(() => w.status === 'active' && swState() === 'true', 4000);
     r.flipOn = w.status === 'active';
     // an HR whose name this login does not know reads "Assigned", never "—"; without a city the street takes the first line
-    w.hrId = 'e2e-unknown-hr'; w.city = ''; closeModal('workerCardOverlay'); openWorkerCard(0); await wait(400);
+    w.hrId = 'e2e-unknown-hr'; w.city = ''; closeModal('workerCardOverlay'); openWorkerCard(0);
+    await T.until(() => /Assigned/.test((document.querySelector('#workerCardModal [data-kv="hr"]') || {}).innerText || '')
+      && !/Haifa/.test((document.querySelector('#workerCardModal [data-kv="address"]') || {}).innerText || 'Haifa'), 5000);
     const kv2 = k => document.querySelector('#workerCardModal [data-kv="' + k + '"]').innerText.split('\n').map(x => x.trim()).filter(Boolean).join('|');
     r.hrUnknown = kv2('hr'); r.noCity = kv2('address');
     Object.keys(w).forEach(k => { if(!(k in keep)) delete w[k]; }); Object.assign(w, keep); render(); autoSave();
-    openWorkerCard(0); await wait(300);
+    openWorkerCard(0);
+    await T.until(() => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.querySelector('#workerCardModal [data-testid="card-more"]'), 5000);
     return r;
   });
-  await p.click('#workerCardModal [data-testid="card-more"]'); await sleep(200);
+  await p.click('#workerCardModal [data-testid="card-more"]'); await p.waitForSelector('[role="menuitem"]', {timeout: 5000}).catch(() => {});
   wcd.menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
-  await p.keyboard.press('Escape'); await sleep(200);
+  await p.keyboard.press('Escape'); await p.waitForSelector('[role="menuitem"]', {state: 'detached', timeout: 5000}).catch(() => {});
   await p.click('#workerCardModal [data-testid="card-docs-add"]');
   wcd.add = await waitFor(p, () => document.getElementById('workerDocOverlay').classList.contains('open') && !!document.querySelector('#workerDocModal [data-testid="doc-upload"]'), 5000);
-  await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); }); }); await sleep(300);
+  await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); }); });
+  await waitFor(p, () => !document.querySelector('.overlay.open'), 5000);
   ok(wcd.copy, 'worker card: a tap on the name or the ID / passport number copies it as plain text ' + JSON.stringify(wcd.copied));
   ok(wcd.topRight && wcd.vacationOn && wcd.pills && wcd.flipOff && wcd.offShown && wcd.flipOn,
     'worker card: one Active ↔ Inactive switch at the top right — a stored vacation shows on and stays, a flip sets Inactive, again Active ' + JSON.stringify(wcd));
@@ -3305,27 +3598,31 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
     const secs = id => [...document.querySelectorAll('#' + id + ' .og-sec')].filter(x => x.style.display !== 'none').map(x => x.dataset.sec + (x.classList.contains('open') ? '*' : ''));
     // The worker editor is React (stage 6c-2): its section plates are Accordion items.
-    openEditWorker(workers.findIndex(w => w.id === 'w2')); await wait(200);
+    openEditWorker(workers.findIndex(w => w.id === 'w2'));
+    await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && !!document.getElementById('wSex')
+      && /Dana/.test((document.querySelector('#workerModal [data-sec="person"] [data-slot="accordion-trigger"] small') || {}).textContent || ''), 5000);
     const wsec = k => document.querySelector('#workerModal [data-sec="' + k + '"]');
     r.worker = [...document.querySelectorAll('#workerModal [data-sec]')].map(x => x.dataset.sec);
     r.personSum = wsec('person').querySelector('[data-slot="accordion-trigger"] small').textContent;
     r.sexSeg = document.getElementById('wSex').getAttribute('role') === 'radiogroup' && document.getElementById('wMaritalStatus').getAttribute('role') === 'combobox' && document.getElementById('wSpouseIncome').getAttribute('role') === 'radiogroup';
-    document.querySelector('#wSex [data-v="F"]').click(); await wait(50); r.sexVal = T.val('wSex');
+    document.querySelector('#wSex [data-v="F"]').click(); await T.until(() => T.val('wSex') === 'F', 3000); r.sexVal = T.val('wSex');
     const acc = wsec('access'), wasOpen = acc.dataset.state === 'open';
-    acc.querySelector('[data-slot="accordion-trigger"]').click(); await wait(50); r.toggles = (acc.dataset.state === 'open') !== wasOpen;
+    acc.querySelector('[data-slot="accordion-trigger"]').click(); await T.until(() => (acc.dataset.state === 'open') !== wasOpen, 3000); r.toggles = (acc.dataset.state === 'open') !== wasOpen;
     r.closedHidden = [...document.querySelectorAll('#workerModal [data-sec][data-state="closed"] [data-slot="accordion-content"]')].every(c => c.hidden) && !!document.getElementById('wCity');
     r.noSave = ![...document.querySelectorAll('#workerModal button')].some(b => /^\s*Save/.test(b.textContent));
     workers.find(w => w.id === 'w2').docSex = workers.find(w => w.id === 'w2').docSex; closeModal('workerOverlay');
     // The client and supplier windows are React (stage 6d): their section plates are Accordion items too.
     const rsecs = id => [...document.querySelectorAll('#' + id + ' [data-sec]')].map(x => x.dataset.sec + (x.dataset.state === 'open' ? '*' : ''));
-    openEditClient(clients[0].id); await wait(100); r.client = rsecs('clientModal'); closeModal('clientOverlay');
-    openAddSupplier(); await wait(100); r.supplier = rsecs('supplierModal'); r.supSave = !!document.querySelector('#supplierModal [data-testid="supplier-save"]');
+    const shown = (ov, sel) => T.until(() => document.getElementById(ov).classList.contains('open') && !!document.querySelector(sel), 5000);
+    openEditClient(clients[0].id); await shown('clientOverlay', '#clientModal [data-sec="rates"]'); r.client = rsecs('clientModal'); closeModal('clientOverlay');
+    openAddSupplier(); await shown('supplierOverlay', '#supplierModal [data-testid="supplier-save"]'); r.supplier = rsecs('supplierModal'); r.supSave = !!document.querySelector('#supplierModal [data-testid="supplier-save"]');
     r.supNameAmber = document.querySelector('#supplierModal [data-sec="supplier"]').style.getPropertyValue('--c').trim(); closeModal('supplierOverlay');
-    openEditSupplier(suppliers[0].id); await wait(100); r.supplierEdit = rsecs('supplierModal').map(x => x.replace('*', '')).join(); closeModal('supplierOverlay'); await wait(150);
+    openEditSupplier(suppliers[0].id); await shown('supplierOverlay', '#supplierModal [data-sec="commission"]'); r.supplierEdit = rsecs('supplierModal').map(x => x.replace('*', '')).join(); closeModal('supplierOverlay');
+    await T.until(() => !document.getElementById('supplierOverlay').classList.contains('open'), 3000);
     // the user window is React (stage 6f-2): the section plates Accordion items; no role switch (the template says the role)
-    openCreateUserForm(); await wait(100); r.user = rsecs('userFormModal'); r.noRole = !document.querySelector('#userFormModal [data-testid="user-role"]'); closeModal('userFormOverlay');
+    openCreateUserForm(); await shown('userFormOverlay', '#userFormModal [data-sec]'); r.user = rsecs('userFormModal'); r.noRole = !document.querySelector('#userFormModal [data-testid="user-role"]'); closeModal('userFormOverlay');
     // closing one window brings back the one it was opened over: close them all
-    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); }
+    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); } // pauses kept: a window brought back by __returnTo comes a beat after the one closed, three rounds catch it
     return r;
   });
   ok(ed.worker.join() === 'person,address,work,documents,contract,form101,access' && /Dana/.test(ed.personSum) && ed.sexSeg && ed.sexVal === 'F' && ed.toggles && ed.closedHidden && ed.noSave,
@@ -3336,17 +3633,18 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const gp = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
     r.daily = [ManagerAcc.clientBillPay(5, {rateMode:'daily', dailyBillRate:300}), ManagerAcc.clientBillPay(0, {rateMode:'daily', dailyBillRate:300}), ManagerAcc.clientBillPay(11, {rateMode:'daily', dailyBillRate:300}, true)].join();
-    openEditClient(clients[0].id); await wait(100);
-    document.querySelector('#cPayUnit [data-unit="day"]').click(); await wait(50);
+    openEditClient(clients[0].id); await T.until(() => document.getElementById('clientOverlay').classList.contains('open') && !!document.querySelector('#cPayUnit [data-unit="day"]'), 5000);
+    document.querySelector('#cPayUnit [data-unit="day"]').click(); await T.until(() => !!document.getElementById('cBillDaily'), 3000);
     r.dayRow = !!document.getElementById('cBillDaily') && !document.getElementById('cHourlyBill') && !document.getElementById('cBillMain');
-    document.querySelector('#cPayUnit [data-unit="hour"]').click(); await wait(50);
-    r.hourBack = !document.getElementById('cBillDaily') && !!document.getElementById('cHourlyBill'); closeModal('clientOverlay'); await wait(150);
-    openEditSupplier('s-1'); await wait(150);
+    document.querySelector('#cPayUnit [data-unit="hour"]').click(); await T.until(() => !!document.getElementById('cHourlyBill'), 3000);
+    r.hourBack = !document.getElementById('cBillDaily') && !!document.getElementById('cHourlyBill'); closeModal('clientOverlay');
+    await T.until(() => !document.getElementById('clientOverlay').classList.contains('open'), 3000);
+    openEditSupplier('s-1'); await T.until(() => document.getElementById('supplierOverlay').classList.contains('open') && !!document.querySelector('#supplierModal [data-sec="commission"]'), 5000);
     const m = document.getElementById('supplierModal');
     r.payable = /commission/.test(m.querySelector('[data-sec="commission"]').textContent);
     // its logins are made in Admin → Users only: no login section, no New login button here
     r.noLogins = !m.querySelector('[data-sec="portal"]') && !m.querySelector('[data-testid="new-login"]');
-    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); }
+    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); } // pauses kept: a window brought back by __returnTo comes a beat after the one closed, three rounds catch it
     return r;
   });
   ok(gp.daily === '300,0,300' && gp.dayRow && gp.hourBack, 'clients: billing by the day — one day rate per worked shift, the By day / By hour switch ' + JSON.stringify(gp));
@@ -3361,27 +3659,35 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // "Applies from" is a Date Picker: the 1st of this month is picked in its calendar.
     const first = localYMD(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
     const pickFirst = async () => { document.getElementById('sComFrom').click(); await T.until(() => document.querySelector('[data-day="' + first + '"] button'), 3000);
-      document.querySelector('[data-day="' + first + '"] button').click(); await wait(100); };
+      // the calendar closes on the pick (date-picker.tsx)
+      document.querySelector('[data-day="' + first + '"] button').click(); await T.until(() => !document.querySelector('[data-day="' + first + '"] button'), 3000); };
     const save = () => document.querySelector('#supplierModal [data-testid="supplier-save"]').click();
-    openEditSupplier('s-1'); await wait(150);
+    // the window open with its commission fields; a save closes it (commitSupplier)
+    const opened = () => T.until(() => document.getElementById('supplierOverlay').classList.contains('open') && !!document.getElementById('sComRate') && !!document.getElementById('sComMode'), 5000);
+    const saved = () => T.until(() => !document.getElementById('supplierOverlay').classList.contains('open'), 3000);
+    openEditSupplier('s-1'); await opened();
     r.fields = !!document.getElementById('sComRate') && !!document.getElementById('sComFrom') && !!document.getElementById('sComMode');
     T.fill('sComRate', '10'); await pickFirst(); r.from = document.getElementById('sComFrom').innerText.trim();
-    save(); await wait(200);
+    save(); await saved();
     r.saved = JSON.stringify(SP().commission);
     r.hour = Math.round(supplierMonthPayable(SP())) === Math.round(hours * 10);
-    openEditSupplier('s-1'); await wait(150);
-    document.querySelector('#sComMode [data-m="day"]').click(); await wait(50); T.fill('sComRate', '50'); await pickFirst();
-    save(); await wait(200);
+    openEditSupplier('s-1'); await opened();
+    document.querySelector('#sComMode [data-m="day"]').click(); await T.until(() => document.querySelector('#sComMode [data-m="day"]').getAttribute('data-state') === 'on', 3000);
+    T.fill('sComRate', '50'); await pickFirst();
+    save(); await saved();
     r.day = Math.round(supplierMonthPayable(SP())) === days * 50;
     // A rate from tomorrow on does not change this month's shifts so far.
     SP().commission = [{from: localYMD(new Date(Date.now() + 864e5)), mode: 'hour', rate: 99}];
     r.future = Math.round(supplierMonthPayable(SP())) === Math.round(hours * 5);
-    const sp0 = SP(); if(keep === undefined) delete sp0.commission; else sp0.commission = keep; render(); autoSave(); await wait(800);
-    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); }
+    const sp0 = SP(); if(keep === undefined) delete sp0.commission; else sp0.commission = keep; render(); autoSave();
+    { const want = JSON.stringify(sp0.commission || null);
+      for(let i = 0; i < 60; i++){ const d = await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false);
+        if(JSON.stringify(((d.suppliers || []).find(x => x.id === sp0.id) || {}).commission || null) === want){ r.restored = true; break; } await wait(200); } }
+    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); } // pauses kept: a window brought back by __returnTo comes a beat after the one closed, three rounds catch it
     r.hours = hours; r.days = days;
     return r;
   });
-  ok(scom.def && scom.fields && scom.hour && scom.day && scom.future && scom.hours > 0, 'supplier commission: the supplier window sets per hour / per day from a date; Payable follows it shift by shift ' + JSON.stringify(scom));
+  ok(scom.def && scom.fields && scom.hour && scom.day && scom.future && scom.restored && scom.hours > 0, 'supplier commission: the supplier window sets per hour / per day from a date; Payable follows it shift by shift ' + JSON.stringify(scom));
   // Stage 11a: a "no punch" notice has WhatsApp next to Call — wa.me with the phone in international form and the firm's template.
   const wa = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
@@ -3390,17 +3696,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     w.phone = '052-765 4321'; w.status = 'active'; w.dateShifts = Object.assign({}, w.dateShifts, {[localYMD(new Date())]: {type:'work', start:'00:01', end:'23:59'}});
     await loadFirmMessages(true);
     r.defLink = decodeURIComponent(waLink(w, {start:'00:01'}));
-    openMyFirmForm(); await wait(800);
+    openMyFirmForm();
+    await T.until(() => !!document.querySelector('#firmModal [data-testid="firm-wa"]') && /full name/.test((document.getElementById('fWa') || {}).value || ''), 8000);
     r.field = !!document.querySelector('#firmModal [data-testid="firm-wa"]') && /full name/.test(document.getElementById('fWa').value);
     // the reminder is saved on its own when it changes (on leaving the field)
-    const ta = document.getElementById('fWa'); ta.focus(); T.fill(ta, 'Hello {first name}, shift at {start} · {site}'); await wait(50); ta.blur();
+    const ta = document.getElementById('fWa'); ta.focus(); T.fill(ta, 'Hello {first name}, shift at {start} · {site}');
+    await T.until(() => document.getElementById('fWa').value === 'Hello {first name}, shift at {start} · {site}', 3000); ta.blur();
     await T.until(() => __firmMsgs && __firmMsgs.waTemplate === 'Hello {first name}, shift at {start} · {site}', 4000);
-    closeModal('editFirmOverlay'); await wait(200);
+    closeModal('editFirmOverlay'); await T.until(() => !document.getElementById('editFirmOverlay').classList.contains('open'), 3000);
     __firmMsgs = null; await loadFirmMessages(true);
     r.saved = __firmMsgs.waTemplate;
     const n = notifList().find(x => x.id.includes('nopunch:w2:'));
     r.bellActs = n ? n.acts.map(a => a.label).join() : 'none';
-    openNotices('w2'); await wait(200);
+    openNotices('w2'); await T.until(() => document.getElementById('noticesOverlay').classList.contains('open') && !!document.querySelector('#noticesModal [data-testid="notice-act"][data-wa]'), 5000);
     const btn = document.querySelector('#noticesModal [data-testid="notice-act"][data-wa]');
     r.sheetBtn = !!btn && /Call/.test(document.getElementById('noticesModal').innerText);
     let opened = null; const wo = window.open; window.open = u => { opened = u; return null; };
@@ -3410,7 +3718,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'saveFirmMessages', waTemplate:''})})).json();
     __firmMsgs = null;
     Object.assign(w, {phone: keep.phone, status: keep.status}); w.dateShifts = keep.ds;
-    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); }
+    for(let i = 0; i < 3; i++){ await wait(150); document.querySelectorAll('.overlay.open').forEach(o => o.classList.remove('open')); } // pauses kept: a window brought back by __returnTo comes a beat after the one closed, three rounds catch it
     return r;
   });
   ok(wa.phones === '972501234567,972501234567,972501234567,' && /^https:\/\/wa\.me\/972527654321\?text=Hi .+, you have not punched in today \(shift 00:01 · /.test(wa.defLink), 'WhatsApp: the phone in international form, the default message ' + JSON.stringify(wa));
@@ -3420,7 +3728,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // one create button — its main part scans a new worker, its menu also adds one by hand.
   const wh = await p.evaluate(async () => {
     const wait = ms => new Promise(res => setTimeout(res, ms));
-    switchTab('workers'); await wait(50);
+    switchTab('workers'); await T.until(() => !!document.querySelector('#workersRoot [data-testid="workers-head"] [data-testid="workers-new"]'), 5000);
     const crumb = () => document.querySelector('[data-testid=shell-crumb]') ? 'crumb' : (document.querySelector('[data-testid=shell-menu] button[aria-current=page] > span:last-child') || {}).innerText?.trim();
     const r = {count: crumb(), noTabs: !document.querySelector('#workersRoot #workersTabs') && !document.querySelector('#workersRoot .og-tabs')};
     const main = document.querySelector('#workersRoot [data-testid="workers-create"] [data-testid="workers-new"]');
@@ -3431,27 +3739,29 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // The main part runs the scan (startNewScan, stubbed here so no camera opens).
     const keep = Object.getOwnPropertyDescriptor(window, 'startNewScan'); let scans = 0;
     Object.defineProperty(window, 'startNewScan', {value: () => { scans++; }, configurable: true, writable: true});
-    main.click(); await wait(50);
+    main.click(); await T.until(() => scans > 0, 3000);
     Object.defineProperty(window, 'startNewScan', keep);
     r.scan = scans === 1 && !document.getElementById('workerOverlay').classList.contains('open');
     // Filters: hidden until the button, its count, the open state kept on this device
     const fb = document.querySelector('#workersRoot [data-testid="workers-filters-btn"]');
     r.filtersHidden = !document.querySelector('#workersRoot [data-testid="workers-filters"]');
     r.sameLine = !!fb.closest('[data-testid="workers-head"]');
-    fb.click(); await wait(50);
+    fb.click(); await T.until(() => !!document.querySelector('#workersRoot [data-testid="workers-filters"]') && localStorage.getItem('workersFiltersOpen') === '1', 3000);
     // the HR filter only for the owner / super-admin of a firm with HR logins (owner, 2026-12-08)
     const hrs = isFirmAdminSession() ? hrUsers() : [];
     r.filtersOpen = document.querySelectorAll('#workersRoot [data-testid="workers-filters"] [data-testid^="wf-"]').length === (hrs.length ? 6 : 5) && localStorage.getItem('workersFiltersOpen') === '1';
     r.hrFilter = hrs.length ? !!document.querySelector('#workersRoot [data-testid="wf-hr"]') : !document.querySelector('#workersRoot [data-testid="wf-hr"]');
-    fb.click(); await wait(50);
+    fb.click(); await T.until(() => !document.querySelector('#workersRoot [data-testid="workers-filters"]'), 3000);
     return r;
   });
   // The data coming in after the tab's first draw (an HR or a supplier login: the tab opens before the data): the tab
   // draws the list, not a blank (owner, 2026-12-08 — a hook after the early return crashed it).
   const late = await p.evaluate(async () => {
+    // a pause kept: the check is that the head is NOT drawn while the data is out — nothing to wait for
     switchTab('today'); window.__dataReady = false; switchTab('workers'); await T.tick(150);
     const loading = !document.querySelector('#workersRoot [data-testid="workers-head"]');
-    window.__dataReady = true; render(); await T.tick(300);
+    window.__dataReady = true; render();
+    await T.until(() => !!document.querySelector('#workersRoot [data-testid="workers-head"]') && !!document.querySelector('#workersRoot [data-testid="worker-plate"]'), 3000);
     return {loading, drawn: !!document.querySelector('#workersRoot [data-testid="workers-head"]') && !!document.querySelector('#workersRoot [data-testid="worker-plate"]')};
   });
   ok(late.loading && late.drawn, 'workers: the data coming in after the first draw draws the tab (no blank) ' + JSON.stringify(late));
@@ -3460,54 +3770,63 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   wh.menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
   await p.click('[role="menuitem"]:has-text("Enter by hand")');
   wh.byHand = await waitFor(p, () => document.getElementById('workerOverlay').classList.contains('open'), 3000);
-  await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); }); await sleep(200);
+  await p.evaluate(() => { document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); });
+  await waitFor(p, () => !document.querySelector('.overlay.open'), 3000);
   ok(wh.count === 'Workers' && wh.noTabs && wh.create && wh.scan && /^Enter by hand(,From another firm)?$/.test(wh.menu) && wh.byHand && wh.sameLine && wh.filtersHidden && wh.filtersOpen && wh.hrFilter,
     'workers: Workers lit in the menu (no breadcrumb), no status tabs, one create button (New worker scans; its menu: Enter by hand — the worker window — and From another firm), the Filters at the right of its line open on their button ' + JSON.stringify(wh));
   // Workers filters (stage 6c-1): a filter picked in its select shows as a chip; Group by client draws a section per
   // site; the list view is a table on a computer — a tap on a row opens the worker card.
   await p.evaluate(() => { switchTab('workers'); document.querySelector('#workersRoot [data-testid="workers-filters-btn"]').click(); });
-  await sleep(100);
-  await p.click('#workersRoot [data-testid="wf-group"]'); await p.click('[role="option"]:has-text("Group by client")'); await sleep(150);
+  await p.waitForSelector('#workersRoot [data-testid="wf-group"]', {timeout: 5000}).catch(() => {});
+  await p.click('#workersRoot [data-testid="wf-group"]'); await p.click('[role="option"]:has-text("Group by client")');
+  await waitFor(p, () => !!document.querySelector('#workersRoot [data-testid="workers-chips"] button[data-key="group"]') && !!document.querySelector('#workersRoot [data-testid="workers-group"]'), 5000);
   const wf = await p.evaluate(() => ({
     chips: [...document.querySelectorAll('#workersRoot [data-testid="workers-chips"] button')].map(b => b.dataset.key).join(),
     groups: [...document.querySelectorAll('#workersRoot [data-testid="workers-group"] > div > button')].map(b => b.innerText.replace(/\s+/g, ' ').trim()),
   }));
   await p.click('#workersRoot [data-testid="workers-chips"] button[data-key="group"]');
-  await p.click('#workersRoot [data-testid="workers-view"] [aria-label="List"]'); await sleep(150);
+  // the chip's group gone (its tap) and the table drawn
+  await p.click('#workersRoot [data-testid="workers-view"] [aria-label="List"]');
+  await waitFor(p, () => !document.querySelector('#workersRoot [data-testid="workers-chips"] button[data-key="group"]') && !!document.querySelector('#workersRoot [data-testid="workers-table"] tbody tr'), 5000);
   wf.table = await p.evaluate(() => document.querySelectorAll('#workersRoot [data-testid="workers-table"] tbody tr').length);
-  await p.click('#workersRoot [data-testid="workers-table"] tbody tr[data-row-id="w2"] td >> nth=2'); await sleep(400);
+  await p.click('#workersRoot [data-testid="workers-table"] tbody tr[data-row-id="w2"] td >> nth=2');
+  await waitFor(p, () => document.getElementById('workerCardOverlay').classList.contains('open') && /Dana Levi/.test(document.getElementById('workerCardModal').innerText), 5000);
   wf.card = await p.evaluate(() => document.getElementById('workerCardOverlay').classList.contains('open') && /Dana Levi/.test(document.getElementById('workerCardModal').innerText));
   await p.evaluate(() => { closeModal('workerCardOverlay'); document.querySelector('#workersRoot [data-testid="workers-view"] [aria-label="Cards"]').click(); document.querySelector('#workersRoot [data-testid="workers-filters-btn"]').click(); });
-  await sleep(300);
+  await waitFor(p, () => !document.getElementById('workerCardOverlay').classList.contains('open') && !document.querySelector('#workersRoot [data-testid="workers-table"]')
+    && !document.querySelector('#workersRoot [data-testid="workers-filters"]'), 5000);
   ok(wf.chips === 'group' && wf.groups.length >= 1 && wf.groups.every(g => /\d$/.test(g)) && wf.table === 2 && wf.card,
     'workers: a filter picked in its select shows as a chip, Group by client draws a section per site, the list view is a table whose row opens the card ' + JSON.stringify(wf));
   // Accounting (stage 6e, React): the period ‹ select ›, figures, Salary / Billing / Approvals / Alerts tabs.
   const ac = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), root = document.getElementById('accountingRoot'), vis = sel => !!root.querySelector(sel);
-    switchTab('accounting'); await ManagerBridge.setPeriod('week'); await wait(200);
-    setAccTab('billing'); await wait(100);
+    switchTab('accounting'); await ManagerBridge.setPeriod('week');
+    await T.until(() => accPeriod === 'week' && vis('[data-testid=acc-period]') && vis('#accTabs button'), 5000);
+    setAccTab('billing'); await T.until(() => !vis('#accSecSalary') && (vis('[data-testid=acc-billing]') || vis('[data-testid=acc-billing-empty]')), 3000);
     const r = {inNav: !!root.querySelector('[data-testid=acc-period-nav] [data-testid=acc-period]'), figs: [...root.querySelectorAll('[data-testid=acc-figs] [data-slot=figures] span.truncate')].map(x => x.textContent).join()};
     r.tabs = [...root.querySelectorAll('#accTabs button')].map(b => b.dataset.k).join();
     r.billingTab = !vis('#accSecSalary') && (vis('[data-testid=acc-billing]') || vis('[data-testid=acc-billing-empty]'));
-    setAccTab('salary'); await wait(100); r.salaryTab = vis('#accSecSalary') && !vis('[data-testid=acc-billing]') && !vis('#accSecPending');
-    setAccTab('approvals'); await wait(100); r.approvalsTab = !vis('#accSecSalary') && vis('#accSecPending') && !vis('#accSecAlerts');
+    setAccTab('salary'); await T.until(() => vis('#accSecSalary'), 3000); r.salaryTab = vis('#accSecSalary') && !vis('[data-testid=acc-billing]') && !vis('#accSecPending');
+    setAccTab('approvals'); await T.until(() => vis('#accSecPending'), 3000); r.approvalsTab = !vis('#accSecSalary') && vis('#accSecPending') && !vis('#accSecAlerts');
     // Alerts (stage 13): the accounting-only warnings in three sections, a count on the tab, a tap opens the fix place.
     const w1 = workers.find(w => w.id === 'w1'), keepBank = [w1.bank, w1.bankBranch, w1.bankAccountNumber];
     w1.bank = w1.bankBranch = w1.bankAccountNumber = ''; render();
-    setAccTab('alerts'); await wait(100);
+    setAccTab('alerts'); await T.until(() => vis('#accSecAlerts') && vis('[data-testid=alert-row]'), 3000);
     r.alertsTab = !vis('#accSecSalary') && vis('#accSecAlerts');
     r.secs = [...root.querySelectorAll('[data-testid=alerts-sec]')].map(x => x.dataset.sec).join();
     const n = root.querySelectorAll('[data-testid=alert-row]').length;
     r.tabN = (root.querySelector('#accTabs button[data-k="alerts"] .tab-n') || {}).textContent === String(n) && n > 0;
     const bankLine = [...root.querySelectorAll('[data-testid=alert-row]')].find(l => /No bank details/.test(l.textContent) && /Avi/.test(l.textContent));
-    if(bankLine){ T.tap(bankLine); await wait(200); r.opensPay = document.getElementById('payOverlay').classList.contains('open') && !!document.querySelector('#payModal [data-testid=pay-window]'); closeModal('payOverlay'); await wait(200); }
+    const payOpen = () => document.getElementById('payOverlay').classList.contains('open');
+    if(bankLine){ T.tap(bankLine); await T.until(() => payOpen() && !!document.querySelector('#payModal [data-testid=pay-window]'), 3000);
+      r.opensPay = payOpen() && !!document.querySelector('#payModal [data-testid=pay-window]'); closeModal('payOverlay'); await T.until(() => !payOpen(), 3000); }
     // Select on the Salary rows (after the Select button): a tick exports only that worker.
-    setAccTab('salary'); await wait(100);
+    setAccTab('salary'); await T.until(() => vis('[data-testid=sal-select] button'), 3000);
     const selBtn = [...root.querySelectorAll('[data-testid=sal-select] button')].find(b => /Select/.test(b.textContent));
     r.salSelect = !!selBtn;
-    if(selBtn){ selBtn.click(); await wait(100);
+    if(selBtn){ selBtn.click(); await T.until(() => vis('[data-testid=sal-tick]'), 3000);
       const tick = root.querySelector('[data-testid=sal-tick]'); const wid = tick && tick.closest('tr').dataset.rowId;
-      if(tick){ tick.click(); await wait(100); }
+      if(tick){ tick.click(); await T.until(() => /1 selected/.test((document.querySelector('[data-testid=select-bar] b') || {}).textContent || ''), 3000); }
       r.salBar = /1 selected/.test((document.querySelector('[data-testid=select-bar] b') || {}).textContent || '') && !document.getElementById('payOverlay').classList.contains('open');
       await loadXlsx(); let wb = null; const orig = XLSX.writeFile; XLSX.writeFile = w => { wb = w; };
       document.querySelector('[data-testid=sal-sel-excel]').click(); await T.until(() => wb, 3000); XLSX.writeFile = orig;
@@ -3516,8 +3835,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       r.selOff = !document.querySelector('[data-testid=select-bar]'); }
     [w1.bank, w1.bankBranch, w1.bankAccountNumber] = keepBank; render();
     const period = () => root.querySelector('[data-testid=acc-period]').innerText.trim(), p0 = period();
-    root.querySelector('[data-testid=acc-earlier]').click(); await wait(400); r.stepped = period() === 'This Month' && accPeriod === 'month';
-    root.querySelector('[data-testid=acc-later]').click(); await wait(400); r.back = period() === p0 && accPeriod === 'week';
+    root.querySelector('[data-testid=acc-earlier]').click(); await T.until(() => period() === 'This Month' && accPeriod === 'month', 4000); r.stepped = period() === 'This Month' && accPeriod === 'month';
+    root.querySelector('[data-testid=acc-later]').click(); await T.until(() => period() === p0 && accPeriod === 'week', 4000); r.back = period() === p0 && accPeriod === 'week';
     return r;
   });
   ok(ac.inNav && ac.figs === 'Pay,Travel ₪,Total Pay,To approve' && ac.tabs === 'salary,billing,approvals,alerts' && ac.salaryTab && ac.billingTab && ac.approvalsTab && ac.alertsTab && /pay/.test(ac.secs) && ac.tabN && ac.opensPay && ac.salSelect && ac.salBar && ac.salRows && ac.selOff && ac.stepped && ac.back, 'accounting: period ‹ select ›, figures, Salary / Billing / Approvals / Alerts tabs show their sections; Alerts in sections with a count, a tap opens the pay window; Select exports the ticked worker ' + JSON.stringify(ac));
@@ -3525,16 +3844,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // the months, the 12 before this one; a month picked sets m:YYYY-MM.
   const apk = {};
   await p.evaluate(async () => { [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id)); switchTab('accounting'); await ManagerBridge.setPeriod('week'); });
-  await sleep(300);
+  await waitFor(p, () => accPeriod === 'week' && !document.querySelector('.overlay.open') && !!document.querySelector('#accountingRoot [data-testid=acc-period]'), 5000);
   await p.click('#accountingRoot [data-testid=acc-period]'); await p.waitForSelector('[data-slot=month-grid]');
   apk.presets = await p.evaluate(() => [...document.querySelectorAll('[data-slot=month-presets] button')].map(b => b.dataset.preset).join());
   apk.prev = await p.evaluate(() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); });
   apk.future = await p.evaluate(() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + 1); const b = document.querySelector('[data-slot=month-grid] [data-month="' + d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '"]'); return b ? b.disabled : true; });
   if (!(await p.locator(`[data-slot=month-grid] [data-month="${apk.prev}"]`).count())) await p.click('[data-slot=month-grid] button[aria-label="Previous year"]');
-  await p.click(`[data-slot=month-grid] [data-month="${apk.prev}"]`); await sleep(400);
+  await p.click(`[data-slot=month-grid] [data-month="${apk.prev}"]`); await waitFor(p, () => /^m:/.test(accPeriod) && !document.querySelector('[data-slot=month-grid]')
+    && /\d{4}/.test(document.querySelector('#accountingRoot [data-testid=acc-period]').innerText), 5000);
   apk.after = await p.evaluate(() => accPeriod);
   apk.label = (await p.locator('#accountingRoot [data-testid=acc-period]').innerText()).trim();
-  await p.click('#accountingRoot [data-testid=acc-period]'); await p.click('[data-slot=month-presets] [data-preset=all]'); await sleep(400);
+  await p.click('#accountingRoot [data-testid=acc-period]'); await p.click('[data-slot=month-presets] [data-preset=all]'); await waitFor(p, () => accPeriod === 'all', 5000);
   apk.all = await p.evaluate(() => accPeriod);
   await p.evaluate(async () => { await ManagerBridge.setPeriod('week'); });
   ok(apk.presets === 'week,month,all' && apk.future && apk.after === 'm:' + apk.prev && /\d{4}/.test(apk.label) && apk.all === 'all',
@@ -3546,13 +3866,18 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const NATIVE = 'input[type=date],input[type=month],input[type=week],input[type=datetime-local]';
     const seen = [];
     const look = where => { document.querySelectorAll(NATIVE).forEach(i => { if (i.offsetParent !== null) seen.push(where + ':' + (i.id || i.name || i.type)); }); };
-    for (const t of ['dashboard', 'schedule', 'workers', 'clients', 'suppliers', 'accounting', 'admin']) { switchTab(t); await wait(150); look(t); }
-    openEditWorker(0); await wait(300); look('worker');
+    // each tab looked at once its section is shown and drawn
+    const drawn = t => { const s = document.getElementById('section' + t.charAt(0).toUpperCase() + t.slice(1)); return !!s && s.classList.contains('visible') && s.innerText.trim().length > 0; };
+    for (const t of ['dashboard', 'schedule', 'workers', 'clients', 'suppliers', 'accounting', 'admin']) { switchTab(t); await T.until(() => drawn(t), 3000); look(t); }
+    openEditWorker(0); await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && !!document.getElementById('wDob') && !!document.getElementById('wStartDate'), 5000); look('worker');
     const r = {seen, dob: !!(document.getElementById('wDob') || {closest: () => null}).closest('[data-slot=date-input]'),
       expiry: !!(document.getElementById('wDocExpiry') || {closest: () => null}).closest('[data-slot=date-input]'), start: (document.getElementById('wStartDate') || {}).dataset?.slot === 'date-picker'};
-    [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id)); await wait(200);
-    openEditSupplier('s-1'); await wait(250); look('supplier'); closeModal('supplierOverlay'); await wait(200);
-    openManualPunch('c1'); await wait(250); look('manual-punch'); [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id)); await wait(200);
+    const noneOpen = () => T.until(() => !document.querySelector('.overlay.open'), 3000);
+    [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id)); await noneOpen();
+    openEditSupplier('s-1'); await T.until(() => document.getElementById('supplierOverlay').classList.contains('open') && !!document.getElementById('sComFrom'), 5000); look('supplier');
+    closeModal('supplierOverlay'); await T.until(() => !document.getElementById('supplierOverlay').classList.contains('open'), 3000);
+    openManualPunch('c1'); await T.until(() => !!document.querySelector('#manualPunchModal [data-testid="manual-punch"]'), 5000); look('manual-punch');
+    [...document.querySelectorAll('.overlay.open')].forEach(o => closeModal(o.id)); await noneOpen();
     switchTab('dashboard');
     return r;
   });
@@ -3563,23 +3888,29 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Greeting and notifications (redesign stage 5): the greeting by time of day; the bell, its panel, "Mark all read" kept on the account.
   const nt = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
-    switchTab('dashboard'); await wait(100);
+    switchTab('dashboard'); await T.until(() => !!document.querySelector('[data-testid=shell-greeting] [data-testid=shell-greet-text]'), 3000);
     const g = document.querySelector('[data-testid=shell-greeting]'); r.greet = g ? g.querySelector('[data-testid=shell-greet-text]').textContent : ''; r.icon = !!(g && g.querySelector('svg.gic'));
-    const w2 = workers.find(w => w.id === 'w2'), keep = w2.docExpiry; w2.docExpiry = '01/01/2020'; render(); await wait(50);
+    const w2 = workers.find(w => w.id === 'w2'), keep = w2.docExpiry; w2.docExpiry = '01/01/2020'; render();
     const bell = () => document.querySelector('[data-testid=shell-bell]');
     const count = () => { const c = bell() && bell().querySelector('.og-bell-n'); return c ? Number(c.textContent) : 0; };
+    await T.until(() => !!bell() && count() >= 1, 3000);
     r.bell = !!bell(); r.before = count();
-    bell().click(); await wait(100);
+    bell().click(); await T.until(() => [...document.querySelectorAll('#bellPanel .og-ni')].some(b => /Dana/.test(b.textContent)), 3000);
     const items = [...document.querySelectorAll('#bellPanel .og-ni')];
     r.item = items.some(b => /ID \/ passport expired/.test(b.textContent) && /Dana/.test(b.textContent) && b.classList.contains('new'));
     { const bp = document.getElementById('bellPanel'), cs = getComputedStyle(bp), tl = getComputedStyle(bp, '::before'), root = getComputedStyle(document.documentElement);
       const rgb = v => { const d = document.createElement('i'); d.style.color = v; document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c; };
       r.glass = /gradient/.test(cs.backgroundImage) && cs.borderTopColor === rgb(root.getPropertyValue('--glass-edge').trim())
         && tl.backgroundColor === rgb(root.getPropertyValue('--plate-top').trim()) && tl.borderTopColor === cs.borderTopColor; }
-    document.querySelector('#bellPanel .og-npop-all').click(); await wait(800);
+    // Mark all read, then its save (saveNotifReads' request through the page's fetch) answered — not a fixed pause
+    { const f0 = window.fetch; let sent = null;
+      window.fetch = (u, o) => { const res = f0(u, o); if (!sent && String(u) === String(API_URL) && o && typeof o.body === 'string' && o.body.includes('"saveNotifReads"')) sent = res; return res; };
+      try { document.querySelector('#bellPanel .og-npop-all').click(); await T.until(() => sent, 5000); if (sent) await sent.catch(() => {}); } finally { window.fetch = f0; } }
+    await T.until(() => count() === 0 && !document.querySelector('#bellPanel .og-ni.new'), 3000);
     r.after = count(); r.noNew = !document.querySelector('#bellPanel .og-ni.new');
     __notifRead = new Set(); __notifReadLoaded = false; await loadNotifReads(); r.kept = count();
-    const it = [...document.querySelectorAll('#bellPanel .og-ni')].find(b => /Dana/.test(b.textContent)); if(it) it.click(); await wait(200);
+    const it = [...document.querySelectorAll('#bellPanel .og-ni')].find(b => /Dana/.test(b.textContent)); if(it) it.click();
+    await T.until(() => document.getElementById('noticesOverlay').classList.contains('open') && !document.getElementById('bellPanel'), 3000);
     r.opens = document.getElementById('noticesOverlay').classList.contains('open') && !document.getElementById('bellPanel');
     closeModal('noticesOverlay'); w2.docExpiry = keep; render();
     return r;
@@ -3594,7 +3925,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
     const call = async body => (await fetch(API_URL, {method: 'POST', body: JSON.stringify(body)})).json();
     const stored = async () => (await call({action: 'loadNotifReads'})).ids || [];
-    const w2 = workers.find(w => w.id === 'w2'), keep = w2.docExpiry; w2.docExpiry = '01/01/2020'; render(); await wait(50);
+    const w2 = workers.find(w => w.id === 'w2'), keep = w2.docExpiry; w2.docExpiry = '01/01/2020'; render();
+    await T.until(() => notifList().some(x => x.id.includes('doc:w2:id:')), 3000);
     const live = (notifList().find(x => x.id.includes('doc:w2:id:')) || {}).id;
     r.live = !!live;
     await call({action: 'saveNotifReads', ids: ['zz:other-device']});
@@ -3605,11 +3937,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // Mark all read is drawn only while something is unread: the panel opened (or kept open) and redrawn, then waited for
     const markAll = async () => {
       // closed and opened again: the panel reads its list (and what is unread) when it opens
-      if (document.querySelector('#bellPanel.open')) { closeBell(); await wait(100); }
+      if (document.querySelector('#bellPanel.open')) { closeBell(); await T.until(() => !document.querySelector('#bellPanel.open'), 3000); }
       bell.click();
       let btn = null; for (let i = 0; i < 50 && !(btn = document.querySelector('#bellPanel .og-npop-all')); i++) await wait(100);
-      r.btn = (r.btn || '') + (btn ? '1' : '0'); if (btn) btn.click();
-      await wait(800);
+      r.btn = (r.btn || '') + (btn ? '1' : '0');
+      // its save (saveNotifReads' request through the page's fetch — after the stored list's load on a fresh device) answered
+      const f0 = window.fetch; let sent = null;
+      window.fetch = (u, o) => { const res = f0(u, o); if (!sent && String(u) === String(API_URL) && o && typeof o.body === 'string' && o.body.includes('"saveNotifReads"')) sent = res; return res; };
+      try { if (btn) { btn.click(); await T.until(() => sent, 8000); if (sent) await sent.catch(() => {}); } } finally { window.fetch = f0; }
     };
     await markAll();
     const s2 = await stored(); r.notLost = s2.includes('zz:other-device') && s2.includes(live);
@@ -3626,12 +3961,18 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Worker card: a click only reads; a double click, a long touch or its ✎ opens the edit form;
   // closing it (a tap outside saves it) brings the card back.
   const cardSpot = '#workerCardModal [data-testid="card-kv"] >> nth=0';
-  await p.evaluate(() => openWorkerCard(1)); await sleep(400);
+  // the card open (its first fact drawn); the edit form open, or closed and back on the card (a tap outside saves it)
+  const cardOpen = () => waitFor(p, () => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.querySelector('#workerCardModal [data-testid="card-kv"]'), 5000);
+  const editOpen = () => waitFor(p, () => document.getElementById('workerOverlay').classList.contains('open'), 5000);
+  const backOnCard = () => waitFor(p, () => !document.getElementById('workerOverlay').classList.contains('open') && document.getElementById('workerCardOverlay').classList.contains('open'), 8000);
+  await p.evaluate(() => openWorkerCard(1)); await cardOpen();
+  // a pause kept: the check is that a single click opens nothing (no edit form) — nothing to wait for
   await p.click(cardSpot, {position:{x:5, y:5}}); await sleep(500);
   const bk0 = await p.evaluate(() => !document.getElementById('workerOverlay').classList.contains('open') && document.getElementById('workerCardOverlay').classList.contains('open'));
   const lp = await p.evaluate(async () => {
     const el = document.querySelector('#workerCardModal [data-testid="card-kv"]');
     const r = el.getBoundingClientRect(), o = {bubbles:true, pointerType:'touch', clientX:r.left + 5, clientY:r.top + 5};
+    // pauses kept: they are the touches' own lengths (short, long), and after the short one the check is that nothing opened
     el.dispatchEvent(new PointerEvent('pointerdown', o)); await new Promise(res => setTimeout(res, 250));
     el.dispatchEvent(new PointerEvent('pointerup', o)); await new Promise(res => setTimeout(res, 400));
     const shortTouch = document.getElementById('workerOverlay').classList.contains('open');
@@ -3641,23 +3982,27 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return {shortTouch, longTouch};
   });
   ok(!lp.shortTouch && lp.longTouch, 'worker card: a short touch only reads, a long touch opens the edit form ' + JSON.stringify(lp));
-  await p.mouse.click(5, 450); await sleep(1200);
-  await p.evaluate(() => { closeModal('workerCardOverlay'); openWorkerCard(1); }); await sleep(400);
-  await p.dblclick(cardSpot, {position:{x:5, y:5}}); await sleep(400);
+  await p.mouse.click(5, 450); await backOnCard();
+  await p.evaluate(() => { closeModal('workerCardOverlay'); openWorkerCard(1); }); await cardOpen();
+  await p.dblclick(cardSpot, {position:{x:5, y:5}}); await editOpen();
   const dbl = await p.evaluate(() => document.getElementById('workerOverlay').classList.contains('open'));
   ok(dbl, 'worker card: a double click opens the edit form');
-  await p.mouse.click(5, 450); await sleep(1200);
-  await p.evaluate(() => { closeModal('workerCardOverlay'); openWorkerCard(1); }); await sleep(400);
-  await p.click('#workerCardEdit'); await sleep(400);
+  await p.mouse.click(5, 450); await backOnCard();
+  await p.evaluate(() => { closeModal('workerCardOverlay'); openWorkerCard(1); }); await cardOpen();
+  await p.click('#workerCardEdit'); await waitFor(p, () => document.getElementById('workerOverlay').classList.contains('open') && !!document.getElementById('wNotes'), 5000);
   const bk1 = await p.evaluate(() => document.getElementById('workerOverlay').classList.contains('open'));
   await p.evaluate(() => { T.fill('wNotes', 'back-to-card'); });
-  await p.mouse.click(5, 450); await sleep(1200);
+  await p.mouse.click(5, 450);
+  await waitFor(p, () => !document.getElementById('workerOverlay').classList.contains('open') && document.getElementById('workerCardOverlay').classList.contains('open') && workers[1].notes === 'back-to-card', 8000);
   const bk = await p.evaluate(() => ({edit: document.getElementById('workerOverlay').classList.contains('open'), card: document.getElementById('workerCardOverlay').classList.contains('open'), notes: workers[1].notes}));
-  await p.mouse.click(5, 450); await sleep(300);
+  await p.mouse.click(5, 450); await waitFor(p, () => !document.getElementById('workerCardOverlay').classList.contains('open'), 5000);
   ok(bk0 && bk1 && !bk.edit && bk.card && bk.notes === 'back-to-card', 'worker card: a click only reads, ✎ edits; the form saves on close and goes back to the card ' + JSON.stringify({bk0, bk1, bk}));
   // Phone: a swipe down on a window closes it the same way as a tap outside; a short one does not.
+  // The swipe's motion on (the window following the finger, its slide back or away), as a person sees it.
+  await p.emulateMedia({reducedMotion: 'no-preference'});
   await p.setViewportSize({width: 390, height: 844});
-  await p.evaluate(() => openWorkerCard(1)); await sleep(400);
+  // the card open, then a pause kept: the motion is on here, and the touches below are placed by the window's box once its slide in is over
+  await p.evaluate(() => openWorkerCard(1)); await cardOpen(); await sleep(400);
   // the element under the finger is drawn again in the middle of the swipe: its end still ends it, the window is not left half way
   const swipeLost = await p.evaluate(async () => {
     const m = document.getElementById('workerCardModal'), r = m.getBoundingClientRect(), x = r.left + 40, y = r.top + 20, c = document.createElement('div');
@@ -3665,7 +4010,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const t = (type, dy) => { const tp = new Touch({identifier: 1, target: c, clientX: x, clientY: y + dy}); c.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [tp], changedTouches: [tp]})); };
     t('touchstart', 0); for (let d = 10; d <= 50; d += 20) t('touchmove', d);
     const down = m.style.transform; c.remove(); t('touchend', 50);
-    await new Promise(r => setTimeout(r, 300));
+    await T.until(() => m.style.transform === '', 3000);
     return {down, after: m.style.transform};
   });
   ok(/translateY/.test(swipeLost.down) && swipeLost.after === '', 'phone: a swipe whose element is drawn again leaves no window half way down ' + JSON.stringify(swipeLost));
@@ -3675,6 +4020,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const m = document.getElementById('workerCardModal'), r = m.getBoundingClientRect(), x = r.left + 40, y = r.top + 20;
     const t = (type, dy) => { const tp = new Touch({identifier: 1, target: m, clientX: x, clientY: y + dy}); m.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [tp], changedTouches: [tp]})); };
     const wait = ms => new Promise(r => setTimeout(r, ms));
+    // pauses kept in this check: the motion is on (a window's slide in / back / away), the moves' pace is the swipe itself,
+    // and a short slow swipe's check is that nothing closed
     // slow: a pause between the moves (the end's speed is what a flick is measured by)
     const drag = async (dy, slow) => { t('touchstart', 0); for (let d = 10; d <= dy; d += 20) { if (slow) await wait(80); t('touchmove', d); } if (slow) await wait(80); t('touchend', dy); await wait(400); };
     await drag(40, true); const short = document.getElementById('workerCardOverlay').classList.contains('open');
@@ -3685,6 +4032,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return {short, long, flick, locked: getComputedStyle(document.body).overflow};
   });
   ok(swipe.short && !swipe.long && !swipe.flick, 'phone: a swipe down closes a window, a short slow one does not, a quick flick does ' + JSON.stringify(swipe));
+  await p.emulateMedia({reducedMotion: 'reduce'});
   // Salary on a phone: a worker's ⋮ deletes the period's punches through the Undo snack
   const salPeriod = await p.evaluate(async () => { const was = ManagerBridge.accounting().period; switchTab('accounting'); setAccTab('salary'); await ManagerBridge.setPeriod('all'); return was; });
   await p.waitForSelector('[data-testid="sal-row"]');
@@ -3699,40 +4047,48 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const phc = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), w = workers[1], keep = w.notes;
     w.notes = Array(40).fill('a long note line').join('\n');
-    openWorkerCard(1); await wait(500);
+    openWorkerCard(1);
+    await T.until(() => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.querySelector('#workerCardModal [data-testid="card-sign"]')
+      && !!document.querySelector('#workerCardModal [data-testid="card-actions"]') && /a long note line/.test(document.getElementById('workerCardModal').innerText), 5000);
     const m = document.getElementById('workerCardModal'), body = m.querySelector('[data-testid="card-body"]'), bar = m.querySelector('[data-testid="card-actions"]');
     const k = [...m.querySelectorAll('[data-testid="card-info"] > [data-kv]')].map(x => x.getBoundingClientRect());
     const mr = m.getBoundingClientRect(), b0 = bar.getBoundingClientRect();
     const r = {pairs: k.length >= 2 && Math.abs(k[0].top - k[1].top) < 2 && k[1].left >= k[0].right, sheet: Math.abs(mr.bottom - innerHeight) < 2 && mr.width > innerWidth - 2,
       scrolls: body.scrollHeight > body.clientHeight, barAtBottom: b0.bottom <= mr.bottom + 1 && b0.bottom > mr.bottom - 30,
       sign: m.querySelector('[data-testid="card-sign"]').innerText.trim(), saved: /^Saved: /.test(m.querySelector('[data-testid="card-saved"]').textContent.trim())};
-    body.scrollTop = 100000; await wait(100);
+    body.scrollTop = 100000; await T.until(() => body.scrollTop > 0, 3000);
     r.barStays = Math.abs(bar.getBoundingClientRect().top - b0.top) < 1 && body.scrollTop > 0;
-    closeModal('workerCardOverlay'); w.notes = keep; render(); await wait(200);
+    closeModal('workerCardOverlay'); w.notes = keep; render(); await T.until(() => !document.getElementById('workerCardOverlay').classList.contains('open'), 3000);
     return r;
   });
   ok(phc.pairs && phc.sheet && phc.scrolls && phc.barAtBottom && phc.barStays && phc.sign === 'To sign' && phc.saved,
     'phone: the worker card is the bottom sheet, its fields still in pairs, "To sign"; the bottom bar (Saved, Edit, ⋮) stays at the bottom while the middle scrolls ' + JSON.stringify(phc));
-  await p.setViewportSize({width: 1280, height: 900}); await sleep(300);
+  await p.setViewportSize({width: 1280, height: 900}); await waitFor(p, () => innerWidth === 1280, 3000);
   // Any window opened from the worker card goes back to it: Pay → tap outside → the card again.
-  await p.evaluate(() => openWorkerCard(1)); await sleep(300);
-  await p.click('#workerCardModal [data-testid="card-more"]'); await sleep(200);
-  await p.click('[role="menuitem"]:has-text("Pay")'); await sleep(400);
-  const pay1 = await p.evaluate(() => ({pay: document.getElementById('payOverlay')?.classList.contains('open'), card: document.getElementById('workerCardOverlay').classList.contains('open')}));
-  await p.mouse.click(5, 450); await sleep(600);
-  const pay2 = await p.evaluate(() => ({pay: document.getElementById('payOverlay')?.classList.contains('open'), card: document.getElementById('workerCardOverlay').classList.contains('open')}));
+  const payState = () => p.evaluate(() => ({pay: document.getElementById('payOverlay')?.classList.contains('open'), card: document.getElementById('workerCardOverlay').classList.contains('open')}));
+  await p.evaluate(() => openWorkerCard(1));
+  await waitFor(p, () => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.querySelector('#workerCardModal [data-testid="card-more"]'), 5000);
+  await p.click('#workerCardModal [data-testid="card-more"]'); await p.waitForSelector('[role="menuitem"]:has-text("Pay")', {timeout: 5000}).catch(() => {});
+  await p.click('[role="menuitem"]:has-text("Pay")');
+  await waitFor(p, () => !!document.getElementById('payOverlay')?.classList.contains('open') && !document.getElementById('workerCardOverlay').classList.contains('open'), 5000);
+  const pay1 = await payState();
+  await p.mouse.click(5, 450);
+  await waitFor(p, () => !document.getElementById('payOverlay')?.classList.contains('open') && document.getElementById('workerCardOverlay').classList.contains('open'), 5000);
+  const pay2 = await payState();
   ok(pay1.pay && !pay1.card && !pay2.pay && pay2.card, 'back: closing Pay opened from the worker card shows the card again ' + JSON.stringify({pay1, pay2}));
-  await p.mouse.click(5, 450); await sleep(400);
+  await p.mouse.click(5, 450); await waitFor(p, () => !document.getElementById('workerCardOverlay').classList.contains('open'), 5000);
   // The Clients and Suppliers tabs are React (stage 6d, src/manager/Clients.tsx): a client plate's single click
   // or double click opens its window (no card to read first); no breadcrumb; no side panel.
-  await p.evaluate(() => switchTab('clients')); await sleep(400);
-  await p.click('#clientsRoot [data-testid="client-plate"] [data-testid="client-name"] >> nth=0'); await sleep(500);
+  const clientOpen = () => waitFor(p, () => document.getElementById('clientOverlay').classList.contains('open') && !!document.querySelector('#clientModal [data-testid="client-editor"]'), 5000);
+  const clientClosed = () => waitFor(p, () => !document.getElementById('clientOverlay').classList.contains('open'), 5000);
+  await p.evaluate(() => switchTab('clients')); await p.waitForSelector('#clientsRoot [data-testid="client-plate"] [data-testid="client-name"]', {timeout: 5000}).catch(() => {});
+  await p.click('#clientsRoot [data-testid="client-plate"] [data-testid="client-name"] >> nth=0'); await clientOpen();
   const cl1 = await p.evaluate(() => document.getElementById('clientOverlay').classList.contains('open') && !!document.querySelector('#clientModal [data-testid="client-editor"]'));
-  await p.evaluate(() => closeModal('clientOverlay')); await sleep(200);
-  await p.dblclick('#clientsRoot [data-testid="client-plate"] [data-testid="client-name"] >> nth=0'); await sleep(500);
+  await p.evaluate(() => closeModal('clientOverlay')); await clientClosed();
+  await p.dblclick('#clientsRoot [data-testid="client-plate"] [data-testid="client-name"] >> nth=0'); await clientOpen();
   const cl2 = await p.evaluate(() => document.getElementById('clientOverlay').classList.contains('open'));
   ok(cl1 && cl2, 'clients: a single click or a double click opens the editor ' + JSON.stringify({cl1, cl2}));
-  await p.evaluate(() => closeModal('clientOverlay')); await sleep(200);
+  await p.evaluate(() => closeModal('clientOverlay')); await clientClosed();
   // Plates: notices, ⋮ (Edit, Manual punch, Delete), Delete → Undo, Select → Delete after 5 s; supplier plates.
   const crumbNow = () => p.evaluate(() => document.querySelector('[data-testid=shell-crumb]') ? 'crumb' : (document.querySelector('[data-testid=shell-menu] button[aria-current=page] > span:last-child') || {}).innerText?.trim());
   await p.evaluate(() => { clients.push({id:'ctmp', name:'Temp Client', color:'#60a5fa'}); switchTab('clients'); renderClientsPage(); });
@@ -3743,27 +4099,31 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   cpl.crumb = await crumbNow();
   await p.click(ctmp + ' button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
   cpl.menu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
-  await p.click('[role="menuitem"]:has-text("Delete")'); await sleep(400);
+  await p.click('[role="menuitem"]:has-text("Delete")');
+  await waitFor(p, () => !document.querySelector('#clientsRoot [data-testid="client-plate"][data-cid="ctmp"]') && /Temp Client/.test((document.querySelector('[data-testid="undo-snack"]') || {}).textContent || ''), 5000);
   cpl.pending = await p.evaluate(sel => !document.querySelector(sel) && clients.some(c => c.id === 'ctmp') && /Temp Client/.test(document.querySelector('[data-testid="undo-snack"]').textContent), ctmp);
-  await p.click('[data-testid="undo-snack"] button'); await sleep(400);
+  await p.click('[data-testid="undo-snack"] button'); await p.waitForSelector(ctmp, {timeout: 5000}).catch(() => {});
   cpl.undone = await p.evaluate(sel => !!document.querySelector(sel) && clients.some(c => c.id === 'ctmp'), ctmp);
-  await p.click('#clientsRoot [data-testid="clients-select"] button:has-text("Select")'); await sleep(100);
-  await p.click(ctmp + ' [role="button"]', {position: {x: 30, y: 14}}); await sleep(100);
+  await p.click('#clientsRoot [data-testid="clients-select"] button:has-text("Select")'); await p.waitForSelector('[data-testid="select-bar"]', {timeout: 5000}).catch(() => {});
+  await p.click(ctmp + ' [role="button"]', {position: {x: 30, y: 14}});
+  await waitFor(p, () => (document.querySelector('[data-testid="select-bar"] b') || {}).textContent === '1 selected', 5000);
   cpl.sel = await p.evaluate(() => (document.querySelector('[data-testid="select-bar"] b') || {}).textContent);
   cpl.noWindow = await p.evaluate(() => !document.getElementById('clientOverlay').classList.contains('open'));
-  await p.click('[data-testid="select-bar"] button:has-text("Delete")'); await sleep(400);
+  await p.click('[data-testid="select-bar"] button:has-text("Delete")'); await p.waitForSelector('[data-testid="undo-snack"]', {timeout: 5000}).catch(() => {});
   cpl.notYet = await p.evaluate(() => clients.some(c => c.id === 'ctmp'));
-  await sleep(5300);
+  await p.clock.fastForward(5100); await waitFor(p, () => !document.querySelector('[data-testid="undo-snack"]'), 5000);
   cpl.deleted = await p.evaluate(() => !clients.some(c => c.id === 'ctmp'));
-  await p.evaluate(() => switchTab('suppliers')); await sleep(300);
+  await p.evaluate(() => switchTab('suppliers')); await p.waitForSelector('#suppliersRoot [data-testid="supplier-plate"] [data-testid="supplier-hours"]', {timeout: 5000}).catch(() => {});
   cpl.supplier = await p.evaluate(() => { const sp = document.querySelector('#suppliersRoot [data-testid="supplier-plate"]'); return !!sp && !!sp.querySelector('[data-testid="supplier-hours"]') && !!sp.querySelector('button[aria-label="Actions"]') && !document.querySelector('.sidebar'); });
   cpl.crumbS = await crumbNow();
   await p.click('#suppliersRoot [data-testid="supplier-plate"] button[aria-label="Actions"] >> nth=0'); await p.waitForSelector('[role="menuitem"]');
   cpl.supMenu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
-  await p.keyboard.press('Escape'); await sleep(150);
-  await p.click('#suppliersRoot [data-testid="supplier-plate"] [data-testid="supplier-name"] >> nth=0'); await sleep(400);
+  await p.keyboard.press('Escape'); await p.waitForSelector('[role="menuitem"]', {state: 'detached', timeout: 5000}).catch(() => {});
+  await p.click('#suppliersRoot [data-testid="supplier-plate"] [data-testid="supplier-name"] >> nth=0');
+  await waitFor(p, () => document.getElementById('supplierOverlay').classList.contains('open') && !!document.querySelector('#supplierModal [data-testid="supplier-editor"]'), 5000);
   cpl.supWindow = await p.evaluate(() => document.getElementById('supplierOverlay').classList.contains('open') && !!document.querySelector('#supplierModal [data-testid="supplier-editor"]'));
-  await p.evaluate(() => { closeModal('supplierOverlay'); switchTab('clients'); }); await sleep(200);
+  await p.evaluate(() => { closeModal('supplierOverlay'); switchTab('clients'); });
+  await waitFor(p, () => !document.getElementById('supplierOverlay').classList.contains('open') && !!document.querySelector('#clientsRoot [data-testid="client-plate"]'), 5000);
   ok(cpl.noRate && cpl.crumb === 'Clients' && cpl.crumbS === 'Suppliers' && cpl.sidebar && cpl.old && cpl.menu === 'Edit,Manual punch,Download contract,Delete' && cpl.pending && cpl.undone && cpl.sel === '1 selected' && cpl.noWindow && cpl.notYet && cpl.deleted
     && cpl.supplier && cpl.supMenu === 'Edit,Delete' && cpl.supWindow,
     'clients / suppliers (React): plates with notices, the section lit in the menu (no breadcrumb), no side panel, ⋮, Delete → Undo, Select → Delete after 5 s; supplier plates open the supplier window ' + JSON.stringify(cpl));
@@ -3773,19 +4133,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const stpl = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), out = {};
     for (const [tab, root, tid, plate] of [['clients', '#clientsRoot', 'clients-select', 'client-plate'], ['workers', '#workersRoot', 'workers-select', 'worker-plate']]) {
-      switchTab(tab); await wait(250);
+      switchTab(tab); await T.until(() => !!document.querySelector(root + ' [data-testid="' + tid + '"] button') && !!document.querySelector(root + ' [data-testid="' + plate + '"]'), 5000);
       const head = () => document.querySelector(root + ' [data-testid="' + tid + '"]'), btn = () => head().querySelector('button');
       const right = () => { const b = btn().getBoundingClientRect(), row = head().parentElement, r = row.getBoundingClientRect();
         return Math.abs(b.right - r.right) <= 1.5 && [...row.children].every(c => c === head() || c.getBoundingClientRect().right <= b.left + 1); };
       const r = {right: right(), label: btn().textContent.trim(), pill: /og-btn/.test(btn().className)};
-      btn().click(); await wait(120);
+      btn().click(); await T.until(() => btn().textContent.trim() === 'Select all', 3000);
       r.on = btn().textContent.trim(); r.rightOn = right();
-      btn().click(); await wait(120);
+      btn().click(); await T.until(() => btn().textContent.trim() === 'Select none', 3000);
       const plates = document.querySelectorAll(root + ' [data-testid="' + plate + '"]').length;
       r.allTicked = plates > 0 && document.querySelectorAll(root + ' [data-testid="' + plate + '"] .og-plate.on').length === plates;
       r.count = parseInt((document.querySelector('[data-testid="select-bar"] b') || {}).textContent, 10) >= plates;
       r.none = btn().textContent.trim();
-      [...document.querySelectorAll('[data-testid="select-bar"] button')].pop().click(); await wait(120);
+      [...document.querySelectorAll('[data-testid="select-bar"] button')].pop().click(); await T.until(() => !document.querySelector('[data-testid="select-bar"]'), 3000);
       r.ended = !document.querySelector('[data-testid="select-bar"]') && btn().textContent.trim() === 'Select';
       out[tab] = r;
     }
@@ -3793,48 +4153,56 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   ok(['clients', 'workers'].every(k => { const r = stpl[k]; return r.right && r.rightOn && r.pill && r.label === 'Select' && r.on === 'Select all' && r.allTicked && r.count && r.none === 'Select none' && r.ended; }),
     'Select template: on Clients and Workers the Select button sits at the right of its row; a tap → "Select all" ticks every item → "Select none"; ✕ ends ' + JSON.stringify(stpl));
-  await p.evaluate(() => switchTab('clients')); await sleep(200);
+  await p.evaluate(() => switchTab('clients')); await waitFor(p, () => !!document.querySelector('#clientsRoot [data-testid="client-plate"]'), 5000);
   // The client window: a tap outside saves it; an empty new client is not created; the rates block; manual punch from the window and back.
   const cs = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     const tap = () => { const ov = document.getElementById('clientOverlay'); ov.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); ov.click(); };
     const keep = JSON.parse(JSON.stringify(clients.find(c => c.id === 'c1')));
-    openEditClient('c1'); await wait(100);
+    const isOpen = id => document.getElementById(id).classList.contains('open');
+    openEditClient('c1'); await T.until(() => isOpen('clientOverlay') && !!document.getElementById('cBillMain') && !!document.getElementById('cDefRate'), 5000);
     const m = document.getElementById('clientModal');
     const noClose = ![...m.querySelectorAll('button')].some(b => /^\s*(Cancel|Close)\s*$/.test(b.textContent));
     // Stage 5a: the window is laid out left to right (no dir="rtl" inside) and its note goes through tr().
     const ltr = {noRtl: !m.querySelector('[dir="rtl"]'), note: /Changes are saved when the window closes/.test(m.innerText)};
-    T.fill('cBillMain', '130'); T.fill('cDefRate', '52'); await wait(50);
+    T.fill('cBillMain', '130'); T.fill('cDefRate', '52');
+    await T.until(() => /₪78/.test(document.getElementById('cBillMargin').innerText) && /₪52 worker · ₪130 client/.test(m.querySelector('[data-sec="rates"] [data-slot="accordion-trigger"] small').textContent), 3000);
     // The rates block: the margin per hour, the mode buttons (by law shows OT / Shabbat inline).
     const rates = {margin: document.getElementById('cBillMargin').innerText.replace(/\s+/g, ' '), extra: !!document.getElementById('cBillExtra'), sum: m.querySelector('[data-sec="rates"] [data-slot="accordion-trigger"] small').textContent};
-    document.querySelector('#cRateMode [data-mode="fixed"]').click(); await wait(50); rates.fixedHidesExtra = !document.getElementById('cBillExtra');
-    document.querySelector('#cRateMode [data-mode="tiered"]').click(); await wait(50);
+    document.querySelector('#cRateMode [data-mode="fixed"]').click(); await T.until(() => !document.getElementById('cBillExtra'), 3000); rates.fixedHidesExtra = !document.getElementById('cBillExtra');
+    document.querySelector('#cRateMode [data-mode="tiered"]').click(); await T.until(() => document.querySelector('#cRateMode [data-mode="tiered"]').getAttribute('data-state') === 'on', 3000);
     tap();
-    await wait(300);
+    await T.until(() => !isOpen('clientOverlay') && clients.find(x => x.id === 'c1').defaultHourlyRate === 52, 3000);
     const c = clients.find(x => x.id === 'c1'), out = {rates, ltr, noClose, closed: !document.getElementById('clientOverlay').classList.contains('open'), d: c.defaultHourlyRate, b: c.billRate};
-    const n = clients.length; openAddClient(); await wait(100); tap(); await wait(300); out.noNew = clients.length === n;
+    // the pause after the tap kept: the check is that no client was made — nothing to wait for
+    const n = clients.length; openAddClient(); await T.until(() => isOpen('clientOverlay'), 5000); tap(); await wait(300); out.noNew = clients.length === n;
     // "Manual punch" from the client window: saves it, opens the punch; closing the punch brings the client back.
     out.noPunchOnCard = ![...document.querySelectorAll('#clientsRoot [data-testid="client-plate"] button')].some(b => /Manual punch/.test(b.textContent));
-    openEditClient('c1'); await wait(100); punchFromClientModal(); await wait(150);
+    openEditClient('c1'); await T.until(() => isOpen('clientOverlay') && !!document.querySelector('#clientModal [data-testid="client-editor"]'), 5000);
+    punchFromClientModal(); await T.until(() => isOpen('manualPunchOverlay') && !isOpen('clientOverlay') && !!document.querySelector('#manualPunchModal [data-testid="manual-punch"]'), 5000);
     out.punch = document.getElementById('manualPunchOverlay').classList.contains('open') && !document.getElementById('clientOverlay').classList.contains('open') && !!document.querySelector('#manualPunchModal [data-testid="manual-punch"]');
     closeModal('manualPunchOverlay');
     out.back = await T.until(() => document.getElementById('clientOverlay').classList.contains('open') && !!document.querySelector('#clientModal [data-testid="client-editor"]'), 3000);
     // The small map opens the map picker; the place picked there comes back into the window.
-    document.getElementById('cMapMini').click(); await wait(100);
+    document.getElementById('cMapMini').click(); await T.until(() => isOpen('mapPickOverlay') && !!document.querySelector('#mapPickModal [data-testid="map-picker"]'), 5000);
     out.mapOpen = document.getElementById('mapPickOverlay').classList.contains('open');
-    out.mapReact = !!document.querySelector('#mapPickModal [data-testid="map-picker"]'); ManagerIsland.mapPickAt(32.0712345, 34.7798765); document.getElementById('mapPickRadius').value = '150'; document.getElementById('mapPickSave').click(); await wait(100);
+    out.mapReact = !!document.querySelector('#mapPickModal [data-testid="map-picker"]'); ManagerIsland.mapPickAt(32.0712345, 34.7798765); document.getElementById('mapPickRadius').value = '150'; document.getElementById('mapPickSave').click();
+    await T.until(() => !isOpen('mapPickOverlay') && document.getElementById('cRadius').value === '150' && /32\.0712/.test(document.getElementById('cLocStatus').innerText), 3000);
     out.picked = {loc: document.getElementById('cLocStatus').innerText, radius: document.getElementById('cRadius').value, url: document.getElementById('cMapsUrl').value, mapClosed: !document.getElementById('mapPickOverlay').classList.contains('open')};
     // A pasted link is read too; a link that is not recognised says so.
-    T.fill('cMapsUrl', 'https://www.google.com/maps/@31.5,35.1,15z'); await wait(50); out.link = document.getElementById('cLocStatus').innerText;
-    T.fill('cMapsUrl', 'https://example.com/nothing-here'); await wait(50); out.badLink = document.getElementById('cLocStatus').innerText;
+    const status = () => document.getElementById('cLocStatus').innerText;
+    T.fill('cMapsUrl', 'https://www.google.com/maps/@31.5,35.1,15z'); await T.until(() => /31\.5/.test(status()), 3000); out.link = status();
+    T.fill('cMapsUrl', 'https://example.com/nothing-here'); await T.until(() => !/31\.5/.test(status()), 3000); out.badLink = status();
     // A place link: its own point (!3d…!4d…, the last pair), not the view's centre after @.
-    T.fill('cMapsUrl', 'https://www.google.com/maps/place/Site+A/@32.0853,34.7818,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x1!7e2!8m2!3d32.0861!4d34.7825!16s%2Fg%2F11'); await wait(50);
-    out.placeLink = document.getElementById('cLocStatus').innerText;
-    closeModal('clientOverlay'); await wait(150);
+    T.fill('cMapsUrl', 'https://www.google.com/maps/place/Site+A/@32.0853,34.7818,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x1!7e2!8m2!3d32.0861!4d34.7825!16s%2Fg%2F11');
+    await T.until(() => /\d/.test(status()) && !/not recognised/.test(status()), 3000);
+    out.placeLink = status();
+    closeModal('clientOverlay'); await T.until(() => !isOpen('clientOverlay'), 3000);
     // A client saved before the address fields, the radius and the map link: opening and closing it changes nothing.
     const oldC = {id: 'cOld', name: 'Old Site', color: '#888888', object: '', companyNumber: '', address: 'Herzl 5, Haifa', lat: 32.8, lng: 35.0,
       defaultHourlyRate: 50, defaultOtRate: null, defaultShabbatRate: null, rateMode: 'tiered', billRate: 100, billOtRate: null, billShabbatRate: null, fixedBillRate: null, dailyBillRate: null};
-    clients.push(oldC); openEditClient('cOld'); await wait(100); tap(); await wait(300);
+    // the pause after the tap kept: the check is that nothing was rewritten or toasted — nothing to wait for
+    clients.push(oldC); openEditClient('cOld'); await T.until(() => isOpen('clientOverlay') && !!document.querySelector('#clientModal [data-testid="client-editor"]'), 5000); tap(); await wait(300);
     out.oldKept = clients.find(x => x.id === 'cOld') === oldC && !('street' in oldC) && !('radius' in oldC) && !('mapsUrl' in oldC) && !/Old Site updated/.test(document.body.innerText);
     clients.splice(clients.indexOf(clients.find(x => x.id === 'cOld')), 1);
     Object.assign(c, keep); delete c.defaultOtRate; delete c.defaultShabbatRate; await gsSave(getDataObj());
@@ -3846,15 +4214,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'clients: the small map opens the map picker and the place comes back; a pasted Google Maps link is read ' + JSON.stringify({mapOpen: cs.mapOpen, picked: cs.picked, link: cs.link, badLink: cs.badLink, placeLink: cs.placeLink}));
   ok(cs.oldKept, 'clients: a client saved before the address fields, the radius and the map link is not rewritten (nor toasted) when its window is only opened and closed');
   // Editors per mockup 04: the client head's ⋮ (Manual punch, Delete) and the small map; the user editor's head; glass fields.
-  await p.evaluate(() => openEditClient('c1')); await sleep(200);
+  await p.evaluate(() => openEditClient('c1'));
+  await waitFor(p, () => document.getElementById('clientOverlay').classList.contains('open') && !!document.querySelector('#clientModal [data-testid="editor-menu"]'), 5000);
   await p.click('#clientModal [data-testid="editor-menu"]'); await p.waitForSelector('[role="menuitem"]');
   const ed4items = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()));
-  await p.keyboard.press('Escape'); await sleep(150);
+  await p.keyboard.press('Escape'); await p.waitForSelector('[role="menuitem"]', {state: 'detached', timeout: 5000}).catch(() => {});
   const ed4 = await p.evaluate(async items => {
     const map = !!document.getElementById('cMapMini');
     const fieldRadius = getComputedStyle(document.getElementById('cName')).borderTopLeftRadius;
-    closeModal('clientOverlay'); await T.tick(150);
-    openCreateUserForm(); T.fill('uFullName', 'Rina Mizrahi'); await T.tick(50);
+    closeModal('clientOverlay'); await T.until(() => !document.getElementById('clientOverlay').classList.contains('open'), 3000);
+    openCreateUserForm(); T.fill('uFullName', 'Rina Mizrahi');
+    await T.until(() => ((document.querySelector('#userFormModal [data-testid="editor-head"] [data-testid="editor-title"]') || {}).textContent || '') === 'Rina Mizrahi', 3000);
     const head = document.querySelector('#userFormModal [data-testid="editor-head"]');
     const user = {title: head.querySelector('[data-testid="editor-title"]').textContent, av: head.firstElementChild.textContent};
     closeModal('userFormOverlay');
@@ -3863,14 +4233,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(ed4.items.join() === 'Manual punch,Delete' && ed4.map && ed4.fieldRadius === '12px' && ed4.user.title === 'Rina Mizrahi' && ed4.user.av === 'RM', 'editors: the client head ⋮ (Manual punch, Delete), the small map, glass fields, the user editor head ' + JSON.stringify(ed4));
   ok(cs.noClose && cs.closed && cs.d === 52 && cs.b === 130 && cs.noNew && cs.noPunchOnCard && cs.punch && cs.back, 'clients: no Cancel / Close, a tap outside saves; an empty new client is not created; manual punch from the window and back ' + JSON.stringify(cs));
   // The manual punch (React): a worker, OUT, saved as a manual punch of this client, not GPS-verified (sent through gsSavePunch).
-  await sleep(300);
+  await waitFor(p, () => !document.querySelector('.overlay.open'), 5000);
   await p.evaluate(() => { window.__mpSent = []; window.__mpKeep = gsSavePunch; gsSavePunch = e => { window.__mpSent.push(e); }; openManualPunch('c1'); });
   await p.waitForSelector('#manualPunchModal [data-testid="manual-punch"]');
+  // a pause kept: the check is that a save without a worker sends nothing — nothing to wait for
   await p.click('[data-testid="mp-save"]'); await sleep(150);
   const mpNoWorker = await p.evaluate(() => !window.__mpSent.length && document.getElementById('manualPunchOverlay').classList.contains('open'));
-  await p.click('#mpWorker'); await p.click('[role="option"] >> nth=0'); await sleep(100);
+  await p.click('#mpWorker'); await p.click('[role="option"] >> nth=0'); await p.waitForSelector('[role="option"]', {state: 'detached', timeout: 5000}).catch(() => {});
   await p.click('#manualPunchModal [data-type="out"]'); await p.fill('#mpNote', 'Approved by phone');
-  await p.click('[data-testid="mp-save"]'); await sleep(200);
+  await p.click('[data-testid="mp-save"]'); await waitFor(p, () => window.__mpSent.length > 0 && !document.getElementById('manualPunchOverlay').classList.contains('open'), 5000);
   const mpu = await p.evaluate(() => {
     const e = window.__mpSent[0] || {}, inLog = getPunchLog().some(x => x.id === e.id);
     const r = {n: window.__mpSent.length, manual: e.manual === true && e.gpsVerified === false && e.dist === null, type: e.type, client: e.clientId, site: e.site, notes: e.notes, warn: (e.gpsWarnings || []).join(),
@@ -3880,6 +4251,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   });
   ok(mpNoWorker && mpu.n === 1 && mpu.manual && mpu.type === 'out' && mpu.client === 'c1' && mpu.notes === 'Approved by phone' && mpu.warn === 'Manual entry by manager' && mpu.date && mpu.inLog && mpu.closed,
     'manual punch: a worker must be picked; the punch is manual, not GPS-verified, of this client, in the log and sent ' + JSON.stringify({mpNoWorker, ...mpu}));
+  // a pause kept: the page's errors are read next — an error the tap brings a beat later still counts
   await p.mouse.click(5, 450); await sleep(400);
   ok(external.filter(u=>/script\.google\.com/.test(u)).length === 0, 'no request to script.google.com');
   ok(p.errs.length === 0, 'owner: no page errors ' + p.errs.join(' | '));
@@ -3901,7 +4273,6 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         prUrl: 'https://github.com/Outstaff85/schedule-app/pull/400', notes: [], needsOwner: [], log: 'C:/w/loop/cyc-1.log'}, history: []}})});
   });
   await login(p, BASE + 'schedule-manager.html', 'boss', 'boss-pass-1');
-  await p.waitForNavigation().catch(()=>{});
   ok(await waitFor(p, () => document.getElementById('firmsScreen').style.display === 'block' && __firmsCache.length === 2 && document.querySelectorAll('#firmsScreenRoot [data-testid="firm-row"]').length === 2), 'boss: firms list (listTenants)');
   const attemptsBell = await waitFor(p, () => notifList().some(n => /^scan-attempts:/.test(n.id) && /18 new scan attempts/.test(n.detail)), 10000);
   ok(attemptsBell, 'boss: the bell says "New scan attempts — time to train" with the count from scan_feedback (attemptsSince / attemptsDue reach the header)');
@@ -3917,14 +4288,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const row = () => document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-two"]');
     const out = {pencil: !row().querySelector('[data-testid="firm-edit"]'), select: !!document.querySelector('#firmsScreenRoot [data-testid="firms-select"] button'),
       incomplete: /profile incomplete/.test(row().innerText) === (firmProfileMissing(__firmsCache.find(t => t.tenantId === 'tenant-two')).length > 0)};
-    window.ManagerBridge.openFirmWindow('edit', 'tenant-two'); await wait(300);
-    const win = document.querySelector('#firmModal [data-testid="firm-window"]');
+    window.ManagerBridge.openFirmWindow('edit', 'tenant-two');
+    await T.until(() => document.getElementById('editFirmOverlay').classList.contains('open') && (document.querySelector('#firmModal [data-testid="firm-window"]') || {dataset: {}}).dataset.mode === 'edit'
+      && (document.getElementById('fCompanyName') || {}).value === 'Firm Two', 8000);
+    const win =document.querySelector('#firmModal [data-testid="firm-window"]');
     out.edit = document.getElementById('editFirmOverlay').classList.contains('open') && !!win && win.dataset.mode === 'edit' && document.getElementById('fCompanyName').value === 'Firm Two' && !document.querySelector('#firmModal [data-testid="firm-wa"]');
     out.hebrew = /שם המעסיק/.test(win.innerText) && /מספר תיק ניכויים/.test(win.innerText);
     for (let i = 0; i < 30 && !document.querySelector('#firmModal [data-testid="firm-collect-switch"]'); i++) await wait(100);
     const sw = document.querySelector('#firmModal [data-testid="firm-collect-switch"]');
     out.collect = !!sw && sw.getAttribute('data-state') === 'checked';   // the scanner training switch, on by default
-    closeModal('editFirmOverlay'); await wait(200);
+    closeModal('editFirmOverlay'); await T.until(() => !document.getElementById('editFirmOverlay').classList.contains('open'), 3000);
     let calls = 0; const f = window.fetch; window.fetch = (u, o) => { if(o && /deleteTenant/.test(o.body)) calls++; return f(u, o); };
     window.__fl = {calls: () => calls, restore: () => { window.fetch = f; }};
     return out;
@@ -3933,11 +4306,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.waitForSelector('[role="menuitem"]');
   const flMenu = await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
   await p.click('[role="menuitem"]:has-text("Delete")');
-  await sleep(300);
+  await waitFor(p, () => !!document.querySelector('[data-testid="undo-snack"]') && !document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-two"]'), 5000);
   const fl2 = await p.evaluate(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms));
     const out = {snack: !!document.querySelector('[data-testid="undo-snack"]') && !document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-two"]')};
-    document.querySelector('[data-testid="undo-snack"] .og-snack-u').click(); await wait(400);
+    document.querySelector('[data-testid="undo-snack"] .og-snack-u').click();
+    await T.until(() => !!document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-two"]') && __firmsCache.length === 2, 5000);
     out.kept = window.__fl.calls() === 0 && __firmsCache.length === 2 && !!document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-two"]');
     window.__fl.restore();
     return out;
@@ -3946,11 +4319,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'firms: ✎ edits (the Form 101 labels Hebrew, the scanner training switch on by default), ⋮ holds Edit, Disable and Delete (Undo, no confirm), Select ' + JSON.stringify({fl, flMenu, fl2}));
   // A new firm through the firm window: owner name, login and the employer block; the list then shows it.
   const nf = await p.evaluate(async () => {
-    openCreateFirmForm(); await T.tick(150);
+    openCreateFirmForm();
+    await T.until(() => document.getElementById('editFirmOverlay').classList.contains('open') && (document.querySelector('#firmModal [data-testid="firm-window"]') || {dataset: {}}).dataset.mode === 'create' && !!document.getElementById('fUsername'), 5000);
     const r = {mode: document.querySelector('#firmModal [data-testid="firm-window"]').dataset.mode, login: !!document.getElementById('fUsername')};
-    document.querySelector('#firmModal [data-testid="firm-save"]').click(); await T.tick(100);
+    document.querySelector('#firmModal [data-testid="firm-save"]').click();
+    await T.until(() => /Username and password/.test((document.querySelector('#firmModal [data-testid="firm-error"]') || {}).textContent || ''), 3000);
     r.needLogin = /Username and password/.test(document.querySelector('#firmModal [data-testid="firm-error"]').textContent);
     T.fill('fOwnerName', 'Nir Third'); T.fill('fUsername', 'owner3'); T.fill('fPassword', 'owner-pass-3'); T.fill('fCompanyName', 'Firm Three');
+    // a pause kept: the typed values have no mark of their own to wait for before the save reads them
     await T.tick(50);
     document.querySelector('#firmModal [data-testid="firm-save"]').click();
     r.closed = await T.until(() => !document.getElementById('editFirmOverlay').classList.contains('open'), 15000);
@@ -3962,8 +4338,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const fd = await p.evaluate(async () => {
     const row = id => document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="' + id + '"]');
     const t3 = __firmsCache.find(t => t.companyName === 'Firm Three').tenantId;
-    document.querySelector('#firmsScreenRoot [data-testid="firms-select"] button').click(); await T.tick(50);
-    T.tap(row(t3)); await T.tick(50);
+    document.querySelector('#firmsScreenRoot [data-testid="firms-select"] button').click(); await T.until(() => !!document.querySelector('[data-testid="select-bar"]'), 3000);
+    T.tap(row(t3)); await T.until(() => /1 selected/.test((document.querySelector('[data-testid="select-bar"] b') || {}).textContent || ''), 3000);
     document.querySelector('[data-testid="select-bar"] [data-testid="sel-disable"]').click();
     const off = await T.until(() => (__firmsCache.find(t => t.tenantId === t3) || {}).active === false && /disabled/.test(row(t3).innerText), 10000);
     await setTenantsActive([t3], true);
@@ -3981,9 +4357,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       dir: row.querySelector('b').getAttribute('dir'), vw: innerWidth} : {};
   });
   ok(fw.dir === 'auto' && (fw.vw < 700 || fw.ratio > 0.6), 'firms: one column on a computer, the name in its own direction ' + JSON.stringify(fw));
-  await p.evaluate(() => { T.tap(document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-one"]')); });
-  await p.waitForNavigation().catch(()=>{});
-  ok(await waitFor(p, () => workers.length === 2, 20000), 'boss: viewing Firm One (a tap on its plate)');
+  // the list settled after the firm's delete: Select ended, Firm One's plate drawn (a tap is then a tap that opens)
+  await waitFor(p, () => !document.querySelector('[data-testid="select-bar"]') && !!document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-one"] .og-plate:not([aria-pressed])'), 5000);
+  const f1Reload = await reloadOf(p, () => p.evaluate(() => { T.tap(document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-one"]')); }));
+  const f1 = await waitFor(p, () => workers.length === 2, 30000);
+  ok(f1, 'boss: viewing Firm One (a tap on its plate) ' + (f1 ? '' : JSON.stringify({reloaded: f1Reload, at: await p.evaluate(() => ({path: location.pathname,
+    viewing: (getSession() || {}).viewingTenantId, firmsScreen: (document.getElementById('firmsScreen') || {style: {}}).style.display,
+    workers: typeof workers === 'undefined' ? null : workers.map(w => w.id), ready: window.__dataReady, select: !!document.querySelector('[data-testid="select-bar"]'),
+    rows: document.querySelectorAll('#firmsScreenRoot [data-testid="firm-row"]').length})).catch(e => String(e))})));
   await p.evaluate(() => { switchTab('admin'); switchAdminPane('firms'); });
   await p.waitForSelector('#adminRoot [data-testid="firms-payable"]');
   await p.click('#adminRoot [data-testid="firms-payable"]');
@@ -3993,7 +4374,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(await p.evaluate(() => clients.length === 2 && clients[0].id === 'c1'), 'summary: the loaded firm\'s clients are back');
   // From another firm, as a super-admin (owner, 2026-10-26): the worker is picked from a list — the other firms' workers
   // with an ID / passport, a search on top (name or ID), five in view at a time — and fills the number sent.
-  await fetch('http://127.0.0.1:5055/transferSetup', {method: 'POST'});
+  await fetch(FN_URL + '/transferSetup', {method: 'POST'});
   await p.evaluate(() => { switchTab('workers'); });
   await p.click('#workersRoot [data-testid="workers-new-more"]');
   await p.click('[data-testid="workers-transfer"]');
@@ -4004,20 +4385,25 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return {items: [...document.querySelectorAll('[cmdk-item]')].map(i => i.innerText.replace(/\s+/g, ' ').trim()).join('|'),
       rows: list.style.maxHeight, search: !!document.querySelector('[cmdk-input]')};
   });
-  await p.fill('[cmdk-input]', '0393'); await sleep(150);
+  await p.fill('[cmdk-input]', '0393');
+  await waitFor(p, () => { const it = [...document.querySelectorAll('[cmdk-item]')]; return it.length > 0 && it.every(i => /0393/.test(i.innerText)); }, 5000);
   tp.found = await p.evaluate(() => [...document.querySelectorAll('[cmdk-item]')].map(i => i.innerText.replace(/\s+/g, ' ').trim()).join('|'));
-  await p.fill('[cmdk-input]', 'nobody-here'); await sleep(150);
-  tp.none = await p.evaluate(() => document.querySelectorAll('[cmdk-item]').length === 0);
-  await p.fill('[cmdk-input]', 'Other'); await sleep(150);
-  await p.click('[cmdk-item]:has-text("Other")'); await sleep(150);
+  await p.fill('[cmdk-input]', 'nobody-here');
+  tp.none = await waitFor(p, () => document.querySelectorAll('[cmdk-item]').length === 0, 5000);
+  await p.fill('[cmdk-input]', 'Other');
+  await p.click('[cmdk-item]:has-text("Other")');
+  await waitFor(p, () => !!document.getElementById('transferNo').value, 5000);
   tp.number = await p.evaluate(() => document.getElementById('transferNo').value);
   // the picker's list closes on the first Escape, the transfer window (a React Dialog) on the next ones
   for (let i = 0; i < 4 && await p.evaluate(() => !!document.querySelector('[data-slot="dialog-overlay"], [cmdk-list]')); i++) {
-    await p.keyboard.press('Escape'); await sleep(300);
+    // each Escape waited out by its layer gone (the list, then the window), not a fixed pause
+    await p.evaluate(() => { window.__escN = document.querySelectorAll('[data-slot="dialog-overlay"], [cmdk-list]').length; });
+    await p.keyboard.press('Escape');
+    await waitFor(p, () => document.querySelectorAll('[data-slot="dialog-overlay"], [cmdk-list]').length < window.__escN, 3000);
   }
   await p.evaluate(() => document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)));
   tp.closed = await p.evaluate(() => !document.querySelector('[data-slot="dialog-overlay"]'));
-  await fetch('http://127.0.0.1:5055/transferCleanup', {method: 'POST'});
+  await fetch(FN_URL + '/transferCleanup', {method: 'POST'});
   ok(/^Other Firm Two · 039337423$/.test(tp.items) && tp.rows === '190px' && tp.search && tp.found === tp.items && tp.none && tp.number === '039337423' && tp.closed,
     'transfer (super-admin): the other firms\' workers in a list with a search (name / ID), five rows in view, a pick fills the number ' + JSON.stringify(tp));
   // Permission templates: the super-admin's Users section lists the one set of every firm; it creates and edits them.
@@ -4082,15 +4468,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     };
     const r = {};
     try {
-      cb(disp, 'editPay').click(); await T.tick(50);
-      cb(acc, 'editPay').click(); await T.tick(50);
+      const before = [cb(disp, 'editPay').dataset.state, cb(acc, 'editPay').dataset.state];
+      cb(disp, 'editPay').click(); await T.until(() => cb(disp, 'editPay').dataset.state !== before[0], 3000);
+      cb(acc, 'editPay').click(); await T.until(() => cb(acc, 'editPay').dataset.state !== before[1] && !!q('[data-testid="rights-save-bar"]'), 3000);
       r.bar = q('[data-testid="rights-save-bar"]')?.textContent || '';
       q('[data-testid="rights-save"]').click();
       r.ended = await T.until(() => saves >= 2 && /templates saved/.test(toasts.join('|')) && /^1 templates changed/.test(q('[data-testid="rights-save-bar"]')?.textContent || '')
         && !q('[data-testid="rights-save"]').disabled && cb(disp, 'editPay')?.dataset.state === 'checked', 8000);
       r.toast = toasts.join('|');
       r.disp = cb(disp, 'editPay').dataset.state; r.acc = cb(acc, 'editPay').dataset.state;
-      q('[data-testid="rights-discard"]').click(); await T.tick(50);
+      q('[data-testid="rights-discard"]').click(); await T.until(() => !q('[data-testid="rights-save-bar"]'), 3000);
       r.undoDisp = cb(disp, 'editPay').dataset.state; r.undoAcc = cb(acc, 'editPay').dataset.state;
       r.noBar = !q('[data-testid="rights-save-bar"]');
     } finally {
@@ -4176,6 +4563,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await p.setViewportSize({width:w, height:h});
     await p.evaluate(() => { switchTab('admin'); switchAdminPane('errors'); });
     await waitFor(p, () => document.querySelectorAll('#adminRoot [data-testid="error-row"]').length >= 10);
+    // a pause kept (and below): the check is that the list stays at 10 rows — no more drawn on their own — nothing to wait for
     await sleep(1500);
     const er = await p.evaluate(() => [document.querySelectorAll('#adminRoot [data-testid="error-row"]').length, !!document.querySelector('#adminRoot [data-testid="errors-list"] [data-slot="paged-more"]')]);
     await p.evaluate(() => switchAdminPane('timings'));
@@ -4191,39 +4579,51 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const per = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     const rowsOf = kind => (ManagerBridge.admin().logs || {}).rows || [];
-    switchAdminPane('timings'); await wait(800);
+    // the pane of this kind and period loaded (its rows in, not the loading skeleton: rows null)
+    const loaded = (kind, period) => { const l = ManagerBridge.admin().logs; return !!l && l.kind === kind && l.period === period && Array.isArray(l.rows)
+      && (document.querySelector('#adminRoot [data-testid="' + kind + '"]') || {dataset: {}}).dataset.period === period; };
+    switchAdminPane('timings');
+    await T.until(() => loaded('timings', '30d') && rowsOf('timings').length >= 20 && !!document.querySelector('#adminRoot [data-testid="timing-kinds-plate"]') && !!document.querySelector('#adminRoot [data-testid="log-copy"]'), 8000);
     const opts = logPeriodOptions().map(o => o[0]);
     const cur = rowsOf('timings').length, kinds = document.querySelectorAll('#adminRoot [data-testid="timing-kind"]').length;
     const kindsPlate = document.querySelector('#adminRoot [data-testid="timing-kinds-plate"]'), plateShadow = kindsPlate ? getComputedStyle(kindsPlate).boxShadow : 'missing';
     let copied = ''; const keep = copyTextToClipboard; copyTextToClipboard = t => { copied = t; };
     document.querySelector('#adminRoot [data-testid="log-copy"]').click();
-    ManagerBridge.setLogPeriod('timings', opts[3]); await wait(1200);   // last month
+    // a past period's rows: its pane loaded — the request answered (its rows cached, rows no longer null)
+    ManagerBridge.setLogPeriod('timings', opts[3]); await T.until(() => loaded('timings', opts[3]), 8000);   // last month
     const past = rowsOf('timings').length, text = document.querySelector('#adminRoot [data-testid="timings"]').innerText, shownPeriod = document.querySelector('#adminRoot [data-testid="timings"]').dataset.period;
-    ManagerBridge.setLogPeriod('timings', '30d'); await wait(800);
-    switchAdminPane('errors'); await wait(800);
-    ManagerBridge.setLogPeriod('errors', opts[3]); await wait(1200);
+    ManagerBridge.setLogPeriod('timings', '30d'); await T.until(() => loaded('timings', '30d'), 8000);
+    switchAdminPane('errors'); await T.until(() => loaded('errors', '30d'), 8000);
+    ManagerBridge.setLogPeriod('errors', opts[3]); await T.until(() => loaded('errors', opts[3]), 8000);
     const epast = rowsOf('errors').length;
-    ManagerBridge.setLogPeriod('errors', '30d'); await wait(1200);
+    ManagerBridge.setLogPeriod('errors', '30d'); await T.until(() => loaded('errors', '30d') && rowsOf('errors').length >= 40, 8000);
     copyTextToClipboard = keep;
     return {opts: opts.length, first: opts.slice(0, 3), cur, past, shownPeriod, text: text.slice(0, 80), epast, enow: rowsOf('errors').length, kinds, plateShadow, copied: copied.slice(0, 60), copiedRows: (copied.match(/\n\n/g) || []).length};
   });
   console.log('PERIOD', JSON.stringify(per));
   ok(per.opts === 14 && per.cur >= 20 && per.past === 0 && per.shownPeriod !== '30d' && per.epast === 0 && per.enow >= 40 && per.kinds >= 1 && per.plateShadow === 'none' && /median/.test(per.copied), 'errors/timings: period picker loads one period at a time; Copy all; the kinds plate casts no shadow ' + JSON.stringify(per));
   // Reset (Timings / Errors): behind the Alert Dialog; every error and measurement is deleted, the panes show none.
-  await p.evaluate(() => switchAdminPane('timings')); await sleep(800);
+  await p.evaluate(() => switchAdminPane('timings'));
+  await waitFor(p, () => { const l = ManagerBridge.admin().logs; return !!l && l.kind === 'timings' && Array.isArray(l.rows) && !!document.querySelector('#adminRoot [data-testid="timings"] [data-testid="log-reset"]'); }, 8000);
   await p.click('#adminRoot [data-testid="log-reset"]');
   await p.waitForSelector('[data-testid="reset-logs"]');
   await p.click('[data-testid="reset-submit"]');
-  await sleep(1500);
   const rst = await p.evaluate(async () => {
-    const t = await (await fetch(API_URL + '?action=loadTimings' + gsAuthQuery())).json();
-    const e = await (await fetch(API_URL + '?action=loadErrors' + gsAuthQuery())).json();
-    return {dialogGone: !document.querySelector('[data-testid="reset-logs"]'), timings: (t.rows || []).length, errors: (e.rows || []).length, shown: ((ManagerBridge.admin().logs || {}).rows || []).length, empty: !!document.querySelector('#adminRoot [data-testid="timings-empty"]')};
+    let r;
+    for (let i = 0; i < 75; i++) {
+      const t = await (await fetch(API_URL + '?action=loadTimings' + gsAuthQuery())).json();
+      const e = await (await fetch(API_URL + '?action=loadErrors' + gsAuthQuery())).json();
+      r = {dialogGone: !document.querySelector('[data-testid="reset-logs"]'), timings: (t.rows || []).length, errors: (e.rows || []).length, shown: ((ManagerBridge.admin().logs || {}).rows || []).length, empty: !!document.querySelector('#adminRoot [data-testid="timings-empty"]')};
+      if (r.dialogGone && !r.timings && !r.errors && !r.shown && r.empty) break;
+      await T.tick(200);
+    }
+    return r;
   });
   ok(rst.dialogGone && rst.timings === 0 && rst.errors === 0 && rst.shown === 0 && rst.empty, 'timings: Reset deletes every error and measurement ' + JSON.stringify(rst));
   // Admin → Archive (documents plan N5): the super-admin's alone — the firms and their archived workers, a worker's
   // files (each opened through the `archive` function), the folder as one zip, Delete behind the Alert Dialog, the log.
-  await p.evaluate(() => { switchTab('admin'); switchAdminPane(null); }); await sleep(300);
+  await p.evaluate(() => { switchTab('admin'); switchAdminPane(null); });
+  await waitFor(p, () => !!document.querySelector('#adminRoot [data-testid="admin-tile"]') && !!document.querySelector('#adminTabs [data-k]'), 5000);
   const ar = await p.evaluate(() => ({tab: !!document.querySelector('#adminTabs [data-k="archive"]'), tile: !!document.querySelector('#adminRoot [data-testid="admin-tile"][data-k="archive"]')}));
   await p.evaluate(() => switchAdminPane('archive'));
   const AW = '#adminRoot [data-testid="archive-firm"][data-firm="Firm Gone"] [data-testid="archive-worker"][data-folder="Avi Cohen 123456782"]';
@@ -4263,8 +4663,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'Admin → Archive (super-admin): the firm\'s archived worker with its number and files, its window, a file and a signing record opened through the server, the zip, Delete behind the Alert Dialog, the log by boss ' + JSON.stringify(ar));
   // The punch cache is per firm: opening Firm Two after Firm One shows none of Firm One's punches.
   ok(await waitFor(p, () => getPunchLog().some(e => e.workerId === 'w1' || e.workerId === 'w2')), 'boss: Firm One\'s punches are in its cache');
-  await p.evaluate(() => ManagerBridge.openFirm('tenant-two'));
-  await p.waitForNavigation().catch(()=>{});
+  await reloadOf(p, () => p.evaluate(() => { ManagerBridge.openFirm('tenant-two'); }));
   ok(await waitFor(p, () => typeof workers !== 'undefined' && workers.some(w => w.id === 'w9') && getPunchLog().length >= 2, 15000), 'boss: viewing Firm Two');
   const pf = await p.evaluate(() => ({ids: getPunchLog().map(e => e.workerId), own: !!localStorage.getItem('punchLog:tenant-two'), shared: localStorage.getItem('punchLog')}));
   ok(pf.ids.every(id => id !== 'w1' && id !== 'w2') && pf.ids.includes('w9') && pf.own && !pf.shared, 'punch cache: per firm (punchLog:<firm>), no punch of the firm opened before ' + JSON.stringify(pf));
@@ -4285,13 +4684,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // ── A supplier stays in the manager app (permissions plan, stage 3): its portal's screens in the frame ──
   // The screens are the portal's React code (src/supplier/, drawn by src/manager/Portal.tsx): the checks read their DOM and the supplier function's replies.
   const supReady = () => !!document.querySelector('[data-testid="supplier-portal"][data-ready="1"]');
+  // the control: the pattern below does catch the Firestore emulator's requests — the firm's pages before reached it
+  ok(fsSeen > 0, 'supplier (control): the Firestore emulator request pattern (:' + FS + ') caught the firm pages\' requests ' + fsSeen);
   ctx = await newCtx(); p = await page(ctx);
   // Nothing reads Firestore for a supplier: every request to the Firestore emulator is counted.
-  const fsReqs = []; p.on('request', r => { if (/:8080\//.test(r.url())) fsReqs.push(r.url()); });
+  const fsReqs = []; p.on('request', r => { if (FS_RE.test(r.url())) fsReqs.push(r.url()); });
   await login(p, BASE + 'schedule-manager.html', 'sup1', 'sup-pass-11');
   ok(await waitFor(p, () => /schedule-manager/.test(location.pathname) && !!document.querySelector('[data-testid="supplier-portal"][data-ready="1"]'), 15000), 'supplier: a login on the main site stays in the manager app, its portal screens drawn');
+  // negative: 1.5 s more with the portal drawn — not one Firestore request is sent meanwhile (no condition can stand for "none")
   await sleep(1500);
-  const sm = await p.evaluate(() => ({role: (getSession() || {}).role, workers: typeof workers === 'undefined' ? -1 : workers.length,
+  const sm =await p.evaluate(() => ({role: (getSession() || {}).role, workers: typeof workers === 'undefined' ? -1 : workers.length,
     tabs: [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim()).join()}));
   ok(sm.role === 'supplier' && sm.workers === 0 && sm.tabs === 'Today,Workers,Commission,Hours' && fsReqs.length === 0,
     'supplier: the same frame with its own tabs (Today, Workers, Commission, Hours), no firm data loaded, not one Firestore request ' + JSON.stringify({sm, fs: fsReqs.slice(0, 3)}));
@@ -4305,17 +4707,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.route(/cloudfunctions\.net\/supplier$/, async r => {
     if (r.request().method() === 'OPTIONS') return r.fallback();
     const h = r.request().headers(), body = r.request().postData() || '{}';
-    const res = await fetch('http://127.0.0.1:5055/supplier', {method:'POST', body, headers: h.authorization ? {Authorization: h.authorization} : {}});
+    const res = await fetch(FN_URL + '/supplier', {method:'POST', body, headers: h.authorization ? {Authorization: h.authorization} : {}});
     let text = await res.text();
     supReplies.push({action: JSON.parse(body).action, text});
     if (supTweak && JSON.parse(body).action === 'loadSchedule') { const j = JSON.parse(text); supTweak(j); text = JSON.stringify(j); }
     return r.fulfill({status: res.status, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: text});
   });
   await login(p, BASE + 'supplier-portal.html', 'sup1', 'sup-pass-11');
-  await p.waitForNavigation().catch(()=>{});
   ok(await waitFor(p, supReady, 15000), 'supplier: the portal loads');
   // the frame's side menu: Today (the dashboard), Workers, Commission (its hours and pay), Hours (the review)
-  const tabTo = async label => { await p.click(`[data-testid="shell-menu"] button:has-text("${label}")`); await sleep(250); };
+  // the tab is on (its menu button the current page) and the portal drawn again — not a fixed pause
+  const tabTo = async label => { await p.click(`[data-testid="shell-menu"] button:has-text("${label}")`);
+    await p.waitForFunction(l => [...document.querySelectorAll('[data-testid="shell-menu"] button[aria-current="page"]')].some(b => b.innerText.includes(l))
+      && !!document.querySelector('[data-testid="supplier-portal"][data-ready="1"]'), label, {timeout: 5000}).catch(() => {}); };
   const sched = () => JSON.parse((supReplies.filter(x => x.action === 'loadSchedule').pop() || {text: '{}'}).text);
   const s0 = sched();
   ok((s0.workers || []).length === 1 && s0.workers[0].name === 'Avi Cohen' && !('token' in s0.workers[0]) && !['docUrl', 'docFileId', 'sigFileId', 'scanPages', 'assetsFileId', 'docs'].some(k => k in s0.workers[0]) && s0.workers[0].hourlyRate === 50 && s0.showPay === true
@@ -4354,8 +4758,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // A row without times is outlined and explained, nothing is sent; with times it is sent and listed as pending.
   await p.click('[data-testid="send-hours"] button:has-text("Add shift")');
   const nSubmit = () => supReplies.filter(x => x.action === 'supplierSubmitHours').length;
-  await p.click('[data-testid="send-hours-btn"]'); await sleep(300);
-  const bad = {outlined: await p.evaluate(() => !!document.querySelector('[data-send-row][data-bad="1"]')), sent: nSubmit()};
+  await p.click('[data-testid="send-hours-btn"]');
+  await p.waitForSelector('[data-send-row][data-bad="1"]', {timeout: 5000}).catch(() => {});
+  const bad ={outlined: await p.evaluate(() => !!document.querySelector('[data-send-row][data-bad="1"]')), sent: nSubmit()};
   await p.fill('[data-send-row] input[aria-label="In"]', '09:00'); await p.fill('[data-send-row] input[aria-label="Out"]', '13:00');
   await p.click('[data-testid="send-hours-btn"]');
   const today = await p.evaluate(() => new Date().toLocaleDateString('en-GB'));
@@ -4373,8 +4778,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click(plateOf('w1') + ' .og-plate b');
   await p.waitForSelector('[data-testid="worker-form"]');
   const s_ed = await p.evaluate(() => ({secs: [...document.querySelectorAll('[data-testid="worker-form"] [data-slot="accordion-trigger"]')].map(t => t.innerText.split('\n')[0].trim()).join(), kind: document.querySelector('[data-testid="window"]').dataset.kind}));
-  await p.fill('[data-field="docGiven"]', ''); await p.click('[data-testid="worker-save"]'); await sleep(200);
-  const req = await p.evaluate(() => (document.querySelector('[data-testid="worker-form"] [data-slot="form-message"]') || {}).innerText || '');
+  await p.fill('[data-field="docGiven"]', ''); await p.click('[data-testid="worker-save"]');
+  await p.waitForFunction(() => !!((document.querySelector('[data-testid="worker-form"] [data-slot="form-message"]') || {}).innerText || ''), null, {timeout: 5000}).catch(() => {});
+  const req =await p.evaluate(() => (document.querySelector('[data-testid="worker-form"] [data-slot="form-message"]') || {}).innerText || '');
   await p.fill('[data-field="docGiven"]', 'Avi'); await p.fill('[data-field="phone"]', '0509');
   await p.click('[data-testid="worker-save"]');
   ok(await waitFor(p, () => !document.querySelector('[data-testid="worker-form"]') && /0509/.test((document.querySelector('[data-worker-id="w1"]') || {}).innerText || ''), 10000)
@@ -4397,29 +4803,37 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const idOf = n => p.evaluate(n => { const e = [...document.querySelectorAll('[data-worker-id]')].find(e => e.innerText.includes(n + ' Temp')); return e ? e.dataset.workerId : ''; }, n);
   const [wt1, wt2, wt3] = [await idOf('Tmpa'), await idOf('Tmpb'), await idOf('Tmpc')];
   const nb = await p.evaluate(id => !!document.querySelector(`[data-worker-id="${id}"] [data-testid="new-badge"]`), wt1);
+  // the three saves' "Saved" toasts stand at the bottom centre, over the Undo snack's button: they go first (their
+  // own few seconds), so the snack's 5 s are not spent behind them
+  const toastsGone = await p.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), null, {timeout: 15000}).then(() => true, () => false);
   await p.click(plateOf(wt1) + ' button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
-  const spl = {menu: await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim()).join()), nb};
-  await p.click('[role="menuitem"]:has-text("Delete")'); await sleep(400);
-  spl.noWindow = !(await p.$('[data-testid="window"]'));
+  const spl = {menu: await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim()).join()), nb, toastsGone};
+  await p.click('[role="menuitem"]:has-text("Delete")');
+  await p.waitForFunction(id => !document.querySelector(`[data-worker-id="${id}"]`) && !!document.querySelector('[data-testid="undo-snack"]'), wt1, {timeout: 5000}).catch(() => {});
+  spl.noWindow =!(await p.$('[data-testid="window"]'));
   spl.gone = !(await p.$(plateOf(wt1))); spl.snack = await p.evaluate(() => (document.querySelector('[data-testid="undo-snack"]') || {}).innerText || '');
-  await p.click('[data-testid="undo-snack"] .og-snack-u'); await sleep(400);
-  spl.back = !!(await p.$(plateOf(wt1)));
-  await sleep(5300);
+  await p.click('[data-testid="undo-snack"] .og-snack-u');
+  await p.waitForSelector(plateOf(wt1), {timeout: 5000}).catch(() => {});
+  spl.back =!!(await p.$(plateOf(wt1)));
+  // negative: the snack's 5 s run out on the page's clock, then nothing within 600 ms — Undo took the delete back
+  await p.clock.fastForward(5100); await sleep(600);
   spl.noDelete = !supReplies.some(x => x.action === 'supplierDeleteWorker');
-  ok(spl.menu === 'Edit,Delete' && spl.nb && spl.noWindow && spl.gone && /Tmpa Temp deleted/.test(spl.snack) && spl.back && spl.noDelete, 'supplier lists: a NEW badge; ⋮ Edit / Delete; Delete (no window opens) → Undo snack; Undo keeps the worker ' + JSON.stringify(spl));
+  ok(spl.menu === 'Edit,Delete' && spl.nb && spl.toastsGone && spl.noWindow && spl.gone && /Tmpa Temp deleted/.test(spl.snack) && spl.back && spl.noDelete, 'supplier lists: a NEW badge; ⋮ Edit / Delete; Delete (no window opens) → Undo snack; Undo keeps the worker ' + JSON.stringify(spl));
   await p.click('[data-testid="workers"] button:has-text("Select")');
   await p.click(plateOf(wt2) + ' .og-plate b'); await p.click(plateOf(wt3) + ' .og-plate b');
   const s_sel = {count: await p.evaluate(() => document.querySelector('[data-testid="select-bar"] b').innerText.trim()), noEditor: !(await p.$('[data-testid="worker-form"]'))};
-  await p.click('[data-testid="select-bar"] button:has-text("Delete")'); await sleep(300);
+  await p.click('[data-testid="select-bar"] button:has-text("Delete")');
+  await p.waitForFunction(() => !document.querySelector('[data-testid="select-bar"]') && !!document.querySelector('[data-testid="undo-snack"]'), null, {timeout: 5000}).catch(() => {});
   s_sel.barGone = !(await p.$('[data-testid="select-bar"]')); s_sel.snack = await p.evaluate(() => (document.querySelector('[data-testid="undo-snack"]') || {}).innerText || '');
   s_sel.notYet = supReplies.filter(x => x.action === 'supplierDeleteWorker').length === 0;
-  await sleep(5600);
-  for (let i = 0; i < 40 && supReplies.filter(x => x.action === 'supplierDeleteWorker').length < 2; i++) await sleep(150);
+  await p.clock.fastForward(5100);
+  for (let i = 0; i < 100 && supReplies.filter(x => x.action === 'supplierDeleteWorker').length < 2; i++) await sleep(150);
   await p.reload(); await waitFor(p, supReady, 15000); await tabTo('Workers');
   s_sel.deleted = !(await p.$(plateOf(wt2))) && !(await p.$(plateOf(wt3))) && !!(await p.$(plateOf(wt1)));
   ok(s_sel.count === '2 selected' && s_sel.noEditor && s_sel.barGone && /2 workers deleted/.test(s_sel.snack) && s_sel.notYet && s_sel.deleted, 'supplier lists: Select two, Delete → Undo snack, deleted on the server only after 5 s ' + JSON.stringify(s_sel));
   await p.click(plateOf(wt1) + ' button[aria-label="Actions"]'); await p.click('[role="menuitem"]:has-text("Delete")');
-  await sleep(5600); for (let i = 0; i < 40 && supReplies.filter(x => x.action === 'supplierDeleteWorker').length < 3; i++) await sleep(150);
+  await p.waitForSelector('[data-testid="undo-snack"]');
+  await p.clock.fastForward(5100); for (let i = 0; i < 100 && supReplies.filter(x => x.action === 'supplierDeleteWorker').length < 3; i++) await sleep(150);
   // Hours approval tab (hours ticks hours, approve, export): only its own workers; no dispute / fix; the month approved at once.
   await tabTo('Hours');
   const hrvReadyS = () => !!document.querySelector('[data-testid="hours-review"][data-ready="1"]') && document.querySelectorAll('[data-day-key]').length >= 1;
@@ -4428,7 +4842,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click(`[data-day-key="${sKey}"] button[aria-label="Actions"]`); await p.waitForSelector('[role="menuitem"]');
   const s_sr = {acts: await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim()).join()),
     names: await p.evaluate(() => [...document.querySelectorAll('[data-testid="hours-review"] [data-slot="section"] .og-label > span:first-child')].map(b => b.textContent).join())};
-  await p.keyboard.press('Escape'); await sleep(150);
+  await p.keyboard.press('Escape');
+  await p.waitForFunction(() => !document.querySelector('[role="menuitem"]'), null, {timeout: 5000}).catch(() => {});
   await p.click('[data-testid="approve-month"]'); await p.click('[data-testid="approve-month-ok"]');
   await waitFor(p, () => /Every day approved/.test((document.querySelector('[data-testid="hours-status"]') || {}).innerText || ''), 10000);
   s_sr.status = await p.evaluate(() => document.querySelector('[data-testid="hours-status"]').innerText);
@@ -4457,15 +4872,19 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   stl.dark = await p.evaluate(() => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark');
   ok(stl.look === 'light' && stl.stored === 'light' && stl.kept && stl.dark, 'supplier: the account menu\'s theme switch turns the light theme on (kept after a reload) and back to Dark ' + JSON.stringify(stl));
   // A phone: the bottom bar; the pay table becomes plates; the worker window opens from the bottom.
-  await p.setViewportSize({width: 390, height: 844}); await sleep(300);
-  await p.click('nav.og-bar button:has-text("Commission")').catch(() => {}); await sleep(300);
+  await p.setViewportSize({width: 390, height: 844});
+  await p.waitForSelector('nav.og-bar button:has-text("Commission")', {timeout: 5000}).catch(() => {});
+  await p.click('nav.og-bar button:has-text("Commission")').catch(() => {});
+  await p.waitForFunction(() => !!document.querySelector('[data-testid="pay-table"] [data-slot="data-table"][data-kind="cards"]') && !!document.querySelector('[data-pay-row="w1"]'), null, {timeout: 5000}).catch(() => {});
   const s_ph = {cards: await p.evaluate(() => !!document.querySelector('[data-testid="pay-table"] [data-slot="data-table"][data-kind="cards"]')),
     plate: await p.evaluate(() => ((document.querySelector('[data-pay-row="w1"]') || {}).innerText || '').replace(/\s+/g, ' '))};
-  await p.click('nav.og-bar button:has-text("Workers")').catch(() => {}); await sleep(300);
+  await p.click('nav.og-bar button:has-text("Workers")').catch(() => {});
+  await p.waitForSelector(plateOf('w1') + ' .og-plate b', {timeout: 5000}).catch(() => {});
   await p.click(plateOf('w1') + ' .og-plate b'); await p.waitForSelector('[data-testid="worker-form"]');
   s_ph.sheet = await p.evaluate(() => document.querySelector('[data-testid="window"]').dataset.kind);
   await p.screenshot({path: SP + '/supplier-portal-phone.png'}).catch(()=>{});
-  await p.keyboard.press('Escape'); await sleep(300);
+  await p.keyboard.press('Escape');
+  await p.waitForFunction(() => !document.querySelector('[data-testid="worker-form"]'), null, {timeout: 5000}).catch(() => {});
   await p.setViewportSize({width: 1280, height: 720});
   ok(s_ph.cards && /Avi Cohen 8\.0h · 1 day · ₪50\/h · Pay ₪400 ₪40/.test(s_ph.plate) && s_ph.sheet === 'sheet', 'supplier portal: on a phone the pay table is plates and a window opens from the bottom ' + JSON.stringify(s_ph));
   // The account menu: the name, "Supplier", Sign out.
@@ -4489,13 +4908,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const stateOf = key => p.evaluate(k => { const d = document.querySelector(`[data-day-key="${k}"]`); return d ? d.dataset.state : 'none'; }, key);
   const waitState = async (key, st) => { for (let i = 0; i < 60 && (await stateOf(key)) !== st; i++) await sleep(150); return stateOf(key); };
   const menuOf = async key => { await p.click(dayOf(key) + ' button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]'); return p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim())); };
-  const pick = async label => { await p.click(`[role="menuitem"]:has-text("${label}")`); await sleep(200); };
-  const tapOutside = async () => { await p.mouse.click(8, 400); await sleep(300); };
+  // the menu closed / the window gone before the next step, not a fixed pause
+  const pick = async label => { await p.click(`[role="menuitem"]:has-text("${label}")`);
+    await p.waitForFunction(() => !document.querySelector('[role="menuitem"]'), null, {timeout: 5000}).catch(() => {}); };
+  const tapOutside = async () => { await p.mouse.click(8, 400);
+    await p.waitForFunction(() => !document.querySelector('[data-testid="window"]'), null, {timeout: 5000}).catch(() => {}); };
   const cp = await p.evaluate(() => ({text: document.querySelector('[data-testid="client-portal"]').innerText, workers: [...document.querySelectorAll('[data-slot="section"] .og-label > span:first-child')].map(b => b.textContent),
     inApp: /schedule-manager/.test(location.pathname), workersLoaded: typeof workers === 'undefined' ? -1 : workers.length,
     tabs: [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim()).join(), plate: !!document.querySelector('[data-day-key] .og-plate')}));
   const avi = await p.evaluate(() => [...document.querySelectorAll('[data-day-key]')].map(d => d.dataset.dayKey).find(k => k.startsWith('w1|')));
-  const acts = await menuOf(avi); await p.keyboard.press('Escape'); await sleep(150);
+  const acts = await menuOf(avi); await p.keyboard.press('Escape');
+  await p.waitForFunction(() => !document.querySelector('[role="menuitem"]'), null, {timeout: 5000}).catch(() => {});
   ok(cp.workers.includes('Avi Cohen') && acts.join() === 'Approve this day,Dispute this day,Propose a fix' && hoursReplies.length >= 1 && !/₪|Agency|hourlyRate|billRate|gpsAccuracy|"dist"|tok-|supplier|docUrl|docFileId|sigFileId|scanPages|\/form101\/|\/signature\/|0501/i.test(cp.text + hoursReplies.join('')),
     'client: only hours of its workers, per-day approve / dispute / fix under ⋮ — no money, supplier, GPS, files or tokens ' + JSON.stringify({workers: cp.workers, acts, replies: hoursReplies.length}));
   ok(cp.inApp && cp.workersLoaded === 0 && cp.tabs === 'Hours' && /Site B/.test(cp.text) && cp.plate, 'client: in the manager app with one tab, Hours (its client named on top), no firm data, days as plates ' + JSON.stringify({inApp: cp.inApp, w: cp.workersLoaded, tabs: cp.tabs, plate: cp.plate}));
@@ -4510,12 +4933,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // The owner sees it in Accounting → Hours approvals (This Month), not changed (the same lines).
   const octx = await newCtx(); const q = await page(octx);
   await login(q, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-  await q.waitForNavigation().catch(()=>{});
   await waitFor(q, () => typeof workers !== 'undefined' && workers.length === 2);
   // Admin → Archive is the super-admin's alone: no tab, no tile for a firm's owner, and the function refuses its token.
   const noArc = await q.evaluate(async () => {
-    switchTab('admin'); switchAdminPane(null); await T.tick(300);
-    const tok = await (await loadFirestoreBackend()).idToken();
+    // the Admin tab's tiles drawn (the owner has some), so the archive tile's absence below is read on a drawn tab
+    switchTab('admin'); switchAdminPane(null); await T.until(() => document.querySelector('#adminRoot [data-testid="admin-tile"]'), 5000);
+    const tok =await (await loadFirestoreBackend()).idToken();
     const r = await fetch('https://europe-west3-schedule-odinson.cloudfunctions.net/archive', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok}, body: JSON.stringify({action: 'list'})});
     return {tab: !!document.querySelector('#adminTabs [data-k="archive"]'), tile: !!document.querySelector('#adminRoot [data-testid="admin-tile"][data-k="archive"]'),
       status: r.status, error: (await r.json()).error, opened: (switchAdminPane('archive'), __adminPane)};
@@ -4525,7 +4948,10 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // Accounting → Approvals (React): opening the tab reads the month's documents afresh.
   const appr = async (until) => q.evaluate(async until => { switchTab('dashboard'); switchTab('accounting'); await ManagerBridge.setPeriod('month'); setAccTab('approvals');
     const t = () => (document.querySelector('#accountingRoot [data-testid=hour-approvals]') || {}).innerText || '';
-    await T.until(() => t() && (!until || new RegExp(until).test(t())), 8000); await T.tick(200); const text = t(); setAccTab('salary'); return text; }, until);
+    await T.until(() => t() && (!until || new RegExp(until).test(t())), 8000);
+    // the rest of the list drawn: the text read once it stays the same for 100 ms (at most 2 s), not after a fixed pause
+    for (let a = t(), i = 0; i < 20; i++) { await T.tick(100); const n = t(); if (n === a) break; a = n; }
+    const text = t(); setAccTab('salary'); return text; }, until);
   const oa = await appr('approved');
   ok(/Site B/.test(oa) && /Client/.test(oa) && /1 of \d days approved/.test(oa) && !/Changed after approval/.test(oa), 'owner: the client\'s approval in Accounting, not "changed" ' + JSON.stringify(oa));
   // The client disputes the day (the window sends on a tap outside); the owner sees the comment.
@@ -4608,34 +5034,48 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const lsPop = await q.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(b => b.innerText.trim()).join());
   let delCalls = 0; await q.exposeFunction('__countDel', () => { delCalls++; });
   await q.evaluate(() => { const f = window.fetch; window.__fetchKeep = f; window.fetch = (u, o) => { if(o && /"deleteUser"/.test(o.body)) window.__countDel(); return f(u, o); }; });
-  await q.click('[role="menuitem"]:has-text("Delete")'); await sleep(400);
+  await q.click('[role="menuitem"]:has-text("Delete")');
+  await q.waitForFunction(uid => !document.querySelector('#adminRoot [data-testid="user-row"][data-uid="' + uid + '"]') && !!document.querySelector('[data-testid="undo-snack"]'), lsA.uid, {timeout: 5000}).catch(() => {});
   const ls = await q.evaluate(async ({sel, uid}) => {
     const r = {gone: !document.querySelector('#adminRoot [data-testid="user-row"][data-uid="' + uid + '"]'), snack: !!document.querySelector('[data-testid="undo-snack"]')};
-    document.querySelector('[data-testid="undo-snack"] .og-snack-u').click(); await T.tick(400);
-    r.back = !!document.querySelector(sel) && !document.querySelector('[data-testid="undo-snack"]');
+    document.querySelector('[data-testid="undo-snack"] .og-snack-u').click();
+    await T.until(() => !!document.querySelector(sel) && !document.querySelector('[data-testid="undo-snack"]'), 5000);
+    r.back =!!document.querySelector(sel) && !document.querySelector('[data-testid="undo-snack"]');
     window.fetch = window.__fetchKeep;
-    document.querySelector('#adminRoot [data-testid="users-select"] button').click(); await T.tick(50);
+    document.querySelector('#adminRoot [data-testid="users-select"] button').click();
+    await T.until(() => document.querySelector('#adminRoot .og-box'), 3000);
     const rows = [...document.querySelectorAll('#adminRoot [data-testid="user-row"]')];
     r.n = rows.length; r.ownerNoBox = !rows[0].querySelector('.og-box') && rows.slice(1).every(x => !!x.querySelector('.og-box'));
     const selBtn = document.querySelector('#adminRoot [data-testid="users-select"] button');
     r.allLabel = selBtn.textContent.trim();
-    selBtn.click(); await T.tick(50);
+    selBtn.click();
+    await T.until(() => document.querySelector('[data-testid="select-bar"] b') && selBtn.textContent.trim() !== r.allLabel, 3000);
     r.all = document.querySelector('[data-testid="select-bar"] b').innerText.trim();
     r.noneLabel = selBtn.textContent.trim();
-    T.tap(document.querySelector(sel)); await T.tick(50);
+    T.tap(document.querySelector(sel));
+    await T.until(() => ((document.querySelector('[data-testid="select-bar"] b') || {}).innerText || '').trim() !== r.all, 3000);
     r.unpicked = document.querySelector('[data-testid="select-bar"] b').innerText.trim() === (r.n - 2) + ' selected' && !document.getElementById('userFormOverlay').classList.contains('open');
-    [...document.querySelectorAll('[data-testid="select-bar"] button')].pop().click(); await T.tick(50);
+    [...document.querySelectorAll('[data-testid="select-bar"] button')].pop().click();
+    await T.until(() => !document.querySelector('[data-testid="select-bar"]') && !document.querySelector('#adminRoot .og-box'), 3000);
     r.ended = !document.querySelector('[data-testid="select-bar"]') && !document.querySelector('#adminRoot .og-box');
     return r;
   }, {sel: clientRow, uid: lsA.uid});
   ok(lsA.plate && lsPop === 'Edit,Delete' && ls.gone && ls.snack && ls.back && delCalls === 0, 'lists: a plate per user; ⋮ opens Edit / Delete; Delete takes it behind the Undo snack, Undo brings it back ' + JSON.stringify({lsPop, ls, delCalls}));
   ok(ls.ownerNoBox && ls.allLabel === 'Select all' && ls.all === (ls.n - 1) + ' selected' && ls.noneLabel === 'Select none' && ls.unpicked && ls.ended, 'lists: Select — boxes (none for the owner), the same button reads Select all and ticks them all, a tap unticks, ✕ ends ' + JSON.stringify(ls));
   // The user form: the template picked says the role and shows its flat ticks read-only; "Only own workers" locked on for a supplier and a client.
-  await q.evaluate(async () => { openCreateUserForm(); await T.tick(100); document.querySelector('#userFormModal [data-sec="sections"] [data-slot="accordion-trigger"]').click(); await T.tick(50); });
+  await q.evaluate(async () => { openCreateUserForm();
+    const trig = () => document.querySelector('#userFormModal [data-sec="sections"] [data-slot="accordion-trigger"]');
+    await T.until(trig, 5000);
+    const was = trig().dataset.state; trig().click(); await T.until(() => trig().dataset.state !== was, 3000); });
+  // the template picked: the list closed and the window's role the template's (its rights drawn with it)
+  const roleOf = {accountant: 'staff', hr: 'hr', supplier: 'supplier', client: 'client'};
+  const templatePicked = tid => q.waitForFunction(role => !document.querySelector('[role="option"]')
+    && (document.querySelector('#userFormModal [data-testid="user-window"]') || {dataset: {}}).dataset.role === role
+    && !!document.querySelector('#userFormModal [data-testid="rights-tabs"] [data-k][data-state="checked"]'), roleOf[tid], {timeout: 5000}).catch(() => {});
   const uf = {};
   for (const tid of ['accountant', 'hr', 'supplier', 'client']) {
-    await q.click('#userFormModal [data-testid="user-template"]'); await q.click('[role="option"][data-tid="' + tid + '"]'); await sleep(150);
-    uf[tid] = await q.evaluate(() => {
+    await q.click('#userFormModal [data-testid="user-template"]'); await q.click('[role="option"][data-tid="' + tid + '"]'); await templatePicked(tid);
+    uf[tid] =await q.evaluate(() => {
       const tiles = id => [...document.querySelectorAll('#userFormModal [data-testid="' + id + '"] [data-k]')].filter(x => x.getAttribute('data-state') === 'checked').map(x => x.dataset.k).join(',');
       const own = document.querySelector('#userFormModal button[data-testid="rights-own"]');
       return {role: document.querySelector('#userFormModal [data-testid="user-window"]').dataset.role, tabs: tiles('rights-tabs'), shown: tiles('rights-shown'),
@@ -4648,14 +5088,18 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       && uf.supplier.role === 'supplier' && uf.supplier.locked && uf.supplier.supplier && uf.supplier.tabs === 'today,workers,commission,hours'
       && uf.client.role === 'client' && uf.client.locked && uf.client.client && uf.client.tabs === 'hours' && uf.client.shown === '',
     'user form: the template picked sets the role and shows its flat ticks read-only ' + JSON.stringify(uf));
+  // a settle for the screenshot only (no check reads it)
   await sleep(150);
   await (await q.$('#userFormOverlay .modal')).screenshot({path: SP + '/user-form-supplier.png'}).catch(()=>{});
   // On a phone the window stays inside the screen: a long Rights summary truncates instead of widening it.
-  await q.click('#userFormModal [data-testid="user-template"]'); await q.click('[role="option"][data-tid="supplier"]'); await sleep(150);
+  await q.click('#userFormModal [data-testid="user-template"]'); await q.click('[role="option"][data-tid="supplier"]'); await templatePicked('supplier');
   const vp0 = q.viewportSize();
-  await q.setViewportSize({width: 360, height: 800}); await sleep(300);
+  await q.setViewportSize({width: 360, height: 800});
+  // the window laid out for the phone's width before it is measured
+  await q.waitForFunction(() => innerWidth === 360 && document.querySelector('#userFormModal [data-testid="user-window"]').getBoundingClientRect().width <= 360, null, {timeout: 5000}).catch(() => {});
   const ufw = await q.evaluate(() => { const w = document.querySelector('#userFormModal [data-testid="user-window"]'); return {sw: w.scrollWidth, cw: w.clientWidth}; });
-  await q.setViewportSize(vp0); await sleep(150);
+  await q.setViewportSize(vp0);
+  await q.waitForFunction(w => innerWidth === w, vp0.width, {timeout: 5000}).catch(() => {});
   ok(ufw.sw <= ufw.cw, 'user form: on a phone the window is no wider than the screen ' + JSON.stringify(ufw));
   await q.evaluate(() => closeModal('userFormOverlay'));
   // A kept login opens the portal at once: the login screen never shows on a reload.
@@ -4687,12 +5131,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const menu = await p.evaluate(() => ({text: document.querySelector('[data-testid="account-menu"]').innerText, lang: !document.querySelector('[data-testid="account-menu"] [data-testid="lang-btn"]') && !!document.querySelector('header [data-testid="lang-btn"] + [data-testid="account-btn"]')}));
   ok(menu.lang && /Site B manager/.test(menu.text) && /client/i.test(menu.text) && /Sign out/.test(menu.text), 'client: the account menu holds the person\'s name, the role and Sign out, the Language button beside it ' + JSON.stringify(menu));
   // A phone: the dispute window opens from the bottom (a sheet).
-  await p.keyboard.press('Escape'); await p.setViewportSize({width: 390, height: 800}); await sleep(300);
+  await p.keyboard.press('Escape'); await p.setViewportSize({width: 390, height: 800});
+  await p.waitForFunction(() => innerWidth === 390 && !document.querySelector('[data-testid="account-menu"]'), null, {timeout: 5000}).catch(() => {});
   const k2 = await p.evaluate(() => [...document.querySelectorAll('[data-day-key]')].map(d => d.dataset.dayKey).find(k => k.startsWith('w1|')));
   await menuOf(k2); await pick('Dispute this day'); await p.waitForSelector('[data-testid="dispute-text"]');
   const sheet = await p.evaluate(() => document.querySelector('[data-testid="window"]').dataset.kind);
   await p.screenshot({path: SP + '/client-portal-phone-dispute.png'}).catch(()=>{});
-  await p.keyboard.press('Escape'); await sleep(300); await p.setViewportSize({width: 1280, height: 720});
+  await p.keyboard.press('Escape');
+  await p.waitForFunction(() => !document.querySelector('[data-testid="window"]'), null, {timeout: 5000}).catch(() => {});
+  await p.setViewportSize({width: 1280, height: 720});
   ok(sheet === 'sheet', 'client portal: on a phone a window opens from the bottom ' + sheet);
   await p.click('[data-testid="account-btn"]'); await p.waitForSelector('[data-testid="account-menu"]');
   await p.click('[role="menuitem"]:has-text("Sign out")');
@@ -4734,7 +5181,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const body = r.request().postData() || '{}', action = JSON.parse(body).action;
     if (saveHang && action === 'savePunch') { await saveHang; return r.abort().catch(() => {}); }
     if (loadDelay && action === 'load') await sleep(loadDelay);
-    const res = await fetch('http://127.0.0.1:5055/punch', {method: 'POST', body});
+    const res = await fetch(FN_URL + '/punch', {method: 'POST', body});
     let text = await res.text();
     punchReplies.push({action, text});
     if (punchTweak && action === 'load') { const j = JSON.parse(text); punchTweak(j); text = JSON.stringify(j); }
@@ -4742,6 +5189,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     return r.fulfill({status: res.status, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: text});
   });
   const punchReady = () => { const s = document.getElementById('screenPunch'), b = document.getElementById('bigPunchBtn'); return !!s && !s.classList.contains('hidden') && !!b && (b.dataset.state === 'in' || b.dataset.state === 'out'); };
+  // every sheet (My Schedule, My Hours) closed — what a check waits for after Escape, not a fixed pause
+  const sheetsClosed = () => ['screenSchedule', 'screenHours'].every(id => { const e = document.getElementById(id); return !e || e.classList.contains('hidden'); });
   const before = (await srv('/punches')).n;
   await p.goto(BASE + 'worker-punch.html?t=tok-avi');
   ok(await waitFor(p, punchReady, 15000), 'punch: link verified, on site');
@@ -4755,6 +5204,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     'punch: the manifest is a built file with absolute paths and an id; its icons and start page load ' + JSON.stringify(mfc));
   // Hold to punch: a short press rolls back and sends nothing; about a second punches.
   const pbb = await (await p.$('#bigPunchBtn')).boundingBox(), cx = pbb.x + pbb.width / 2, cy = pbb.y + pbb.height / 2;
+  // the presses are held for a set time on purpose (that is what is tested); after the short one, a negative: nothing
+  // is punched within 600 ms
   await p.mouse.move(cx, cy); await p.mouse.down(); await sleep(300); await p.mouse.up(); await sleep(600);
   const shortPress = await p.evaluate(() => ({log: JSON.parse(localStorage.getItem('punchLog') || '[]').length, result: document.getElementById('punchResult').textContent}));
   await p.mouse.down(); await sleep(1300); await p.mouse.up();
@@ -4764,7 +5215,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(tiles.next !== '—' && /Avi/.test(tiles.greet) && /gic/.test(tiles.greet), 'punch: greeting with the first name and its icon; My Schedule tile shows the next shift ' + JSON.stringify(tiles));
   ok(await waitFor(p, () => /14°/.test(document.getElementById('punchGreeting').textContent) && !!document.querySelector('#punchGreeting svg.gic .drop')), 'punch: the greeting shows the weather at the worker\'s site — the rain icon and 14°');
   ok(await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'out', 5000), 'punch: after punching in the button offers Punch out');
-  await sleep(1500);
+  // the punch read back on the server; a moment more, so a second copy of it would be counted too
+  await untilSrv('/punches', a => a.n >= before + 1);
+  await sleep(300);
   const after = await srv('/punches');
   ok(after.n === before + 1, 'punch: saved through the punch function (' + before + ' → ' + after.n + ')');
   ok(!after.days.includes(null), 'punch: the new punch has a day');
@@ -4778,14 +5231,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.click('[data-testid="tile-hours"]');
   const gone = await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'in', 8000);
   monthTweak = null;
-  await p.keyboard.press('Escape'); await sleep(400);
-  ok(gone, 'punch: a server punch missing from a newer myMonth reply no longer decides the button (Punch in)');
+  await p.keyboard.press('Escape'); await waitFor(p, sheetsClosed, 5000);
+  ok(gone,'punch: a server punch missing from a newer myMonth reply no longer decides the button (Punch in)');
   await p.evaluate(l => { if (l) localStorage.setItem('punchLog', l); }, keptLog);
   const load0 = JSON.parse((punchReplies.find(x => x.action === 'load') || {text: '{}'}).text);
   await p.click('[data-testid="tile-schedule"]');
   await waitFor(p, () => !document.getElementById('screenSchedule').classList.contains('hidden'));
-  await sleep(1200);
-  const ms = await p.evaluate(() => ({shown: !document.getElementById('screenSchedule').classList.contains('hidden'), days: document.querySelectorAll('#scheduleContent .sched-cell').length, empty: /No shifts planned yet/.test(document.getElementById('scheduleContent').innerText)}));
+  // the week drawn (its cells, or the empty line), not a fixed pause
+  await waitFor(p, () => document.querySelectorAll('#scheduleContent .sched-cell').length >= 35 || /No shifts planned yet/.test(document.getElementById('scheduleContent').innerText), 8000);
+  const ms =await p.evaluate(() => ({shown: !document.getElementById('screenSchedule').classList.contains('hidden'), days: document.querySelectorAll('#scheduleContent .sched-cell').length, empty: /No shifts planned yet/.test(document.getElementById('scheduleContent').innerText)}));
   ms.n = (load0.workers || []).length; ms.sched = (load0.workers || [{}])[0] && 'schedule' in load0.workers[0];
   ok(ms.shown && (ms.days >= 35 || ms.empty) && ms.n === 1 && ms.sched, 'punch: My Schedule shows the worker\'s own week ' + JSON.stringify(ms));
   // The sheet has no ✕ Close: a swipe down from its top closes it (stage 13).
@@ -4793,31 +5247,36 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const s = document.getElementById('screenSchedule'), r = {noClose: !/Close/.test(s.querySelector('.top-bar').innerText), grab: !!s.querySelector('.sheet-grab')};
     const t = (type, dy) => { const tp = new Touch({identifier: 1, target: s, clientX: 100, clientY: 120 + dy}); s.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [tp], changedTouches: [tp]})); };
     t('touchstart', 0); for(let d = 10; d <= 200; d += 20) t('touchmove', d); t('touchend', 200);
-    await new Promise(res => setTimeout(res, 400)); r.closed = s.classList.contains('hidden') && !document.getElementById('screenPunch').classList.contains('hidden'); return r; });
+    for (let i = 0; i < 40 && !s.classList.contains('hidden'); i++) await new Promise(res => setTimeout(res, 100)); // closed (at most 4 s)
+    r.closed = s.classList.contains('hidden') && !document.getElementById('screenPunch').classList.contains('hidden'); return r; });
   ok(shc.noClose && shc.grab && shc.closed, 'punch: My Schedule has no ✕ Close; a swipe down closes the sheet ' + JSON.stringify(shc));
   // My Schedule's plates: a roster of work every day and tonight changed to a night shift (the load reply rewritten; "today" is the page's clock, E2E_NOW).
   punchTweak = j => { const t = new Date(process.env.E2E_NOW || Date.now()), k = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
     j.workers[0].schedule = [0, 1, 2, 3, 4, 5, 6].map(() => ({type: 'work', start: '09:00', end: '17:00'})); j.workers[0].dates = {[k]: {type: 'work', start: '22:00', end: '06:00'}}; };
   await p.reload(); await waitFor(p, punchReady, 15000);
-  await p.click('[data-testid="tile-schedule"]'); await sleep(1500);
-  const mp = await p.evaluate(() => { const c = document.getElementById('scheduleContent'), first = c.querySelector('.sp-plate');
+  await p.click('[data-testid="tile-schedule"]');
+  // the plates drawn from the rewritten load (tonight's changed night shift first), not a fixed pause
+  await waitFor(p, () => { const f = document.querySelector('#scheduleContent .sp-plate'); return !!f && /Night shift/.test(f.innerText) && !!document.querySelector('#scheduleContent .sched-sum.top'); }, 8000);
+  const mp =await p.evaluate(() => { const c = document.getElementById('scheduleContent'), first = c.querySelector('.sp-plate');
     return {top: !!c.querySelector('.sched-sum.top + .sched-grid'), plates: c.querySelectorAll('.sp-plate').length, more: !!c.querySelector('.sp-more'),
       first: first ? first.innerText.replace(/\s+/g, ' ') : '', today: !!(first && first.classList.contains('today')), dot: !!c.querySelector('.shift-bar.dated')}; });
   ok(mp.top && mp.plates >= 1 && mp.plates <= 10 && mp.today && /22:00 – 06:00/.test(mp.first) && /Night shift/.test(mp.first) && /changed/.test(mp.first) && mp.dot,
     'punch: My Schedule — figures on top, day plates from today (10 at a time), a changed night day tagged ' + JSON.stringify(mp));
-  await p.keyboard.press('Escape'); await sleep(400);
+  await p.keyboard.press('Escape'); await waitFor(p, sheetsClosed, 5000);
   punchTweak = null;
   // A schedule change since this device last saw it: a notice that stays on the punch screen until My Schedule is opened.
   await p.evaluate(() => localStorage.setItem('schedSeen_w1', 'old'));
   await p.reload(); await waitFor(p, punchReady, 15000);
   const vis = () => p.evaluate(() => getComputedStyle(document.getElementById('schedNotice')).display !== 'none');
   const sn = {shown: await vis(), tag: await p.evaluate(() => !!document.getElementById('schedBadge'))};
-  await sleep(4500); sn.still = await vis();
-  await p.click('#schedNotice'); await sleep(300);
-  sn.sheet = await p.evaluate(() => !document.getElementById('screenSchedule').classList.contains('hidden'));
+  // negative: 4.5 s on the page's clock (any timer that would hide it fires), then a moment to draw — still shown
+  await p.clock.fastForward(4500); await sleep(300); sn.still = await vis();
+  await p.click('#schedNotice');
+  await waitFor(p, () => !document.getElementById('screenSchedule').classList.contains('hidden') && getComputedStyle(document.getElementById('schedNotice')).display === 'none' && !document.getElementById('schedBadge'), 5000);
+  sn.sheet =await p.evaluate(() => !document.getElementById('screenSchedule').classList.contains('hidden'));
   sn.after = await vis(); sn.tagAfter = await p.evaluate(() => !!document.getElementById('schedBadge'));
   ok(sn.shown && sn.tag && sn.still && sn.sheet && !sn.after && !sn.tagAfter, 'punch: a schedule change shows a notice that stays until My Schedule is opened ' + JSON.stringify(sn));
-  await p.keyboard.press('Escape'); await sleep(400);
+  await p.keyboard.press('Escape'); await waitFor(p, sheetsClosed, 5000);
   // My Hours and Pay: yesterday's seeded 8h shift (hourly 50) from the punch function's myMonth, priced like Salary.
   await p.click('[data-testid="tile-hours"]');
   const back = await p.evaluate(() => { const y = new Date(); y.setDate(y.getDate() - 1); const now = new Date(); return (y.getFullYear() - now.getFullYear()) * 12 + y.getMonth() - now.getMonth(); });
@@ -4832,17 +5291,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // My History is merged in: a tap on a shift opens its punches (in / out, time, site).
   const mx = await p.evaluate(async () => {
     const sh = [...document.querySelectorAll('#hoursContent .hours-shift')].find(x => x.querySelectorAll('.hp').length === 2); if(!sh) return {}; // a full shift (today's may be open)
-    const before = getComputedStyle(sh.querySelector('.hours-punches')).display; sh.click(); await new Promise(r => setTimeout(r, 100));
+    const before = getComputedStyle(sh.querySelector('.hours-punches')).display; sh.click();
+    await T.until(() => getComputedStyle(sh.querySelector('.hours-punches')).display !== before, 3000); // opened, not a fixed pause
     return {before, after: getComputedStyle(sh.querySelector('.hours-punches')).display, tags: [...sh.querySelectorAll('.hp .tag')].map(t => t.textContent).join(','), dist: /12 m/.test(sh.innerText),
       noHistory: !document.getElementById('screenHistory') && !/My History/.test(document.getElementById('screenPunch').innerText)};
   });
   ok(mx.before === 'none' && mx.after === 'block' && mx.tags === 'IN,OUT' && mx.dist && mx.noHistory, 'punch: My Hours shows each shift\'s punches on a tap; no separate My History ' + JSON.stringify(mx));
-  await p.keyboard.press('Escape'); await sleep(400);
+  await p.keyboard.press('Escape'); await waitFor(p, sheetsClosed, 5000);
   ok(await p.evaluate(() => JSON.parse(localStorage.getItem('punchQueue') || '[]').length === 0 && !document.getElementById('offlineBadge')), 'punch: nothing queued');
   // Without a connection: the page opens from this device (the service worker's copy and the cached worker), a punch is
   // kept in the queue with the badge, and it is sent when the connection returns.
-  await p.reload(); await waitFor(p, punchReady, 15000); await sleep(1500);
-  const n0 = (await srv('/punches')).n;
+  await p.reload(); await waitFor(p, punchReady, 15000);
+  // what opens it offline is on this device before the network goes: the service worker controls the page, its copy of
+  // the page is cached, and the worker is kept — not a fixed pause
+  await waitFor(p, async () => !!navigator.serviceWorker && !!navigator.serviceWorker.controller && !!(await caches.match(location.href, {ignoreSearch: true})) && !!localStorage.getItem('punchWorkers_v1'), 10000);
+  const n0 =(await srv('/punches')).n;
   await ctx.setOffline(true);
   await p.reload().catch(() => {});
   const offOpen = await waitFor(p, punchReady, 15000);
@@ -4890,21 +5353,23 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // so it no longer decides the button (here: the last OUT deleted → the IN before it is the last → Punch out).
   const lastOut = await p.evaluate(() => { const log = JSON.parse(localStorage.getItem('punchLog') || '[]').filter(e => e.workerId === 'w1');
     const last = log.reduce((a, b) => (new Date(b.ts) > new Date(a.ts) ? b : a)); return {id: last.id, type: last.type, state: document.getElementById('bigPunchBtn').dataset.state}; });
-  await fetch('http://127.0.0.1:5055/deletePunch', {method: 'POST', body: JSON.stringify({id: lastOut.id})});
+  await fetch(FN_URL + '/deletePunch', {method: 'POST', body: JSON.stringify({id: lastOut.id})});
   await p.click('[data-testid="tile-hours"]');
   const del = {out: await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'out', 8000)};
-  await p.keyboard.press('Escape'); await sleep(400);
-  del.gone = await p.evaluate(id => !JSON.parse(localStorage.getItem('punchLog') || '[]').some(e => String(e.id) === String(id)), lastOut.id);
+  await p.keyboard.press('Escape'); await waitFor(p, sheetsClosed, 5000);
+  del.gone =await p.evaluate(id => !JSON.parse(localStorage.getItem('punchLog') || '[]').some(e => String(e.id) === String(id)), lastOut.id);
   ok(lastOut.type === 'out' && lastOut.state === 'in' && del.out && del.gone,
     "punch: a punch a manager deleted leaves the phone's own history at the next myMonth reply, and the button follows (Punch out) " + JSON.stringify({lastOut, del}));
   // A punch on a network that hangs: it is in the queue before the server answers, so a page closed (reloaded) before
   // the reply loses nothing — the next open sends it; the badge doesn't show while the punch is on its way.
   let releaseHang; saveHang = new Promise(res => { releaseHang = res; });
-  await sleep(4200); // the double-tap guard
+  await p.clock.fastForward(4200); // the double-tap guard (src/punch/core.ts, by Date.now: the page's clock)
   await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'out' && !document.getElementById('bigPunchBtn').disabled, 10000);
   const hbb = await (await p.$('#bigPunchBtn')).boundingBox();
   await p.mouse.move(hbb.x + hbb.width / 2, hbb.y + hbb.height / 2); await p.mouse.down(); await sleep(1300); await p.mouse.up();
   const hang = {result: await waitFor(p, () => /Punched out at/.test(document.getElementById('punchResult').textContent), 5000)};
+  // the punch in the queue; then a negative: 500 ms more with the request hanging — the offline badge stays away
+  await waitFor(p, () => JSON.parse(localStorage.getItem('punchQueue') || '[]').length > 0, 5000);
   await sleep(500);
   hang.inFlight = await p.evaluate(() => ({q: JSON.parse(localStorage.getItem('punchQueue') || '[]').map(e => e.type + ':' + e.id), badge: !!document.getElementById('offlineBadge')}));
   const hangId = (hang.inFlight.q[0] || '').split(':')[1];
@@ -4925,14 +5390,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await p.reload(); await waitFor(p, punchReady, 15000);
   const ng = {skipped: await waitFor(p, () => /Location check skipped/.test(document.body.innerText), 15000)};
   loadDelay = 0;
-  const nbb = await (await p.$('#bigPunchBtn')).boundingBox();
+  const nbb = await (await p.$('#bigPunchBtn')).boundingBox(), ngBefore = (await srv('/punches')).n;
   await p.mouse.move(nbb.x + nbb.width / 2, nbb.y + nbb.height / 2); await p.mouse.down(); await sleep(1300); await p.mouse.up();
   ng.result = await waitFor(p, () => /Punched (in|out) at/.test(document.getElementById('punchResult').textContent), 5000);
   ng.entry = await p.evaluate(() => { const e = JSON.parse(localStorage.getItem('punchLog') || '[]').pop(); return e && {dist: e.dist, lat: e.lat, geoSkipped: e.geoSkipped}; });
   punchTweak = null;
   ok(ng.skipped && ng.result && ng.entry && ng.entry.dist === null && ng.entry.lat === null && ng.entry.geoSkipped === true,
     'punch: a punch on a site without a geofence has no distance (dist null), never an earlier reading\'s ' + JSON.stringify(ng));
-  await sleep(1500);
+  // that punch is on the server (through the old link) before the link is regenerated
+  ok(!!(await untilSrv('/punches', a => a.n > ngBefore)), 'punch: the punch without a geofence is saved on the server');
   await srv('/revoke');
   await p.goto(BASE + 'worker-punch.html?t=tok-avi');
   ok(await waitFor(p, () => /Invalid Link/.test(document.body.innerText)), 'punch: a regenerated link is revoked even from the cache');
@@ -4994,7 +5460,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     navigator.geolocation.getCurrentPosition = ok => {
       n++;
       const at = n === 1 ? {coords: {latitude: 32.0, longitude: 34.8, accuracy: 10, speed: null, altitude: null}} : {coords: {latitude: 33.0, longitude: 34.8, accuracy: 10, speed: null, altitude: null}};
-      setTimeout(() => ok(Object.assign({}, at, {timestamp: Date.now()})), n === 1 ? 5000 : 1000);
+      // the late (first) reading marks when it answered (window.__lateGps), so the check waits for it, not for a fixed time
+      const late = n === 1;
+      setTimeout(() => { ok(Object.assign({}, at, {timestamp: Date.now()})); if (late) window.__lateGps = true; }, late ? 5000 : 1000);
     };
   });
   await gpl.goto(BASE + 'worker-punch.html?t=tok-new');
@@ -5003,13 +5471,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await waitFor(gpl, () => !document.getElementById('screenSchedule').classList.contains('hidden'));
   await gpl.keyboard.press('Escape');
   await waitFor(gpl, () => /from site/.test(document.getElementById('locChip').textContent), 8000);
-  await sleep(5500);
-  const gpl1 = await gpl.evaluate(() => ({chip: document.getElementById('locChip').textContent, state: document.getElementById('bigPunchBtn').dataset.state}));
-  ok(/from site/.test(gpl1.chip) && gpl1.state === 'off', 'punch: back from a sheet, the reading asked for before it answers late and does not unlock the punch ' + JSON.stringify(gpl1));
+  // negative: the late reading has answered (the page's 5 s timer; another page, the punch page p, is live in this
+  // context, so its clock is not moved on), then nothing within 500 ms — it unlocks nothing
+  await waitFor(gpl, () => window.__lateGps === true, 10000); await sleep(500);
+  const gpl1 = await gpl.evaluate(() => ({lateIn: window.__lateGps === true, chip: document.getElementById('locChip').textContent, state: document.getElementById('bigPunchBtn').dataset.state}));
+  ok(gpl1.lateIn && /from site/.test(gpl1.chip) && gpl1.state === 'off', 'punch: back from a sheet, the reading asked for before it answers late and does not unlock the punch ' + JSON.stringify(gpl1));
   await gpl.close();
   const gpw = await page(ctx);
   await gpw.setViewportSize({width: 390, height: 844});
   await gpw.addInitScript(gpsStub);
+  // a screenshot (no check reads it) after the window is painted: two animation frames (at most 1 s), not a fixed pause
+  const painted = pg => pg.evaluate(() => new Promise(r => { requestAnimationFrame(() => requestAnimationFrame(() => r())); setTimeout(r, 1000); }));
   const gpsKind = pg => pg.evaluate(() => { const e = document.querySelector('[data-testid="gps-steps"]'); return e ? e.dataset.kind : ''; });
   const gpsBack = pg => waitFor(pg, () => !document.querySelector('[data-testid="gps-steps"]') && document.getElementById('bigPunchBtn').dataset.state !== 'gps' && !document.querySelector('[data-testid="gps-notice"]'), 8000);
   await gpw.goto(BASE + 'worker-punch.html?t=tok-new');
@@ -5017,7 +5489,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await gpw.reload();
   await waitFor(gpw, () => !document.getElementById('screenPunch').classList.contains('hidden'), 15000);
   const gq = {intro: await waitFor(gpw, () => document.querySelector('[data-testid="gps-steps"]')?.dataset.kind === 'ask' && document.getElementById('bigPunchBtn').dataset.state === 'gps', 8000)};
-  await sleep(600); await gpw.screenshot({path: SP + '/gps-intro.png'});
+  await painted(gpw); await gpw.screenshot({path: SP + '/gps-intro.png'});
   await gpw.click('[data-testid="gps-enable"]');
   gq.allowed = await gpsBack(gpw);
   // refused ("Don't allow" kept): the steps open by themselves, every tap on Turn on GPS opens them again
@@ -5027,7 +5499,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   gq.chip = await gpw.textContent('#locChip'); gq.notice = await gpw.isVisible('[data-testid="gps-notice"]');
   gq.steps = await gpw.evaluate(() => document.querySelectorAll('[data-testid="gps-steps"] li').length);
   gq.retry = await gpw.textContent('[data-testid="gps-enable"]');
-  await sleep(600); await gpw.screenshot({path: SP + '/gps-steps.png'});
+  await painted(gpw); await gpw.screenshot({path: SP + '/gps-steps.png'});
   await gpw.keyboard.press('Escape');
   await waitFor(gpw, () => !document.querySelector('[data-testid="gps-steps"]'), 3000);
   await gpw.click('#bigPunchBtn');
@@ -5048,7 +5520,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await gpw.evaluate(() => localStorage.setItem('gpsMode', 'off'));
   await gpw.reload();
   gq.off = await waitFor(gpw, () => document.querySelector('[data-testid="gps-steps"]')?.dataset.kind === 'off' && /GPS is off on this phone/.test(document.getElementById('locChip').textContent), 15000);
-  await sleep(600); await gpw.screenshot({path: SP + '/gps-off-steps.png'});
+  await painted(gpw); await gpw.screenshot({path: SP + '/gps-off-steps.png'});
   await gpw.evaluate(() => { localStorage.removeItem('gpsMode'); localStorage.removeItem('gpsPerm'); });
   await gpw.close();
   // an iPhone: Safari asks again when the page opens anew — "Ask again" reloads; the steps cover Location Services and Safari's setting
@@ -5060,7 +5532,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await ip.reload();
   gq.ios = await waitFor(ip, () => document.querySelector('[data-testid="gps-steps"]')?.dataset.kind === 'denied' && !!document.querySelector('[data-testid="gps-reopen"]'), 15000);
   gq.iosSteps = await ip.evaluate(() => [...document.querySelectorAll('[data-testid="gps-steps"] li')].map(x => x.textContent).join(' | '));
-  await sleep(600); await ip.screenshot({path: SP + '/gps-steps-iphone.png'});
+  await painted(ip); await ip.screenshot({path: SP + '/gps-steps-iphone.png'});
   await ip.evaluate(() => { localStorage.setItem('gpsPerm', 'prompt'); localStorage.setItem('gpsMode', 'ok'); });
   await ip.click('[data-testid="gps-reopen"]');
   gq.iosReopen = await waitFor(ip, () => document.querySelector('[data-testid="gps-steps"]')?.dataset.kind === 'ask', 15000);
@@ -5082,7 +5554,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await waitFor(p, () => !document.getElementById('screenSchedule').classList.contains('hidden'));
     // ...and that may still happen after this check: the plate is found again until the tap lands
     for (let tries = 0; tries < 5; tries++) {
-      for (let i = 0; i < 2 && !(await p.$(`.sp-plate[data-date="${rqKey}"]`)); i++) { await p.click('#scheduleContent .sched-nav[aria-label="Next month"]'); await sleep(200); }
+      for (let i = 0; i < 2 && !(await p.$(`.sp-plate[data-date="${rqKey}"]`)); i++) { await p.click('#scheduleContent .sched-nav[aria-label="Next month"]');
+        await p.waitForSelector(`.sp-plate[data-date="${rqKey}"]`, {timeout: 2000}).catch(() => {}); } // the next month drawn with the day
       try { await p.click(`.sp-plate[data-date="${rqKey}"]`, {timeout: 4000}); } catch (e) { continue; }
       if (await waitFor(p, () => !!document.getElementById('naToggle'), 4000)) return true;
     }
@@ -5106,7 +5579,6 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // The manager sees both on the Schedule tab and confirms the offer with one tap.
   const mctx5 = await newCtx(), mp5 = await page(mctx5);
   await login(mp5, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-  await mp5.waitForNavigation().catch(() => {});
   await waitFor(mp5, () => typeof workers !== 'undefined' && workers.length === 2, 15000);
   await mp5.evaluate(() => switchTab('schedule'));
   const mgr = {list: await waitFor(mp5, () => document.querySelectorAll('#scheduleRoot [data-testid="shift-req"]').length === 2, 15000)};
@@ -5117,8 +5589,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await mp5.click('#scheduleRoot [data-testid="sr-ok"]');
   mgr.toast = await waitFor(mp5, () => /Shift handed over/.test(document.body.innerText), 8000);
   mgr.saved = await waitFor(mp5, () => !document.querySelector('#scheduleRoot [data-testid="sr-ok"]'), 8000);
-  await sleep(2500);  // autoSave's debounce
-  st5 = await srv('/swapState');
+  // the manager's autosave (its 800 ms debounce and the write) read back on the server
+  st5 = (await untilSrv('/swapState', st => ((st.requests['s_w1_' + rqKey] || {}).status === 'confirmed')
+    && /"type":"off"/.test(JSON.stringify((st.dateShifts.w1 || {})[rqKey])) && /"type":"work"/.test(JSON.stringify((st.dateShifts.w2 || {})[rqKey])))) || await srv('/swapState');
   mgr.status = (st5.requests['s_w1_' + rqKey] || {}).status;
   mgr.avi = JSON.stringify((st5.dateShifts.w1 || {})[rqKey]); mgr.dana = JSON.stringify((st5.dateShifts.w2 || {})[rqKey]);
   ok(mgr.list && /Avi Cohen → Dana Levi/.test(mgr.text) && /Can't work/.test(mgr.text) && (/Can't work/.test(mgr.dayLine) || mgr.dayLine === 'not this week') && mgr.toast && mgr.status === 'confirmed'
@@ -5149,21 +5622,21 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   {
     const ca = await newCtx(); let pa = await page(ca);
     await login(pa, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-    await pa.waitForNavigation().catch(()=>{});
     ok(await waitFor(pa, () => typeof workers !== 'undefined' && workers.some(w => w.id === 'w1') && !!localStorage.getItem(STORAGE_KEY() + '_base'), 15000), 'two devices: A loads and keeps a save base next to its cache');
     const a1 = await pa.evaluate(async () => {
       const b = await loadFirestoreBackend(), keep = b.saveSchedule;
-      b.saveSchedule = async () => { throw new Error('offline'); };   // A's save fails (offline)
+      let tried = false;
+      b.saveSchedule = async () => { tried = true; throw new Error('offline'); };   // A's save fails (offline)
       workers.find(w => w.id === 'w1').e2eNote = 'from A';
       autoSave();
-      await T.tick(2000);
+      // the save tried (after its 800 ms debounce) and failed, not a fixed pause
+      await T.until(() => tried, 8000);
       b.saveSchedule = keep;
       return {unsaved: hasUnsavedLocal(), cached: /from A/.test(localStorage.getItem(STORAGE_KEY()) || '')};
     });
     await pa.close();
     const cb = await newCtx(); const pb = await page(cb);
     await login(pb, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-    await pb.waitForNavigation().catch(()=>{});
     ok(await waitFor(pb, () => typeof workers !== 'undefined' && workers.some(w => w.id === 'w2'), 15000), 'two devices: B loads');
     const b1 = await pb.evaluate(async () => {
       workers.push({id: 'wB', name: 'Added On B', clientIds: [], token: 'tok-wb', status: 'active', schedule: []});
@@ -5265,6 +5738,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         workers.find(w => w.id === 'w1').e2eNote = 'not saved yet';
         autoSave();
         await ManagerBridge.signOut();
+        // negative: 3 s after Cancel nothing removes the kept change (no condition can stand for "nothing happens")
         await T.tick(3000);
         return {asked: !!asked, cache: /not saved yet/.test(localStorage.getItem(STORAGE_KEY()) || ''), unsaved: hasUnsavedLocal()};
       } finally { window.confirm = conf; b.saveSchedule = keep; }
@@ -5343,7 +5817,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       try {
         workers.find(w => w.id === 'w1').e2eNote = 'offline edit';
         autoSave();
-        await T.tick(1200);
+        // the save under way (its 800 ms debounce run: runSave writes the cache before its commit, which hangs offline)
+        await T.until(() => /offline edit/.test(localStorage.getItem(STORAGE_KEY()) || ''), 5000);
         const t0 = Date.now();
         await Promise.race([ManagerBridge.signOut(), T.tick(15000)]);
         return {asked: !!asked, ms: Date.now() - t0, cache: /offline edit/.test(localStorage.getItem(STORAGE_KEY()) || ''), unsaved: hasUnsavedLocal(), session: !!localStorage.getItem('schedMgr_session')};

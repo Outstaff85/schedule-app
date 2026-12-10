@@ -5,20 +5,24 @@ const SP = process.env.E2E_OUT || (__dirname + '/out');
 fs.mkdirSync(SP, {recursive: true});
 const FB = 'https://www.gstatic.com/firebasejs/12.19.0/';
 const BUNDLE = fs.readFileSync(__dirname + '/build/firebase-all.js', 'utf8');
-const BASE = 'http://127.0.0.1:8765/';
+// the ports: the usual ones, or a parallel run's own (ports.js, parallel.sh)
+const { BASE, FN_URL, EMU_PORTS } = require('./ports');
 let fails = 0;
 // A failed check is also printed as a GitHub annotation (::error::), so CI shows it without the log.
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c){ fails++; if (process.env.GITHUB_ACTIONS) console.log('::error::' + String(m).replace(/\r?\n/g, ' ').slice(0, 900)); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const srv = async path => (await fetch('http://127.0.0.1:5055' + path, {method:'POST', body:'{}'})).json();
+const srv = async path => (await fetch(FN_URL + path, {method:'POST', body:'{}'})).json();
 // an old scan sidecar seeded on the emulator (no browser writes one since documents plan N6)
-const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar', {method:'POST', body: JSON.stringify(body)})).json();
+const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'POST', body: JSON.stringify(body)})).json();
 
 (async () => {
   const b = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
   const external = [];
+  // reducedMotion: og.css cuts every animation and transition to .01 ms, so no check waits out a slide or a fade
   async function newCtx(opts={}){
-    const ctx = await b.newContext(opts);
+    const ctx = await b.newContext({reducedMotion: 'reduce', ...opts});
+    // the emulators' ports for the page (src/lib/firestore-backend.ts), beside fsEmulator below
+    await ctx.addInitScript(ports => localStorage.setItem('fsEmulatorPorts', ports), EMU_PORTS);
     // The page's clock starts at E2E_NOW (run.sh), the day server.py seeds from.
     if (process.env.E2E_NOW) await ctx.clock.install({time: new Date(process.env.E2E_NOW)});
     await ctx.route('**/*', async r => {
@@ -30,7 +34,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       if (fn) {
         if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'POST'}});
         const h = r.request().headers();
-        const res = await fetch('http://127.0.0.1:5055/' + fn, {method:'POST', body:r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
+        const res = await fetch(FN_URL + '/' + fn, {method:'POST', body:r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
         return r.fulfill({status:res.status, contentType:'application/json', headers:{'Access-Control-Allow-Origin':'*'}, body: await res.text()});
       }
       if (/fonts\.g|cdnjs|tabler|jsdelivr|unpkg/.test(u)) return r.fulfill({status:200, body:''});
@@ -45,13 +49,22 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         q: sel => document.querySelector('#userFormModal ' + sel),
         tile: (group, k) => document.querySelector('#userFormModal [data-testid="' + group + '"] [data-k="' + k + '"]'),
         ticked: group => [...document.querySelectorAll('#userFormModal [data-testid="' + group + '"] [data-k]')].filter(x => x.dataset.state === 'checked').map(x => x.dataset.k).join(','),
-        // Save: the click, then the save running (the button off), then the window closed or the button back with its error
+        // Save: the click, then the save running (the button off), then the save over — the button back (with its error,
+        // or after the window closed and the list was read again, userSaved) or gone
         // (React draws after a microtask: a test ticks before it clicks Save, so Save sees the last change)
         async save(){ const open = () => document.getElementById('userFormOverlay').classList.contains('open'), btn = () => document.querySelector('#userFormModal [data-testid="user-save"]');
-          btn().click(); await T.tick(50);
-          await T.until(() => !open() || !btn() || !btn().disabled, 15000); await T.tick(100); },
+          const err0 = T.err();
+          btn().click();
+          // the click drawn: the save running (the button off), or over already (the window closed, the error line changed);
+          // a refusal with the same error line as before ends this wait by its time-out only
+          await T.until(() => !open() || !btn() || btn().disabled || T.err() !== err0, 1000);
+          await T.until(() => !btn() || !btn().disabled, 15000); },
         err: () => { const e = document.querySelector('#userFormModal [data-testid="user-error"]'); return e ? e.textContent : ''; },
         async until(fn, ms = 8000){ const end = Date.now() + ms; while (Date.now() < end){ if (fn()) return true; await new Promise(r => setTimeout(r, 100)); } return !!fn(); },
+        // until() for an async check (a server read): true once it holds, false at the time-out
+        async poll(fn, ms = 15000){ const end = Date.now() + ms; for (;;){ try { if (await fn()) return true; } catch (e) {} if (Date.now() > end) return false; await new Promise(r => setTimeout(r, 150)); } },
+        // the user window drawn for this login (id) or a new one ('')
+        opened: (id, ms = 8000) => T.until(() => { const w = document.querySelector('#userFormModal [data-testid="user-window"]'); return !!w && document.getElementById('userFormOverlay').classList.contains('open') && w.dataset.edit === id; }, ms),
         fill(sel, v){ const el = typeof sel === 'string' ? (document.getElementById(sel) || document.querySelector(sel)) : sel;
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); },
       };
@@ -72,27 +85,35 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     await p.goto(url);
     await p.waitForSelector('#loginScreen', {state:'visible'});
     await p.fill('#loginUsername', u); await p.fill('#loginPassword', pw);
+    // the sign-in reloads the page (signIn → location.reload): its wait is set before the click, so a quick reload
+    // is not missed (a wait set after it would sit out its whole time-out); the caller awaits p.signedIn
+    p.signedIn = p.waitForNavigation().catch(()=>{});
     await p.click(await p.$('#loginBtn') ? '#loginBtn' : 'button[onclick="submitLogin()"]');
   };
 
-  const reload = async p => { await p.reload(); await sleep(300); };
+  // reload() returns once the page has loaded; every caller then waits for its data (waitFor)
+  const reload = async p => { await p.reload(); };
   // The user window's "Rights come from": a template picked by its id (it also sets the role).
   const pickTemplate = async (p, tid) => {
     const sel = '#userFormModal [data-testid="user-template"]';
     if (!(await p.isVisible(sel))) await p.click('#userFormModal [data-sec="sections"] [data-slot="accordion-trigger"]');
     await p.click(sel);
-    await p.click('[role="option"][data-tid="' + tid + '"]'); await sleep(150);
+    const opt = '[role="option"][data-tid="' + tid + '"]', want = ((await p.textContent(opt)) || '').replace(/\s+/g, ' ').trim();
+    await p.click(opt);
+    // the pick drawn: the list closed and the field showing the template (its role and ticks come in the same draw)
+    await p.waitForFunction(([sel, want]) => !document.querySelector('[role="option"]') && (document.querySelector(sel) || {textContent: ''}).textContent.replace(/\s+/g, ' ').includes(want),
+      [sel, want], {timeout: 8000}).catch(() => {});
   };
 
   // ── Owner creates an HR login and assigns Dana (w2) to it ──
   let ctx = await newCtx(); let p = await page(ctx);
   await login(p, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-  await p.waitForNavigation().catch(()=>{});
+  await p.signedIn;
   ok(await waitFor(p, () => typeof workers !== 'undefined' && workers.length === 2), 'owner: workers load');
   const made = await p.evaluate(async () => {
     workers[0].docId = '000000018'; await gsSave(getDataObj());
     switchTab('admin'); switchAdminPane('users');
-    openCreateUserForm(); await T.tick(100);
+    openCreateUserForm(); await T.opened('');
     // a new login has no role switch: it starts on the first template (Staff); the template says the role
     await T.until(() => !/Loading/.test(T.q('[data-testid="user-template"]').innerText) && /\S/.test(T.q('[data-testid="user-template"]').innerText));
     return {noRole: !T.q('[data-testid="user-role"]'), first: T.q('[data-testid="user-template"]').innerText.trim(), commission0: !!document.getElementById('uCommission')};
@@ -132,18 +153,26 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(/owner1/.test(me.before) && /Avi Owner/.test(me.after) && me.sess === 'Avi Owner', 'owner: header shows the login until a name is set, then the name ' + JSON.stringify(me));
   const asg = await p.evaluate(async () => {
     const hr = hrUsers()[0];
-    await openEditUserForm(hr.id); await T.tick(150);
+    await openEditUserForm(hr.id); await T.until(() => T.q('[data-testid="user-window"]') && T.q('[data-testid="user-window"]').dataset.edit === hr.id && T.q('[data-testid="user-add-workers"]'));
     const r = {cardWorkers: !!T.q('[data-sec="workers"]'), roleLocked: !T.q('[data-testid="user-role"]')};
-    T.q('[data-testid="user-add-workers"]').click(); await T.tick(300);
+    T.q('[data-testid="user-add-workers"]').click();
+    await T.until(() => document.getElementById('hrAssignOverlay').classList.contains('open') && document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]'));
     r.choices = document.querySelectorAll('#hrAssignModal [data-testid="assign-worker"]').length;
-    document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]').click(); await T.tick(50);
+    document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]').click();
+    await T.until(() => document.querySelector('#hrAssignModal [data-testid="assign-worker"][data-wid="w2"]').dataset.state === 'checked', 5000);
     document.querySelector('#hrAssignModal [data-testid="assign-save"]').click();
-    await T.until(() => !document.getElementById('hrAssignOverlay').classList.contains('open'), 8000); await T.tick(300);
+    await T.until(() => !document.getElementById('hrAssignOverlay').classList.contains('open'), 8000);
+    await T.until(() => /Dana Levi/.test((T.q('[data-testid="user-team"]') || {}).textContent || ''), 8000);
     r.hr = hr.id;
     r.dana = workers.find(w => w.id === 'w2').hrId;
     r.inCard = T.q('[data-testid="user-team"]').textContent;
-    await new Promise(res => setTimeout(res, 1500));
     const b = await loadFirestoreBackend();
+    // the assignment on the server: the worker saved with its HR (autoSave), its punches moved to the HR (setPunchesHr)
+    await T.poll(async () => {
+      const s = (await b.loadSchedule(fsTenantId(), false)).workers.find(x => x.id === 'w2') || {};
+      const mv = (await b.punchesBetween(fsTenantId(), new Date(Date.now() - 30*864e5), new Date(Date.now() + 864e5))).filter(x => x.workerId === 'w2');
+      return s.hrId === hr.id && mv.length > 0 && mv.every(x => x.hrId === hr.id);
+    });
     const ps = await b.punchesBetween(fsTenantId(), new Date(Date.now() - 30*864e5), new Date(Date.now() + 864e5));
     r.punchHr = ps.filter(x => x.workerId === 'w2').map(x => x.hrId);
     r.otherHr = ps.filter(x => x.workerId === 'w1').map(x => x.hrId || null);
@@ -164,7 +193,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(p.errs.length === 0, 'owner: no page errors ' + p.errs.join(' | '));
   const hrUid = asg.hr;
   const pw = await p.evaluate(async (id) => {
-    await openEditUserForm(id); await T.tick(150);
+    await openEditUserForm(id); await T.opened(id);
     const pw = document.getElementById('uPassword');
     const r = {label: document.querySelector('label[for="uPassword"]').textContent, shown: !!pw, empty: pw.value === '',
       noKey: !document.querySelector('#adminRoot [data-testid="users"] .ti-key')};
@@ -192,13 +221,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     for (const t of ['pointerdown', 'pointerup']) pl.dispatchEvent(new PointerEvent(t, {bubbles: true, pointerType: 'touch', isPrimary: true}));
     await T.until(() => document.getElementById('userFormOverlay').classList.contains('open') && T.q('[data-testid="user-window"]'), 5000);
     r.tapOpen = (T.q('[data-testid="user-window"]') || {dataset: {}}).dataset.edit === rows[0].dataset.uid;
-    closeModal('userFormOverlay'); await T.tick(150);
-    document.querySelector('#hrRoot [data-testid="hr-new"]').click(); await T.tick(150);
+    closeModal('userFormOverlay'); await T.until(() => !document.getElementById('userFormOverlay').classList.contains('open'));
+    // New HR: the window drawn as a new login (not the one just closed)
+    document.querySelector('#hrRoot [data-testid="hr-new"]').click(); await T.opened('');
     r.open = document.getElementById('userFormOverlay').classList.contains('open');
     await T.until(() => / · HR$/.test(T.q('[data-testid="user-template"]').innerText.trim()), 8000);
     r.role = T.q('[data-testid="user-window"]').dataset.role; r.edit = T.q('[data-testid="user-window"]').dataset.edit;
     r.tpl = T.q('[data-testid="user-template"]').innerText.trim();
-    closeModal('userFormOverlay'); await T.tick(100);
+    closeModal('userFormOverlay'); await T.until(() => !document.getElementById('userFormOverlay').classList.contains('open'));
     switchTab('admin'); switchAdminPane('users');
     return r;
   });
@@ -209,7 +239,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // ── HR session ──
   let hctx = await newCtx(); let h = await page(hctx);
   await login(h, BASE + 'schedule-manager.html', 'hr1', 'hr-pass-222');
-  await h.waitForNavigation().catch(()=>{});
+  await h.signedIn;
   ok(await waitFor(h, () => typeof workers !== 'undefined' && workers.length === 1), 'hr: loads only its own workers');
   ok(await h.evaluate(() => { const a = document.querySelector('[data-testid=account-btn]').innerText; return /Rina HR/.test(a) && !/hr1/.test(a); }), 'hr: header shows its name, not the login');
   await waitFor(h, () => getPunchLog().length >= 2);
@@ -225,7 +255,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(hv.tab === 'workers' && !hv.today && !hv.admin && hv.workersTab && !hv.sched && !hv.acc && hv.com && hv.hours,
     'hr: the Workers tab, Commission (its template\'s Commission tick) and Hours (its hours ticks), never Accounting; lands on Workers ' + JSON.stringify(hv));
   const pv = await h.evaluate(async () => {
-    switchTab('commission'); await ManagerBridge.setPeriod('all'); await T.tick(100);
+    switchTab('commission'); await ManagerBridge.setPeriod('all');
+    // the tab drawn: its Salary rows and its figures
+    await T.until(() => document.querySelector('#commissionRoot [data-testid=sal-table] tbody tr') && /My commission/i.test((document.querySelector('#commissionRoot #accSecSalary') || {}).innerText || ''));
     const root = document.getElementById('commissionRoot'), vis = sel => !!root.querySelector(sel);
     const txt = (root.querySelector('#accSecSalary') || {}).innerText || '';
     const rows = [...root.querySelectorAll('[data-testid=sal-table] tbody tr')].map(r => r.dataset.rowId);
@@ -240,12 +272,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // The firm's signature and stamp (docs/contracts.md): an HR without the right "Firm's signature and stamp" gets no way to them
   // in the worker window's Contract section (the server refuses its changes too — tests/auth/test_seal.py).
   const hseal = await h.evaluate(async () => {
-    switchTab('workers'); await T.tick(100);
+    switchTab('workers'); await T.until(() => document.getElementById('sectionWorkers').classList.contains('visible'));
     openEditWorker(0); await T.until(() => document.querySelector('[data-sec="contract"] button'), 5000);
     document.querySelector('[data-sec="contract"] button').click();
     await T.until(() => document.querySelector('[data-testid="editor-contract"]'), 5000);
     const r = {section: !!document.querySelector('[data-testid="editor-contract"]'), seal: !!document.querySelector('[data-testid="editor-contract-seal"]')};
-    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.tick(200);
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); await T.until(() => !document.querySelector('.overlay.open'));
     return r;
   });
   ok(hseal.section && !hseal.seal, 'hr: no Firm\'s signature and stamp button without its right ' + JSON.stringify(hseal));
@@ -254,14 +286,16 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   await h.evaluate(() => switchTab('hours'));
   await waitFor(h, hrReady, 15000);
   if (!(await h.evaluate(() => document.querySelectorAll('#accSecReview [data-day-key]').length))) {
-    await h.click('#accSecReview button[aria-label="Previous month"]'); await sleep(300); await waitFor(h, hrReady, 15000);
+    // the month before drawn: ready, with its days (the one without days, shown before the click, was ready too)
+    await h.click('#accSecReview button[aria-label="Previous month"]');
+    await waitFor(h, () => !!document.querySelector('#hoursRoot #accSecReview [data-testid="hours-review"][data-ready="1"]') && document.querySelectorAll('#accSecReview [data-day-key]').length > 0, 15000);
   }
   const hrv0 = await h.evaluate(() => ({shown: !!document.getElementById('accSecReview'), names: [...document.querySelectorAll('#accSecReview [data-slot="section"] .og-label > span:first-child')].map(b => b.textContent),
     days: document.querySelectorAll('#accSecReview [data-day-key]').length, key: (document.querySelector('#accSecReview [data-day-key]') || {dataset: {}}).dataset.dayKey}));
   if (hrv0.key) {
     await h.click(`#accSecReview [data-day-key="${hrv0.key}"] button[aria-label="Actions"]`); await h.waitForSelector('[role="menuitem"]');
-    await h.click('[role="menuitem"]:has-text("Approve this day")'); await sleep(200);
-    for (let i = 0; i < 50 && (await h.evaluate(k => (document.querySelector(`#accSecReview [data-day-key="${k}"]`) || {dataset: {}}).dataset.state, hrv0.key)) !== 'approved'; i++) await sleep(150);
+    await h.click('[role="menuitem"]:has-text("Approve this day")');
+    await h.waitForFunction(k => (document.querySelector(`#accSecReview [data-day-key="${k}"]`) || {dataset: {}}).dataset.state === 'approved', hrv0.key, {timeout: 10000}).catch(() => {});
   }
   const hrv = {...hrv0, st: await h.evaluate(k => (document.querySelector(`#accSecReview [data-day-key="${k}"]`) || {dataset: {}}).dataset.state, hrv0.key)};
   await (await h.$('#accSecReview')).screenshot({path: SP + '/hr-hours-review.png'}).catch(()=>{});
@@ -269,12 +303,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const mh = await h.evaluate(async () => {
     const r = {};
     openHoursImportModal('w2');
-    document.querySelector('#hoursImportModal [data-testid="hours-add-row"]').click(); await T.tick();
+    await T.until(() => document.querySelector('#hoursImportModal [data-testid="hours-add-row"]'), 5000);
+    document.querySelector('#hoursImportModal [data-testid="hours-add-row"]').click();
+    await T.until(() => document.querySelectorAll('#hoursManualRows [data-row="0"] input[type=time]').length >= 2, 5000);
     const times = [...document.querySelectorAll('#hoursManualRows [data-row="0"] input[type=time]')];
+    // React takes the typed times before Submit reads them: no sign of it in the page to wait for, one turn of the loop
     T.fill(times[0], '09:00'); T.fill(times[1], '13:00'); await T.tick();
     r.date = document.querySelector('#hoursManualRows [data-row="0"]').dataset.date;
     document.getElementById('hoursImportSubmitBtn').click();
-    for(let i = 0; i < 40 && !/Sent for review/i.test(document.getElementById('hoursSentList').innerText); i++) await new Promise(res => setTimeout(res, 150));
+    await T.until(() => /Sent for review/i.test(document.getElementById('hoursSentList').innerText), 6000);
     r.list = document.getElementById('hoursSentList').innerText;
     closeModal('hoursImportOverlay');
     return r;
@@ -283,14 +320,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const pm = await h.evaluate(async () => {
     const r = {};
     workers.find(w => w.id === 'w2').bank = 'Hapoalim';
-    switchTab('commission'); await T.tick(50);
+    switchTab('commission'); await T.until(() => document.querySelector('#commissionRoot [data-testid=sal-table] tbody tr'), 5000);
     const row = document.querySelector('#commissionRoot [data-testid=sal-table] tbody tr');
     r.own = Object.keys(ManagerAcc.salaryEntriesFor(accData(), accPeriod).byWorker).filter(id => (workers.find(w => w.id === id) || {}).hrId).length;
-    if (row) { row.querySelector('td:nth-child(2)').click(); await T.tick(250); }
+    if (row) { row.querySelector('td:nth-child(2)').click(); await T.until(() => document.querySelector('[data-testid=window] [data-testid=sal-det]'), 5000); }
     r.cards = [...document.querySelectorAll('#commissionRoot [data-testid=sal-table] tbody tr')].map(c => c.textContent.replace(/\s+/g, ' ') + ' ' + ((document.querySelector('[data-testid=window] [data-testid=sal-det]') || {}).textContent || ''));
     r.noPayBtn = !document.querySelector('[data-testid=window] [data-testid=sal-pay]');
-    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.tick(250);
-    openPayModal('w2'); await T.tick(50);
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !document.querySelector('[data-testid=window] [data-testid=sal-det]'), 5000);
+    openPayModal('w2'); await T.until(() => document.getElementById('payOverlay').classList.contains('open') && document.querySelector('#payModal [data-testid="pay-window"] input'), 5000);
     r.modal = document.getElementById('payOverlay').classList.contains('open');
     r.allDisabled = [...document.querySelectorAll('#payModal input, #payModal button[role=combobox]')].every(el => el.disabled);
     r.noSave = ![...document.querySelectorAll('#payModal button')].some(b => /Save/.test(b.textContent));
@@ -315,7 +352,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(nope.saved === true && nope.rate && nope.bank && nope.hr && nope.phone, 'hr: without "Edit own workers\' pay" a save with a stale or changed rate, bank or HR goes through with the stored ones, the other edits saved ' + JSON.stringify(nope));
   // The owner puts the HR on a template with "Edit own workers' pay"; the HR signs in again.
   const tick = await p.evaluate(async (id) => {
-    await openEditUserForm(id); await T.tick(150);
+    await openEditUserForm(id); await T.until(() => T.q('[data-testid="user-window"]') && T.q('[data-testid="user-window"]').dataset.edit === id && T.tile('rights-actions', 'editPay'));
     const chip = T.tile('rights-actions', 'editPay'); return {shown: !!chip, off: !!chip && chip.disabled && chip.dataset.state !== 'checked'};
   }, hrUid);
   await pickTemplate(p, 'hrpayedit');
@@ -328,7 +365,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(tick.shown && tick.off && tick.on && tick.closed, 'owner: puts the HR on a template with Edit pay ' + JSON.stringify(tick));
   await hctx.close(); hctx = await newCtx(); h = await page(hctx);
   await login(h, BASE + 'schedule-manager.html', 'hr1', 'hr-pass-222');
-  await h.waitForNavigation().catch(()=>{});
+  await h.signedIn;
   await waitFor(h, () => typeof workers !== 'undefined' && workers.length === 1);
   await waitFor(h, () => getPunchLog().length >= 2);
   const pe = await h.evaluate(async () => {
@@ -336,10 +373,13 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     r.canEdit = canEditPay(workers.find(w => w.id === 'w2'));
     r.notOthers = !canEditPay({id: 'x', hrId: 'someone-else'});
     switchTab('commission');
-    openPayModal('w2'); await T.tick(50);
+    openPayModal('w2'); await T.until(() => document.getElementById('payOverlay').classList.contains('open') && document.querySelector('#payModal #payRate'), 5000);
     r.enabled = !document.getElementById('payRate').disabled;
-    T.fill('payRate', '52'); T.fill('payBank', 'Discount'); T.fill('payBankAccount', '777'); await T.tick(20);
-    document.querySelector('#payModal [data-testid=pay-save]').click(); await T.tick(50);
+    T.fill('payRate', '52'); T.fill('payBank', 'Discount'); T.fill('payBankAccount', '777');
+    // React takes the typed values before Save reads them: no sign of it in the page to wait for, one short turn
+    await T.tick(20);
+    // Save puts the pay on the worker and closes the window at once (savePay)
+    document.querySelector('#payModal [data-testid=pay-save]').click(); await T.until(() => !document.getElementById('payOverlay').classList.contains('open'), 5000);
     r.saved = await gsSave(getDataObj());
     const d = await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false);
     const w = d.workers.find(x => x.id === 'w2'); r.stored = w && [w.hourlyRate, w.bank, w.bankAccountNumber].join('|');
@@ -390,10 +430,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     openAddWorker(); T.fill('wGiven', 'New'); T.fill('wSurname', 'Hire'); T.fill('wDocId', '000000026');
     r.noHrField = !document.getElementById('wHrId');
     await saveWorker();
-    await new Promise(res => setTimeout(res, 1500));
+    const b = await loadFirestoreBackend();
+    // the new worker saved: in the list here and on the server (autoSave)
+    await T.until(() => workers.some(w => w.name === 'New Hire'), 15000);
+    await T.poll(async () => (await b.loadSchedule(fsTenantId(), false)).workers.some(w => w.name === 'New Hire'));
     const nw = workers.find(w => w.name === 'New Hire');
     r.newHr = nw && nw.hrId;
-    const b = await loadFirestoreBackend();
     const d = await b.loadSchedule(fsTenantId(), false);
     r.saved = d.workers.map(w => w.name).sort().join(',');
     // edit rates of its worker
@@ -423,13 +465,14 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const s1 = await p.evaluate(async (hrUid) => {
     const r = {};
     // editing only the HR's name keeps its session; the owner row edits name only
-    await openEditUserForm(hrUid); await T.tick(150);
+    await openEditUserForm(hrUid); await T.opened(hrUid);
     T.fill('uFullName', 'Rina Cohen');
     await T.save();
     r.hrErr = T.err();
     const own = (await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'listUsers'})})).json()).users.find(u=>u.role==='tenant_admin');
-    await T.tick(300);
-    await openEditUserForm(own.id); await T.tick(150);
+    // the list read again after the save (userSaved): the new name in it
+    await T.until(() => [...document.querySelectorAll('#adminRoot [data-testid="user-row"]')].some(x => x.innerText.includes('Rina Cohen')), 5000);
+    await openEditUserForm(own.id); await T.opened(own.id);
     r.ownerRoleHidden = !T.q('[data-testid="user-template"]') && !T.q('[data-testid="rights-tiles"]') && !T.q('[data-sec="sections"]');
     T.fill('uFullName', 'Avi Boss');
     await T.save();
@@ -449,7 +492,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const rc = await p.evaluate(async () => {
     const r = {};
     const sup = (await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'listUsers'})})).json()).users.find(u=>u.role==='supplier');
-    await openEditUserForm(sup.id); await T.tick(150);
+    await openEditUserForm(sup.id); await T.opened(sup.id);
     r.enabled = !T.q('[data-testid="user-role"]') && T.q('[data-testid="user-window"]').dataset.role === 'supplier';
     return r;
   });
@@ -484,7 +527,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     const b = await loadFirestoreBackend();
     r.approved = (await b.punchesOfBatch(fsTenantId(), bid)).map(x => x.hrId);
     await assignWorkersToHr(['w2'], null);
-    await new Promise(res => setTimeout(res, 1500));
+    // the unassignment on the server (autoSave)
+    await T.poll(async () => !((await b.loadSchedule(fsTenantId(), false)).workers.find(x => x.id === 'w2') || {}).hrId);
     r.dana = workers.find(w => w.id === 'w2').hrId || null;
     return r;
   }, hrUid);
@@ -532,9 +576,11 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     localStorage.setItem('punchLog:tenant-one', JSON.stringify([{id: 'px', workerId: 'wX', workerName: 'Leaked Owner Worker', type: 'in', ts: new Date().toISOString(), time: '08:00'}]));
     localStorage.setItem('schedMgr_lastUid', 'u-admin1');
   });
-  await p.fill('#loginUsername', 'hr1'); await p.fill('#loginPassword', 'hr-pass-222'); await p.click('#loginBtn');
-  await p.waitForNavigation().catch(()=>{});
+  await p.fill('#loginUsername', 'hr1'); await p.fill('#loginPassword', 'hr-pass-222');
+  // the sign-in's reload: its wait set before the click (as in login())
+  const pIn = p.waitForNavigation().catch(()=>{}); await p.click('#loginBtn'); await pIn;
   const hrIn = await waitFor(p, () => typeof workers !== 'undefined' && workers.length === 1 && workers[0].name === 'New Hire', 15000);
+  // a pause on purpose: nothing may happen in it — the last login's cache must not come back (a late load or merge)
   const left = await p.evaluate(async () => { await new Promise(r => setTimeout(r, 1500));
     return {leak: workers.some(w => w.id === 'wX'), punch: getPunchLog().some(e => e.workerId === 'wX'), cache: /Leaked/.test(localStorage.getItem('schedMgr_v1_tenant-one') || '')}; });
   ok(purged.length === 0 && hrIn && !left.leak && !left.punch && !left.cache,
@@ -543,14 +589,15 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // worker with a rate at that client) is refused before anything is saved: the client stays, a toast says why.
   const octx = await newCtx(); const o = await page(octx);
   await login(o, BASE + 'schedule-manager.html', 'owner1', 'owner-pass-1');
-  await o.waitForNavigation().catch(()=>{});
+  await o.signedIn;
   ok(await waitFor(o, () => typeof workers !== 'undefined' && workers.length >= 2 && typeof clients !== 'undefined' && clients.length >= 2, 15000), 'owner (again): data loads');
   const cd = await o.evaluate(async () => {
     const keep = localStorage.getItem('schedMgr_session'), s = JSON.parse(keep);
     const w = workers.find(x => (x.clientIds || []).includes('c1')) || workers[0];
     w.clientRates = Object.assign({}, w.clientRates, {c1: {rate: 44}});
     localStorage.setItem('schedMgr_session', JSON.stringify(Object.assign({}, s, {role: 'hr', rights: ['workers', 'clients', 'editSchedule', 'editWorkers', 'editPunches']})));
-    ManagerBridge.deleteClients(['c1']); await T.tick(100);
+    // refused before anything is saved: the toast says why
+    ManagerBridge.deleteClients(['c1']); await T.until(() => /not deleted/.test(document.body.innerText), 5000);
     const r = {kept: clients.some(c => c.id === 'c1'), rate: !!(w.clientRates && w.clientRates.c1), toast: /not deleted/.test(document.body.innerText)};
     localStorage.setItem('schedMgr_session', keep);
     delete w.clientRates.c1;
@@ -562,16 +609,17 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const sp = await o.evaluate(async () => {
     switchTab('admin'); switchAdminPane('users');
     const me = getSession().uid;
-    await openEditUserForm(me); await T.tick(150);
+    await openEditUserForm(me); await T.opened(me);
     T.fill('uPhone', '0549998877'); T.fill('uPassword', 'owner-pass-2');
+    // React takes the typed values before Save reads them: no sign of it in the page to wait for, one short turn
     await T.tick(50);
     document.querySelector('#userFormModal [data-testid="user-save"]').click();
     await T.until(() => !document.getElementById('userFormOverlay').classList.contains('open') || !!T.err(), 15000);
     return {err: T.err(), closed: !document.getElementById('userFormOverlay').classList.contains('open')};
   }).catch(e => ({gone: String(e)}));  // the page may already be reloading to the sign-in screen
   const out = await o.waitForSelector('#loginScreen', {state: 'visible', timeout: 15000}).then(() => true, () => false);
-  await o.fill('#loginUsername', 'owner1'); await o.fill('#loginPassword', 'owner-pass-2'); await o.click('#loginBtn');
-  await o.waitForNavigation().catch(()=>{});
+  await o.fill('#loginUsername', 'owner1'); await o.fill('#loginPassword', 'owner-pass-2');
+  const oIn = o.waitForNavigation().catch(()=>{}); await o.click('#loginBtn'); await oIn;
   ok(await waitFor(o, () => typeof workers !== 'undefined' && workers.length >= 2, 15000), 'owner: signs in with the new password');
   const phone = await o.evaluate(async () => (await (await fetch(API_URL, {method: 'POST', body: JSON.stringify({action: 'listUsers'})})).json()).users.find(u => u.id === getSession().uid).phone);
   ok(!sp.err && out && phone === '0549998877', 'users: one\'s own password and phone saved together, then signed out on purpose ' + JSON.stringify({sp, out, phone}));

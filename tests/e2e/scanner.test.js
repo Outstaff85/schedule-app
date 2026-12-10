@@ -20,11 +20,13 @@ const SP = process.env.E2E_OUT || (__dirname + '/out');
 fs.mkdirSync(SP, {recursive: true});
 const FB = 'https://www.gstatic.com/firebasejs/12.19.0/';
 const BUNDLE = fs.existsSync(__dirname + '/build/firebase-all.js') ? fs.readFileSync(__dirname + '/build/firebase-all.js', 'utf8') : '';
-const BASE = 'http://127.0.0.1:8765/';
+// the ports: the usual ones, or a parallel run's own (ports.js, parallel.sh)
+const { BASE, FN_URL, EMU_PORTS } = require('./ports');
 const CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST'};
 let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c){ fails++; if (process.env.GITHUB_ACTIONS) console.log('::error::' + String(m).replace(/\r?\n/g, ' ').slice(0, 900)); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const NAVS = [];
 const PHONE = {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true};
 
 // The readers' stand-in answers (hooks.ts StubReads): an ID card on the wide document, a ספח on the tall one —
@@ -39,8 +41,11 @@ const READS = {
 
 (async () => {
   const b = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
+  // reducedMotion: og.css cuts every animation and transition to .01 ms, so no check waits out a slide or a fade
   async function newCtx(){
-    const ctx = await b.newContext(PHONE);
+    const ctx = await b.newContext({...PHONE, reducedMotion: 'reduce'});
+    // the emulators' ports for the page (src/lib/firestore-backend.ts), beside fsEmulator below
+    await ctx.addInitScript(ports => localStorage.setItem('fsEmulatorPorts', ports), EMU_PORTS);
     await ctx.route('**/*', async r => {
       const u = r.request().url();
       // the scanner's ONNX Runtime is fetched at deploy, not in the tests' build: a stand-in whose models never
@@ -54,7 +59,7 @@ const READS = {
       if (fn) {
         if (r.request().method() === 'OPTIONS') return r.fulfill({status: 204, headers: CORS});
         const h = r.request().headers();
-        const res = await fetch('http://127.0.0.1:5055/' + fn, {method: 'POST', body: r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
+        const res = await fetch(FN_URL + '/' + fn, {method: 'POST', body: r.request().postData(), headers: h.authorization ? {Authorization: h.authorization} : {}});
         return r.fulfill({status: res.status, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: await res.text()});
       }
       if (/cdnjs\.cloudflare\.com\/.*\/pdf(\.worker)?\.min\.js$/.test(u)) return r.fulfill({status: 200, contentType: 'application/javascript', body: fs.readFileSync(require.resolve('pdfjs-dist/build/' + u.split('/').pop()))});
@@ -116,6 +121,9 @@ const READS = {
     // a way to run the models that fails (no models here) is the engine's own business (its log), not a page error
     p.on('pageerror', e => { if (!/\/scan(-lab)?\/|ort\.all/.test(e.stack || '')) p.errs.push(e.message); });
     p.on('dialog', d => d.accept());
+    // the main frame's navigations, said when the checks stop (a page reloaded under a check)
+    p.on('framenavigated', f => { if (f === p.mainFrame()) NAVS.push(new Date().toISOString().slice(11, 23) + ' ' + f.url()); });
+    p.on('crash', () => NAVS.push('crash ' + p.url()));
     return p;
   };
   // The engine's ways fail here (no models) — once they all settled, the threads' and readers' stand-ins are put
@@ -172,8 +180,11 @@ const READS = {
     s.hold();
     const out = [];
     for (const st of [{key: 'corners_out', n: 1}, {key: 'corners_out', n: 2}, {key: 'taken'}, {key: 'stopped'}, {key: 'looking_more', count: 2}, {key: 'pick_open_failed'}]) {
+      const was = (root.querySelector('[data-testid="scan-status-text"]') || {}).textContent;
       s.emit('status', st);
-      await T.tick(80);
+      // this status's words drawn (its key on the pill, words other than the last ones; a miss measures what is there after 2 s)
+      await T.until(() => { const pl = root.querySelector('[data-testid="scan-status"]'), w = root.querySelector('[data-testid="scan-status-text"]');
+        return !!pl && !!w && pl.dataset.key === st.key && w.textContent !== was; }, 2000);
       const pill = root.querySelector('[data-testid="scan-status"]'), words = root.querySelector('[data-testid="scan-status-text"]'), b = R(pill), r = R(root), auto = R(root.querySelector('[data-testid="scan-auto"]'));
       const under = root.querySelector('[data-testid="lab-tools"]') || root.querySelector('[data-testid="scan-error"]');
       out.push({key: st.key, text: words.textContent, h: Math.round(b.height), whole: words.scrollWidth <= words.clientWidth + 1 && words.scrollHeight <= words.clientHeight + 1 && getComputedStyle(words).textOverflow !== 'ellipsis' && getComputedStyle(words).whiteSpace !== 'nowrap',
@@ -228,10 +239,14 @@ const READS = {
   // window start no session; the scan window's first menu starts it (the models load under the menu).
   const early = await p.evaluate(async () => {
     const H = await ManagerScan.hooks(), ov = document.getElementById('workerOverlay');
-    const close = async () => { ov.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); ov.click(); await T.tick(300); };
-    switchTab('workers'); await T.tick(1500);
+    const close = async () => { ov.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); ov.click(); await T.until(() => !ov.classList.contains('open'), 3000); };
+    switchTab('workers'); await T.until(() => !!T.q('[data-testid="workers"]'), 8000);
+    // a pause on purpose: nothing should start — time for a session started wrongly to show
+    await T.tick(1500);
     const r = {tab: !H.session()};
-    openAddWorker(); await T.tick(1000);
+    openAddWorker(); await T.until(() => ov.classList.contains('open'), 5000);
+    // a pause on purpose: the open window should start nothing either
+    await T.tick(1000);
     r.window = !H.session();
     await close();
     r.noCamera = window.__camAsked.length === 0; r.closed = !ov.classList.contains('open');
@@ -250,6 +265,7 @@ const READS = {
     // the menu alone over the dimmed page (owner, 2026-12-09): the full window not drawn, no swipe band
     const w = T.q('[data-testid="window"][data-kind="full"]');
     r.bare = !!w && w.dataset.bare === 'true' && !T.q('[data-testid="window-band"]') && getComputedStyle(w).backgroundColor === 'rgba(0, 0, 0, 0)';
+    // a pause on purpose: no camera may be asked for while the menu waits
     await T.tick(1500);
     r.noCamera = window.__camAsked.length === 0;
     window.__scanAsk = false; window.__tapStart('[data-testid="scan-start-camera"]');
@@ -296,7 +312,8 @@ const READS = {
   // no Next (template 6): the live frame goes on by itself after the shot, and with both documents still on the
   // table Auto does not take them again — the status line says taken, the hint under the frame asks for the next
   const afterGreenP = (async () => {
-    await sleep(1500);
+    // from the moment the live frame is on again and said taken (not the shot's own green frame still on the canvas)
+    await p.waitForFunction(() => window.__keys.includes('taken'), null, {timeout: 16000}).catch(() => {});
     for (let i = 0; i < 200; i++) { const g = await greenDrawn(p); if (g > 20) return g; await sleep(25); }
     return 0;
   })();
@@ -309,6 +326,7 @@ const READS = {
     r.taken = await T.until(() => window.__keys.includes('taken'), 10000);
     r.tip = await T.until(() => (T.q('[data-testid="scan-tip"]') || {dataset: {}}).dataset.hint === 'next', 4000);
     r.tipText = (T.q('[data-testid="scan-tip"]') || {}).textContent;
+    // a pause on purpose: the frames are counted over 3 s (no red flicker, never wiped) and Auto must not shoot again
     await T.tick(3000);
     off(); r.frames = fr;
     r.pages = T.all('[data-testid="scan-thumb"]').length; r.attempts = new Set([...s.pages.values()].map(x => x.record.attempt)).size;
@@ -342,6 +360,7 @@ const READS = {
     r.said = await T.until(() => /Not an ID, passport or contract/.test(pill()), 10000);
     r.tip = await T.until(() => (T.q('[data-testid="scan-tip"]') || {dataset: {}}).dataset.hint === 'shutter', 4000);
     r.tipText = (T.q('[data-testid="scan-tip"]') || {}).textContent;
+    // a pause on purpose: nothing may be taken while the "other" card is held still
     await T.tick(1500);
     r.after = [thumbs(), shutters()];
     window.__scene = [];
@@ -388,7 +407,9 @@ const READS = {
   await p.locator('[data-testid="scan-thumb"]').first().tap();
   const grown = await p.evaluate(async () => {
     const t = T.q('[data-testid="scan-thumb"]'), r = {selected: await T.until(() => t.dataset.selected === 'true', 3000)};
-    await T.tick(300);  // it grows
+    // it grows: wait for its full height and its type on top (a miss fails the check below with the size read)
+    await T.until(() => Math.round(t.firstElementChild.getBoundingClientRect().height) === 124 && !!t.querySelector('[data-testid="scan-thumb-open"]')
+      && T.all('[data-testid="scan-thumb"]:not([data-selected])').every(e => Math.round(e.firstElementChild.getBoundingClientRect().height) === 44), 3000);
     const pic = t.firstElementChild.getBoundingClientRect(), box = s => t.querySelector(s) && t.querySelector(s).getBoundingClientRect();
     const fix = box('[data-testid="scan-thumb-fix"]'), del = box('[data-testid="scan-thumb-delete"]'), top = box('[data-testid="scan-thumb-open"]');
     r.size = Math.round(pic.width) + 'x' + Math.round(pic.height);
@@ -458,7 +479,8 @@ const READS = {
     r.order = T.all('[data-testid="scan-thumb"]').map(e => e.dataset.id === id ? 'it' : 'other').join();
     await T.openThumb(thumb()); await T.until(() => T.q('[data-testid="page-view"][data-id="' + id + '"]'), 3000);
     T.q('[data-testid="page-keep"]').click();
-    await T.until(() => !T.q('[data-testid="page-view"]'), 3000); await T.tick(300);
+    await T.until(() => !T.q('[data-testid="page-view"]'), 3000);
+    await T.until(() => !!(thumb() && thumb().dataset.looked), 3000);
     r.looked = T.all('[data-testid="scan-thumb"]').map(e => (e.dataset.id === id ? 'it' : 'other') + ':' + (e.dataset.looked ? 'looked' : '-')).join();
     return r;
   }, shot.ids[1]);
@@ -750,6 +772,7 @@ const READS = {
     r.way = way; r.label = label;
     r.hung = st.hang();
     r.waiting = await T.until(() => st.stats.swallowed > 0, 5000);
+    // a pause on purpose: nothing may be given up early (the watchdog waits 25 s on the engine's clock)
     await T.tick(1500);
     r.early = errs.some(t => /stopped answering/.test(t)) || E.engineWay !== way;
     const answered = st.stats.detect;
@@ -777,6 +800,7 @@ const READS = {
   const labBack1 = await p.evaluate(async () => ({closed: await T.until(() => !T.q('[data-testid="lab-drawer"]'), 4000),
     scanner: !!T.q('[data-testid="scanner"][data-mode="lab"]'), depth: (history.state && history.state.scanBack) || 0}));
   await p.goBack();
+  // a pause on purpose: back must not leave the lab — time for a wrong navigation to happen
   await sleep(800);
   const labBack2 = await p.evaluate(() => ({lab: location.pathname, same: window.__labMark === 1, scanner: !!T.q('[data-testid="scanner"][data-mode="lab"]')}));
   ok(labDepth.depth === 2 && labBack1.closed && labBack1.scanner && labBack1.depth === 1 && /^\/scan-lab\/?$/.test(labBack2.lab) && labBack2.same && labBack2.scanner,
@@ -793,7 +817,7 @@ const READS = {
   await b.close();
   console.log(fails ? fails + ' check(s) failed' : 'all scanner checks passed');
   process.exit(fails ? 1 : 0);
-})().catch(e => { console.log('FAIL the scanner checks stopped: ' + (e && e.stack || e)); process.exit(1); });
+})().catch(e => { console.log('FAIL the scanner checks stopped: ' + (e && e.stack || e) + ' — the pages\' navigations: ' + JSON.stringify(NAVS.slice(-8))); process.exit(1); });
 
 // Every other check stands in for the models (CI fetches none). This one runs the real ONNX Runtime Web ES
 // modules: each build (1.22 → ort/, 1.30 → ort130/) taken with `npm pack` as scripts/scan-lab/fetch-models.sh
