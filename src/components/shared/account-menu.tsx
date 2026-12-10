@@ -2,8 +2,9 @@
 // .acct / toggleAccountMenu): one round button with the login's first letter
 // (and its name on a computer); inside, the name and role on top, then the
 // page's items, the theme switch (ThemeSwitch: Dark / Light; left out with
-// `theme={false}` where the page puts it in its title bar — the manager app,
-// beside the bell, owner 2026-12-10) and
+// `theme={false}` where the page puts it in its title bar; `theme="phone"` —
+// the manager app: beside the bell on a computer, here only on a phone,
+// owner 2026-12-10) and
 // Sign out last, in red. Built on the Dropdown Menu.
 import * as React from 'react';
 import { IconChevronDown, IconLogout } from '@tabler/icons-react';
@@ -21,8 +22,9 @@ export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, theme = t
   onSignOut: () => void;
   /** keeps the theme on the signed-in user's account (updateMyTheme) */
   onThemeSave?: (c: ThemeChoice) => void;
-  /** false: no theme switch in the menu (the page shows it elsewhere) */
-  theme?: boolean;
+  /** false: no theme switch in the menu (the page shows it elsewhere); 'phone': only on a phone (≤ 700px — the page
+   * shows it in its title bar on a computer, where there is room) */
+  theme?: boolean | 'phone';
   /** more items (DropdownMenuItem) before Sign out */
   children?: React.ReactNode;
 }) {
@@ -44,12 +46,12 @@ export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, theme = t
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {children}
-        {theme && <>
+        {theme && <div className={theme === 'phone' ? 'min-[701px]:hidden' : undefined} data-testid="account-theme-wrap">
           <div className="flex justify-center px-1 pb-1.5 pt-1" data-testid="account-theme">
             <ThemeSwitch onSave={onThemeSave} />
           </div>
           <DropdownMenuSeparator />
-        </>}
+        </div>}
         <DropdownMenuItem destructive onSelect={onSignOut}><IconLogout />{tr('Sign out')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
