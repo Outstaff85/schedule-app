@@ -6,12 +6,15 @@
 # checkout's CRLF) and the changed paths. Runs as the user `runner`, under the CI jobs' own locks (~/.ci-*.lock): a CI
 # job and this never share the emulator ports.
 #   pretest.sh <src repo in WSL> <commit> <patch> <untracked list> <changed list> [parts…]
-#   parts: auto (default: what the change needs) | web fn train | e2e=main,hr (only those browser files) | golden
+#   parts: auto (default: what the change needs) | web fn train | e2e=main,hr (only those browser files) | golden | slot=<name>
 #   golden — the builders' golden hashes worked out here (Python 3.12, as CI) and written into the Windows checkout's
 #            tests/auth/builder_golden.json (a new Form 101 template or builder version: no CI round for them)
 set -uo pipefail
 SRC="$1" HEAD_SHA="$2" PATCH="$3" UNTRACKED="$4" CHANGED="$5"; shift 5
-W="$HOME/pretest/schedule-app" LOGS="$HOME/pretest/logs"
+# slot=<name> among the parts: its own clone and logs (several pretests at once — the e2e and server parts still wait for
+# each other under the CI's locks)
+slot=main; for a in "$@"; do case "$a" in slot=*) slot="${a#slot=}" ;; esac; done
+W="$HOME/pretest/$slot/schedule-app" LOGS="$HOME/pretest/$slot/logs"
 T="$HOME/actions-runner/_work/_tool"
 last() { ls -d $1 2>/dev/null | sort -V | tail -1; }
 NODE="$(last "$T/node/20*/x64/bin")" JDK="$(last "$T/Java_Temurin-Hotspot_jdk/21*/x64")" PY="$(last "$T/Python/3.12*/x64")"
@@ -44,6 +47,7 @@ for a in $want; do
     web) web=true ;; fn) fn=true ;; train) train=true ;; all) web=true fn=true train=true ;;
     e2e=*) e2e_only="${a#e2e=}" ;;
     golden) golden=true ;;
+    slot=*) ;;
     *) echo "unknown part: $a"; exit 2 ;;
   esac
 done
@@ -76,7 +80,7 @@ s_web() {
 }
 s_rules() {
   set -e; cd tests/rules
-  export TMPDIR="$HOME/pretest/tmp-rules"; mkdir -p "$TMPDIR"
+  export TMPDIR="$HOME/pretest/$slot/tmp-rules"; mkdir -p "$TMPDIR"
   npm_once . install
   exec 9>"$HOME/.ci-rules.lock"; flock 9
   { bash ../../scripts/ci-emulators.sh rules 18080 19099 19199
@@ -84,7 +88,7 @@ s_rules() {
 }
 s_functions() {
   set -e; venv; cd tests/rules
-  export TMPDIR="$HOME/pretest/tmp-fn" SCAN_TRAIN_FULL=1; mkdir -p "$TMPDIR"
+  export TMPDIR="$HOME/pretest/$slot/tmp-fn" SCAN_TRAIN_FULL=1; mkdir -p "$TMPDIR"
   npm_once . install
   exec 9>"$HOME/.ci-fn.lock"; flock 9
   bash ../../scripts/ci-emulators.sh fn 28080 29099 29199 9>&-
@@ -97,7 +101,7 @@ s_e2e() {
   set -e; venv
   [ -d dist ] || { npm_once . ci; npm run build; }
   cd tests/e2e
-  export TMPDIR="$HOME/pretest/tmp-e2e"; mkdir -p "$TMPDIR"
+  export TMPDIR="$HOME/pretest/$slot/tmp-e2e"; mkdir -p "$TMPDIR"
   npm_once . ci
   exec 9>"$HOME/.ci-e2e.lock"; flock 9
   {

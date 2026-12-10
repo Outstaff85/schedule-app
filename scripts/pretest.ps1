@@ -4,6 +4,7 @@
 #   powershell -File scripts/pretest.ps1                 — the parts the change needs (as the PR's run)
 #   powershell -File scripts/pretest.ps1 web fn          — those parts; all = every part
 #   powershell -File scripts/pretest.ps1 e2e=main,hr     — only those browser test files (next, phone, main, hr, scanner)
+#   powershell -File scripts/pretest.ps1 slot=a fn       — its own clone and logs in WSL (~/pretest/a/): several at once
 #   powershell -File scripts/pretest.ps1 golden          — the builders' golden hashes written into tests/auth/builder_golden.json
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Parts)
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,8 @@ $Root = Split-Path -Parent $PSScriptRoot
 function Test-Running { ((wsl.exe -l --running --quiet) -join ' ').Replace([string][char]0, '') -match [regex]::Escape($Distro) }
 $wasRunning = Test-Running
 
-$tmp = Join-Path $env:TEMP 'pretest'; New-Item -ItemType Directory -Force $tmp | Out-Null
+$slot = ($Parts | Where-Object { $_ -like 'slot=*' } | Select-Object -First 1); $slot = if ($slot) { $slot.Substring(5) } else { 'main' }
+$tmp = Join-Path (Join-Path $env:TEMP 'pretest') $slot; New-Item -ItemType Directory -Force $tmp | Out-Null
 $patch = Join-Path $tmp 'change.patch'; $untracked = Join-Path $tmp 'untracked.txt'; $changed = Join-Path $tmp 'changed.txt'
 Push-Location $Root
 try {
