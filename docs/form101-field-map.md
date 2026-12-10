@@ -1,8 +1,8 @@
 # Form 101 field map
 
-What `build_form101_pdf()` of **builder b3** (`functions/builders/form101_b3.py`) writes into each field of the PDF template `form101/v2.pdf` — the owner's own placing of `v1.pdf`'s fields (2026-12-07: the same 104 names, 8 moved; builders b1 and b2 fill `v1.pdf` with the same rules, at the rects given here in brackets as v1) (template revision 0101/130, 11.2025, two pages, A4 595.3 × 841.9 pt). b1 is frozen ([form101.md](form101.md) → The builders): a field change is a new builder (`form101_b2.py`, a new template file when the PDF changes), and this file then describes the new one, its section for b1 kept. Keep this file in sync with the current builder. The request that feeds it and where the PDF is stored are in [form101.md](form101.md).
+What `build_form101_pdf()` of **builder b4** (`functions/builders/form101_b4.py`) writes into each field of the PDF template `form101/v3.pdf` (the owner's v2 with `addr_number`, `aliyah` and `id_top2` moved a little, 2026-12-10; b3 is the same on `v2.pdf`) — the owner's own placing of `v1.pdf`'s fields (2026-12-07: the same 104 names, 8 moved; builders b1 and b2 fill `v1.pdf` with the same rules, at the rects given here in brackets as v1) (template revision 0101/130, 11.2025, two pages, A4 595.3 × 841.9 pt). b1 is frozen ([form101.md](form101.md) → The builders): a field change is a new builder (`form101_b2.py`, a new template file when the PDF changes), and this file then describes the new one, its section for b1 kept. Keep this file in sync with the current builder. The request that feeds it and where the PDF is stored are in [form101.md](form101.md).
 
-The template files are `functions/assets/form101/v1.pdf` (b1, b2) and `v2.pdf` (b3), which the builders read — the only copies, each checked by its hash at import (`FORM101_TEMPLATES`).
+The template files are `functions/assets/form101/v1.pdf` (b1, b2), `v2.pdf` (b3) and `v3.pdf` (b4), which the builders read — the only copies, each checked by its hash at import (`FORM101_TEMPLATES`).
 
 ## How values are written
 
@@ -47,10 +47,10 @@ Rectangles below are page coordinates as PyMuPDF reports them: origin top-left, 
 | `given_name` | 210.9,221.2,311.6,235.2 | `p.given`, `set_hebrew` 11 |
 | `employer_zeut_num` | 439.3,220.9,538.7,234.9 | the **worker's** Israeli ID (`p.no`, digits only, an 8-digit ID zero-padded to 9 — `_israeli_id`), comb 9, size 10 — Israeli ID only. The name is misleading; the field sits under "מספר זהות (9 ספרות)" |
 | `dob` | 119.7,221.2,209.1,235.2 | `p.dob` → `DDMMYYYY` (`_ddmmyyyy`), comb 8, size 10 |
-| `aliyah` | 28.5,220.9,117.9,234.9 | not filled |
+| `aliyah` | 28.8,220.9,118.2,234.9 (v2 28.5,220.9,117.9,234.9) | not filled |
 | `passport_no` | 391.1,251.9,536.4,265.9 (v1 393.1,250.9,538.4,264.9) | `p.no`, comb 13, size 10 — foreign passport only |
 | `addr_street` | 231.1,244.1,389.5,258.1 (v1 231.4,244.1,389.8,258.1) | `p.street` (with `p.houseNumber` empty, split by `_split_street` — an older record keeps the number in the street); without it the street from `p.address` (`_split_street`: the number may be first or last), `set_hebrew` 11 |
-| `addr_number` | 204.1,243.8,227.1,257.8 | `p.houseNumber` as it is (`12א`, `12/3`); without it the number from `p.street` / `p.address`, `set_text_centered` |
+| `addr_number` | 204.1,244.1,227.1,258.1 (v2 204.1,243.8,227.1,257.8) | `p.houseNumber` as it is (`12א`, `12/3`); without it the number from `p.street` / `p.address`, `set_text_centered` |
 | `addr_city` | 109.3,243.5,199.9,257.5 | `p.city`, `set_hebrew` 11 |
 | `addr_zip` | 30.5,243.8,107.4,257.8 | not filled |
 | `worker_phone` | 87.0,312.9,163.1,326.9 (v1 83.0,311.9,159.1,325.9) | `p.workerPhone`, `set_hebrew` 10 |
@@ -114,7 +114,7 @@ Spouse income (`SPOUSE_INCOME_CB` by `income`): `none` → `cb_p1_22` (אין ל
 
 | Field | Rect | Value |
 |---|---|---|
-| `id_top2` | 96.3,14.6,172.3,26.6 | `p.no` (the page header; an Israeli ID zero-padded to 9 like `employer_zeut_num`), `set_text` 10 |
+| `id_top2` | 96.3,16.6,172.3,28.6 (v2 96.3,14.6,172.3,26.6) | `p.no` (the page header; an Israeli ID zero-padded to 9 like `employer_zeut_num`), `set_text` 10 |
 | `resident_h` | 510.5,39.9,520.5,49.9 | ח.1 "אני תושב/ת ישראל" — checked for an Israeli ID worker |
 | `cb_p2_1` … `cb_p2_16` | x ≈ 511, y 55–460 | the tax-relief declarations of ח and ט — never checked: a scan can't know them |
 | `sign_date` | 147.4,641.6,223.5,655.6 | `p.signDate` — the app sends the date the worker was first saved (`createdAt`), else today; the signing sends the signing date; `set_text` 10 |
@@ -139,7 +139,7 @@ A template is never replaced: a new one is a new file (`functions/assets/form101
 ```
 python - <<'PY'
 import pymupdf
-for i, page in enumerate(pymupdf.open('functions/assets/form101/v2.pdf')):
+for i, page in enumerate(pymupdf.open('functions/assets/form101/v3.pdf')):
     page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).save(f'page{i+1}.png')
     for w in page.widgets():
         print(i + 1, w.field_name, w.field_type_string, w.rect, w.text_maxlen)

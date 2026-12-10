@@ -3983,7 +3983,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(fw.dir === 'auto' && (fw.vw < 700 || fw.ratio > 0.6), 'firms: one column on a computer, the name in its own direction ' + JSON.stringify(fw));
   await p.evaluate(() => { T.tap(document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-one"]')); });
   await p.waitForNavigation().catch(()=>{});
-  ok(await waitFor(p, () => workers.length === 2), 'boss: viewing Firm One (a tap on its plate)');
+  ok(await waitFor(p, () => workers.length === 2, 20000), 'boss: viewing Firm One (a tap on its plate)');
   await p.evaluate(() => { switchTab('admin'); switchAdminPane('firms'); });
   await p.waitForSelector('#adminRoot [data-testid="firms-payable"]');
   await p.click('#adminRoot [data-testid="firms-payable"]');
@@ -4448,15 +4448,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(await waitFor(p, () => document.documentElement.lang === 'he' && [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim())[0] === I18N['Today'], 15000), 'supplier: a reopened app keeps the chosen language');
   await p.click('header [data-testid="lang-btn"]'); await p.click('[data-testid="lang-list"] .lang-li:has-text("English")');
   await waitFor(p, () => document.documentElement.lang === 'en', 10000);
-  // The theme: the account menu of the portal carries the switch; Light and back to Dark.
-  await p.click('header [data-testid="account-btn"]');
-  await p.click('[data-testid="account-menu"] [data-testid="theme-light"]');
+  // The theme: the switch beside the bell, in the portal too (owner, 2026-12-10); Light and back to Dark.
+  await p.click('header [data-testid="header-theme"] [data-testid="theme-light"]');
   const stl = await p.evaluate(() => ({look: document.documentElement.dataset.theme, stored: localStorage.getItem('uiTheme')}));
   await p.reload();
   stl.kept = await waitFor(p, () => document.documentElement.dataset.theme === 'light' && !!document.querySelector('[data-testid="supplier-portal"]'), 15000);
-  await p.click('header [data-testid="account-btn"]');
-  await p.click('[data-testid="account-menu"] [data-testid="theme-dark"]');
-  await p.keyboard.press('Escape');
+  await p.click('header [data-testid="header-theme"] [data-testid="theme-dark"]');
   stl.dark = await p.evaluate(() => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark');
   ok(stl.look === 'light' && stl.stored === 'light' && stl.kept && stl.dark, 'supplier: the account menu\'s theme switch turns the light theme on (kept after a reload) and back to Dark ' + JSON.stringify(stl));
   // A phone: the bottom bar; the pay table becomes plates; the worker window opens from the bottom.

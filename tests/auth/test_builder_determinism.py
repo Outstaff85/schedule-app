@@ -24,7 +24,7 @@ if str(FN) not in sys.path:
     sys.path.append(str(FN))
 
 import builders  # noqa: E402
-from builders import contract_b1, form101_b1, form101_b2, form101_b3, manifest, selftest, sheets_b1, sheets_b2, sheets_b3  # noqa: E402
+from builders import contract_b1, form101_b1, form101_b2, form101_b3, form101_b4, manifest, selftest, sheets_b1, sheets_b2, sheets_b3  # noqa: E402
 import idsheet  # noqa: E402
 
 sys.path.append(str(ROOT / "scripts"))
@@ -32,7 +32,7 @@ import builder_selfcheck  # noqa: E402
 
 GOLDEN = json.loads((ROOT / "tests" / "auth" / "builder_golden.json").read_text(encoding="utf-8"))
 FROZEN = {"b1": ("form101_b1.py", "contract_b1.py", "sheets_b1.py"), "b2": ("form101_b2.py", "contract_b1.py", "sheets_b2.py"),
-          "b3": ("form101_b3.py", "contract_b1.py", "sheets_b3.py")}
+          "b3": ("form101_b3.py", "contract_b1.py", "sheets_b3.py"), "b4": ("form101_b4.py", "contract_b1.py", "sheets_b3.py")}
 ID_JPEG, TALL = base64.b64decode(selftest.ID_JPEG), base64.b64decode(selftest.TALL_JPEG)
 PNG = base64.b64decode(selftest.SIGNATURE_PNG)
 SHA = hashlib.sha256(b"a manifest").hexdigest()
@@ -440,7 +440,8 @@ def test_a_payload_names_its_builder_and_the_name_changes_no_byte():
     assert builders.build_form101(dict(p, builder="b1"))[0] == form101_b1.build_form101_pdf(p)[0]
     assert builders.build_form101(dict(p, sheetLang="en", builder="b2"))[0] == form101_b2.build_form101_pdf(dict(p, sheetLang="en"))[0]
     assert builders.build_form101(dict(p, sheetLang="en", builder="b3"))[0] == form101_b3.build_form101_pdf(dict(p, sheetLang="en"))[0]
-    assert builders.build_form101(dict(p, sheetLang="en"))[0] == form101_b3.build_form101_pdf(dict(p, sheetLang="en"))[0]  # none named: the current one
+    assert builders.build_form101(dict(p, sheetLang="en", builder="b4"))[0] == form101_b4.build_form101_pdf(dict(p, sheetLang="en"))[0]
+    assert builders.build_form101(dict(p, sheetLang="en"))[0] == form101_b4.build_form101_pdf(dict(p, sheetLang="en"))[0]  # none named: the current one
 
 
 def test_the_sheet_s_words_are_the_dictionary_s():
@@ -499,3 +500,15 @@ def test_b3_fills_the_template_v2_with_the_signature_in_its_sign_field():
     sign = v2["sign"]
     assert sign.x0 - 0.5 <= box.x0 and box.x1 <= sign.x1 + 0.5 and sign.y0 - 0.5 <= box.y0 and box.y1 <= sign.y1 + 0.5
 
+
+def test_b4_fills_the_template_v3_and_changes_only_the_form():
+    """b4 (owner, 2026-12-10): b3 on the template v3 — the same 104 fields, three of them moved a little."""
+    assert form101_b4.TEMPLATE_PATH.name == "v3.pdf"
+    assert hashlib.sha256((FN / "assets" / "form101" / "v3.pdf").read_bytes()).hexdigest() == builders.FORM101_TEMPLATES["v3"]
+    rects = lambda v: {w.field_name: tuple(w.rect) for pg in _doc((FN / "assets" / "form101" / f"{v}.pdf").read_bytes()) for w in pg.widgets()}
+    v2, v3 = rects("v2"), rects("v3")
+    assert set(v3) == set(v2) and {k for k in v3 if v3[k] != v2[k]} == {"addr_number", "aliyah", "id_top2"}
+    b3, b4 = selftest.run("b3"), selftest.run("b4")
+    assert set(b4) == set(b3)
+    assert {k: b4[k] for k in b3 if not k.startswith("form101")} == {k: v for k, v in b3.items() if not k.startswith("form101")}
+    assert builders.BUILDERS["b4"]["contract"] is contract_b1.fill and builders.BUILDERS["b4"]["sheet"] is sheets_b3.sheet_pdf
