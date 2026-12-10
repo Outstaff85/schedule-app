@@ -4,7 +4,10 @@
 #      the site's alone, the CI's own scripts run everything);
 #   2. the emulator steps take their machine-wide lock (two runs on the PC's runners never share the ports) and the
 #      functions step has its own TMPDIR;
-#   3. tests/e2e has its lock file in git, installed by `npm ci`, with the firebase-tools of tests/rules.
+#   3. tests/e2e has its lock file in git, installed by `npm ci`, with the firebase-tools of tests/rules;
+#   4. the functions tests (scripts/ci-functions-tests.sh, run by tests.yml and pretest.sh): the training's only for
+#      train, the server's under the emulators — every file that reaches them marked `emulator` and run in one process,
+#      the rest on xdist workers beside it — neither part hidden behind the other.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 fail=0
@@ -34,9 +37,23 @@ expect scripts/builder_selfcheck.py          false true  false
 expect scripts/scan/models-version           true  true  true
 expect scripts/scan-lab/models-version       true  false true
 expect tests/scan/phone_parity.json          true  false true
+# read by the training's tests too (and their Python's requirements): both
+expect functions/feedback.py                 false true  true
+expect functions/scan_models_version.txt     false true  true
+expect functions/assets/form101/v1.pdf       false true  true
+expect functions/requirements.lock           false true  true
+expect functions-auth/requirements.txt       false true  true
+expect functions/assets/heebo-hebrew.ttf     false true  false
+expect tests/auth/test_core.py               false true  false
+expect tests/auth/test_scan_train_real.py    false false true
+# the two texts a training test reads
+expect docs/scan-training.md                 false false true
+expect .claude/skills/scan-train/SKILL.md    false false true
+expect .claude/settings.json                 false false false
 # the CI itself: everything
 expect scripts/ci-emulators.sh               true  true  true
 expect scripts/ci-venv.sh                    true  true  true
+expect scripts/ci-functions-tests.sh         true  true  true
 expect scripts/runner.ps1                    true  true  true
 expect scripts/runner-start.sh               true  true  true
 expect tests/ci/check.sh                     true  true  true
@@ -52,7 +69,7 @@ for lock in rules fn e2e; do
   grep -q "exec 9>\"\$HOME/.ci-$lock.lock\"; flock 9" "$WF" || bad "tests.yml: no machine-wide lock ~/.ci-$lock.lock"
 done
 # every emulator start runs with the lock's descriptor closed (an emulator left behind never keeps the lock)
-n_exec="$(grep -c 'emulators:exec' "$WF")"; n_closed="$(grep -c '9>&-' "$WF")"
+n_exec="$(cat "$WF" "$ROOT/scripts/ci-functions-tests.sh" | grep -c 'emulators:exec')"; n_closed="$(grep -c '9>&-' "$WF")"
 [ "$n_closed" -ge 3 ] || bad "tests.yml: the lock's descriptor is not closed for the commands ($n_closed)"
 [ "$n_exec" -ge 2 ] || bad "tests.yml: emulator steps not found ($n_exec)"
 [ "$(grep -c 'export TMPDIR="$RUNNER_TEMP/tmp"' "$WF")" -ge 3 ] || bad "tests.yml: rules, functions and e2e need their own TMPDIR"
@@ -73,6 +90,78 @@ fi
 grep -q '^package-lock.json' "$ROOT/tests/e2e/.gitignore" && bad "tests/e2e/.gitignore ignores the lock file"
 awk '/^  e2e:/{f=1} /^  functions-image:/{f=0} f' "$WF" | grep -A12 'working-directory: tests/e2e' | grep -q 'npm ci ' \
   || bad "tests.yml: the browser tests do not install with npm ci"
+
+# ---------- 4. the functions tests ----------
+FT="$ROOT/scripts/ci-functions-tests.sh"
+# tests.yml's functions job and pretest.sh both run the one script, under the fn lock, with the train and fn flags
+FN_JOB="$(awk '/^  functions:/{f=1} /^  e2e:/{f=0} f' "$WF")"
+printf '%s\n' "$FN_JOB" | grep -q 'exec 9>"$HOME/.ci-fn.lock"; flock 9' || bad "tests.yml: the functions job does not take ~/.ci-fn.lock"
+printf '%s\n' "$FN_JOB" | grep -qF 'ci-functions-tests.sh "${{ needs.changes.outputs.train }}" "${{ needs.changes.outputs.fn }}" 9>&-' \
+  || bad "tests.yml: the functions job does not run scripts/ci-functions-tests.sh with the train and fn flags"
+PRE_FN="$(awk '/^s_functions\(\) \{/{f=1} f; f && /^\}/{exit}' "$ROOT/scripts/pretest.sh")"
+printf '%s\n' "$PRE_FN" | grep -qF 'ci-functions-tests.sh "$train" "$fn" 9>&-' || bad "pretest.sh: s_functions does not run scripts/ci-functions-tests.sh"
+if [ ! -f "$FT" ]; then bad "scripts/ci-functions-tests.sh missing"
+else
+  # the training's checks only when train is on; the server's only when fn is, under the emulators
+  grep -A1 -F 'if [ "$train" = true ]; then' "$FT" | grep -q 'pytest ../auth/test_scan_train_\*.py' || bad "ci-functions-tests.sh: the training's checks do not run only for train"
+  grep -A2 -F 'if [ "$fn" = true ]; then' "$FT" | grep -q 'emulators:exec' || bad "ci-functions-tests.sh: the server's checks do not run only for fn, under the emulators"
+  # the emulator files in one process, the rest on workers, never the emulator files on workers
+  grep -E 'pytest .*-m emulator( |$)' "$FT" | grep -qv -- ' -n ' || bad "ci-functions-tests.sh: the emulator files not in one process"
+  grep -E 'pytest .*-m "not emulator"' "$FT" | grep -q -- ' -n [0-9]' || bad "ci-functions-tests.sh: the other server files not on workers"
+  grep -q -- '--dist loadgroup' "$FT" && bad "ci-functions-tests.sh: --dist loadgroup groups nothing under pytest 9 (tests/auth/conftest.py)"
+  # a red part never hides the other (no `a && b` between two runs)
+  grep -E 'pytest' "$FT" | grep -q '&&' && bad "ci-functions-tests.sh: one part's failure hides the other (&&)"
+fi
+# every file that reaches the emulators is marked `emulator` (else it runs beside another and they wipe each other)
+EMU='(from|import) test_core|_clear\(|firestore\.client\(|_EMULATOR_HOST|identitytoolkit'
+MARK='^pytestmark = pytest\.mark\.emulator\b'
+n_emu=0
+for f in "$ROOT"/tests/auth/test_*.py; do
+  grep -qE "$EMU" "$f" || continue
+  case "$f" in
+    */test_scan_train_*) bad "${f#$ROOT/}: a training test reaches the emulators (it runs without them)"; continue ;;
+  esac
+  n_emu=$((n_emu + 1))
+  grep -qE "$MARK" "$f" || bad "${f#$ROOT/}: reaches the emulators but is not marked pytest.mark.emulator"
+done
+# the control: the files known to reach them are found (the search above is never empty)
+[ "$n_emu" -ge 6 ] || bad "only $n_emu files reach the emulators (test_core, test_portal, test_hours, test_weather, test_ai, test_migrate_docs_inventory at least)"
+for f in test_core test_portal test_hours test_weather test_ai test_migrate_docs_inventory; do
+  grep -qE "$EMU" "$ROOT/tests/auth/$f.py" || bad "tests/auth/$f.py: the emulator search no longer finds it"
+done
+# and no other file is marked (it would only slow the run)
+for f in "$ROOT"/tests/auth/test_*.py; do
+  grep -qE "$MARK" "$f" && ! grep -qE "$EMU" "$f" && bad "${f#$ROOT/}: marked emulator without reaching the emulators"
+done
+
+# ---------- 5. the browser tests at once ----------
+# tests.yml's e2e job and pretest.sh run tests/e2e/parallel.sh under the e2e lock
+E2E_JOB="$(awk '/^  e2e:/{f=1} /^  functions-image:/{f=0} f' "$WF")"
+printf '%s\n' "$E2E_JOB" | grep -q 'timeout -k 1m 25m bash parallel.sh$' || bad "tests.yml: the browser tests do not run tests/e2e/parallel.sh"
+printf '%s\n' "$E2E_JOB" | grep -q 'npm test' && bad "tests.yml: the browser tests run npm test (one file after another), not parallel.sh"
+PRE_E2E="$(awk '/^s_e2e\(\) \{/{f=1} f; f && /^\}/{exit}' "$ROOT/scripts/pretest.sh")"
+printf '%s\n' "$PRE_E2E" | grep -q 'exec 9>"$HOME/.ci-e2e.lock"; flock 9' || bad "pretest.sh: s_e2e does not take ~/.ci-e2e.lock"
+[ "$(printf '%s\n' "$PRE_E2E" | grep -c 'bash parallel.sh')" -ge 3 ] || bad "pretest.sh: s_e2e does not run tests/e2e/parallel.sh in every case"
+PAR="$ROOT/tests/e2e/parallel.sh"
+if [ ! -f "$PAR" ]; then bad "tests/e2e/parallel.sh missing"
+else
+  # each slot: its own emulator config (its ports), its own TMPDIR (the Storage emulator's files, the hub's locator)
+  grep -qF 'ci-emulators.sh" "e2e-$k"' "$PAR" || bad "parallel.sh: the slots do not get their own emulator ports"
+  grep -qF 'export TMPDIR="$TMP0/e2e-$k"' "$PAR" || bad "parallel.sh: the slots do not get their own TMPDIR"
+  grep -qF -- '--config "$ROOT/firebase.ci-e2e-$k.json"' "$PAR" || bad "parallel.sh: the emulators do not start on the slot's config"
+  # at most two sets of emulators at once (memory): main alone, hr and scanner one after the other
+  grep -q '^line main & ' "$PAR" && grep -q '^line hr scanner & ' "$PAR" || bad "parallel.sh: more than two sets of emulators at once"
+fi
+# no port written in a browser-test file: every one from tests/e2e/ports.js (a fixed port would reach another slot's
+# server, or a pattern on a port would match nothing — an empty check)
+for f in main.test.js hr.test.js scanner.test.js audit.js next.test.js; do
+  hits="$(grep -nE '127\.0\.0\.1:[0-9]{4}|:(8080|9099|9199|5055|8765|8766)\b' "$ROOT/tests/e2e/$f" | grep -vE '^[0-9]+: *//' | head -3 | cut -c1-160)"
+  [ -z "$hits" ] || bad "tests/e2e/$f: a port written in the file, not from ports.js: $hits"
+done
+# the control: the search finds a written port (the check above is never empty)
+printf "const BASE = 'http://127.0.0.1:8765/';\n" | grep -qE '127\.0\.0\.1:[0-9]{4}|:(8080|9099|9199|5055|8765|8766)\b' || bad "the port search finds nothing"
+# the page takes the emulators' ports from localStorage fsEmulatorPorts, the usual ones without it
+grep -q "localStorage.getItem('fsEmulatorPorts')" "$ROOT/src/lib/firestore-backend.ts" || bad "firestore-backend.ts: no fsEmulatorPorts"
 
 [ "$fail" = 0 ] && echo "CI checks: ok"
 exit "$fail"

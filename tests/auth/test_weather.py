@@ -7,6 +7,8 @@ from test_core import DB, _clear  # noqa: F401 — also initializes the Admin SD
 
 import pytest
 
+pytestmark = pytest.mark.emulator  # reaches the shared emulators: run in one process, never beside another (conftest.py)
+
 import weather
 
 T1, T2 = "t-one", "t-two"

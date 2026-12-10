@@ -7,6 +7,8 @@ on:
       - 'functions/**'
       - 'functions-auth/**'
       - 'tests/auth/**'
+      # the scanner's training checks are not run here (below): a change to them alone deploys nothing
+      - '!tests/auth/test_scan_train_*'
       - '.github/workflows/deploy-functions.yml'
   workflow_dispatch: {}
 
@@ -53,25 +55,25 @@ jobs:
       - name: LibreOffice (the Word templates' test)
         run: which soffice || (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-writer-nogui fonts-dejavu-core)
 
-      # pip's downloads kept between runs (the same key as tests.yml): the scanner's training packages (CPU torch ~200 MB)
+      # pip's downloads kept between runs (only the functions' packages and the test tools: no training packages here)
       - name: Python packages kept
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.txt', 'scripts/scan-train/requirements-synth.txt') }}-scan-train-1
+          key: pip-deploy-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.txt') }}
 
-      # A failing login/user-management test stops the deploy. pytest goes
-      # into a separate venv so it never reaches the deployed functions.
-      # The same packages as tests.yml's "Python for the functions" — tests/auth holds the scanner's training checks
-      # too (they need torch and albumentations); keep the two lists equal.
-      - name: Test login and user management on the emulators
+      # A failing functions test stops the deploy. pytest goes into a separate venv so it never reaches the deployed
+      # functions. Only the server's tests run here: the scanner's training checks (tests/auth/test_scan_train_*.py —
+      # no server code, no emulator; they need torch, albumentations, ONNX...) are left out by --ignore-glob, so their
+      # packages are not installed; they run on every PR in tests.yml's Functions tests (scripts/ci-venv.sh), the gate
+      # before anything reaches main. Every other file in tests/auth runs, as in tests.yml.
+      - name: Test the functions on the emulators
         run: |
           python -m venv "$RUNNER_TEMP/testvenv"
+          # the lock alone in its own pip call: with hashes, pip refuses anything else in the same call without one
           "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions/requirements.lock
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions-auth/requirements.txt pytest pytest-xdist flask opencv-python-headless onnx
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q onnxruntime timm onnx2torch albumentations==2.0.8 albucore==0.0.24
-          firebase emulators:exec --only firestore,auth --project demo-schedule "$RUNNER_TEMP/testvenv/bin/python -m pytest tests/auth -q"
+          "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions-auth/requirements.txt pytest flask
+          firebase emulators:exec --only firestore,auth --project demo-schedule "$RUNNER_TEMP/testvenv/bin/python -m pytest tests/auth --ignore-glob='tests/auth/test_scan_train_*' -q"
 
       - name: Write service account credentials
         run: echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$RUNNER_TEMP/gcp-sa.json"

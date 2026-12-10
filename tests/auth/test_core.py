@@ -13,6 +13,8 @@ import urllib.request
 
 import pytest
 
+pytestmark = pytest.mark.emulator  # reaches the shared emulators: run in one process, never beside another (conftest.py)
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "functions-auth"))
 
 import firebase_admin  # noqa: E402
@@ -328,9 +330,19 @@ def test_http_login_and_users_admin():
 
     # A revoked session (e.g. after a password reset) is refused at once.
     # Revocation has 1-second granularity: a token issued in the same second
-    # still counts as newer, hence the pause first.
-    time.sleep(1.1)
-    auth.revoke_refresh_tokens("u-admin1")
+    # still counts as newer, so the revocation must land in a later second than
+    # the token's own (iat). Checked on what is stored, not by a fixed pause: the
+    # PC's WSL clock steps back at times, and a pause of 1.1 s then revoked in the
+    # token's own second (1 run in ~15, 2026-12-10).
+    iat = auth.verify_id_token(id_token)["iat"]
+    deadline = time.monotonic() + 15
+    while True:
+        if int(time.time()) > iat:
+            auth.revoke_refresh_tokens("u-admin1")
+            if auth.get_user("u-admin1").tokens_valid_after_timestamp > iat * 1000:
+                break
+        assert time.monotonic() < deadline, "the revocation never landed after the token's second"
+        time.sleep(0.2)
     assert _call(main.users_admin, {"action": "listUsers"}, {"Authorization": "Bearer " + id_token})[0] == 401
 
 

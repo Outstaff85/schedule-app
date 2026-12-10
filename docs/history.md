@@ -465,3 +465,12 @@ rule, `_workers_reader`; `loadWorkerAssets` only a sidecar's JSON); and a browse
 file — a signed one too — past `deleteWorkerDoc`'s signed check and archive copy (now no browser delete at all). An
 expired ask was found only when someone read it again, so its files could stay for ever: the next ask of any firm now
 sweeps them. The rest of the old files are listed by `scripts/migrate/leftovers.py`, deleted only with the owner's yes.
+
+## A page route removed under a request in flight ended main.test.js (2026-12-10)
+
+A third full pretest in a row stopped `tests/e2e/main.test.js` after the client contracts check with an unhandled
+`route.fulfill: Route is already handled!` from the context's functions proxy. A page route (`expRoute`, the stuck
+signing routes, the scan routes) passes the requests it does not answer on to the context's (`r.fallback()`), which
+waits for the functions' answer; a `p.unroute()` in that wait made Playwright (1.56) send the request on to the network
+itself, so the proxy's late `fulfill` threw and the whole file ended. The page routes are now never really removed:
+the `page()` helper makes `unroute` turn a page's own route off (it passes every request on, as if gone).

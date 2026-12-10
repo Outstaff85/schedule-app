@@ -3,8 +3,9 @@
 # What runs). Reads the changed paths on stdin, one per line; prints web=, fn=, train= (true/false) for $GITHUB_OUTPUT.
 #   web   — the site (src/, the pages, i18n/, og.css, the build): the build, the node checks, the browser tests
 #   fn    — the server (functions/, functions-auth/, the rules, services/): the rules, functions and browser tests
-#   train — the scanner's training on the PC (scripts/scan-train/): its Python tests, the node mirrors of its code
-#           (phone parity, passport zone sex rule) and the browser phone-parity check
+#   train — the scanner's training on the PC (scripts/scan-train/): its Python tests (tests/auth/test_scan_train_*, run
+#           only for train), the node mirrors of its code (phone parity, passport zone sex rule) and the browser
+#           phone-parity check
 # A path it does not know, the workflows, the CI's own scripts and the tests' own shared files: everything (never a test
 # skipped by doubt). Only words, no test: docs/, *.md, archive/, .claude/ (but the scan-train skill's scripts are under
 # scripts/). tests/ci/check.sh checks this mapping.
@@ -14,8 +15,14 @@ while IFS= read -r f; do
   f="${f%$'\r'}"
   [ -z "$f" ] && continue
   case "$f" in
+    # the two texts a training test reads (test_scan_train_mine: every gen command named, no Russian)
+    docs/scan-training.md|.claude/skills/scan-train/*) train=true ;;
     docs/*|archive/*|.claude/*|*.md|LICENSE*) ;;
     scripts/scan-train/*|tests/auth/test_scan_train_*) train=true ;;
+    # the server's files the training's tests read too: the feedback rules (test_scan_train_real, _publish), the site's
+    # model version (test_scan_train_loop_deliver), Form 101's template (the scenes' page, test_scan_train_scene) — and the
+    # requirements both parts' Python is made from (scripts/ci-venv.sh)
+    functions/feedback.py|functions/scan_models_version.txt|functions/assets/form101/*|functions/requirements*|functions-auth/requirements*) fn=true; train=true ;;
     # read by tests/auth too: the ID sheet's Hebrew words (test_builder_determinism), the address data and its builder
     # (test_addresses), the migrations (test_migrate_*), the builders' self-check (and functions-image)
     i18n/he.json|addresses/*|scripts/addresses/*|src/lib/addresses.ts) web=true; fn=true ;;

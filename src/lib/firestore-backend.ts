@@ -192,11 +192,14 @@ export async function initFirestoreBackend() {
   const auth = authMod.getAuth(app);
   const db = fsMod.getFirestore(app);
   const F = fsMod;
-  // Emulators for tests: localStorage fsEmulator = '127.0.0.1' (host).
+  // Emulators for tests: localStorage fsEmulator = '127.0.0.1' (host); fsEmulatorPorts = '<firestore>,<auth>,<storage>'
+  // (optional: a browser test run beside another on its own ports; the usual 8080, 9099, 9199 when absent).
   const emu = localStorage.getItem('fsEmulator');
+  const emuPorts = (localStorage.getItem('fsEmulatorPorts') || '').split(',').map(Number);
+  const emuPort = (i: number, usual: number) => (Number.isInteger(emuPorts[i]) && emuPorts[i] > 0 ? emuPorts[i] : usual);
   if (emu) {
-    F.connectFirestoreEmulator(db, emu, 8080);
-    authMod.connectAuthEmulator(auth, 'http://' + emu + ':9099', {disableWarnings: true});
+    F.connectFirestoreEmulator(db, emu, emuPort(0, 8080));
+    authMod.connectAuthEmulator(auth, 'http://' + emu + ':' + emuPort(1, 9099), {disableWarnings: true});
   }
   // Storage (file uploads only) is not loaded with the rest: on the first
   // upload, or a few seconds after a signed-in start, whichever comes first.
@@ -204,7 +207,7 @@ export async function initFirestoreBackend() {
   function loadStorage(): Promise<void> {
     return stLoading || (stLoading = cdn('firebase-storage.js').then(m => {
       stMod = m; storage = m.getStorage(app);
-      if (emu) m.connectStorageEmulator(storage, emu, 9199);
+      if (emu) m.connectStorageEmulator(storage, emu, emuPort(2, 9199));
     }).catch(e => { stLoading = null; throw e; }));
   }
   await auth.authStateReady();

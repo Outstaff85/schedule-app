@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+pytestmark = pytest.mark.emulator  # reaches the shared emulators: run in one process, never beside another (conftest.py)
+
 import portal
 
 import core  # noqa: E402

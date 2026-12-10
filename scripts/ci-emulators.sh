@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A copy of firebase.json with the emulators on their own ports (docs/tests.md → What runs): the rules and the
-# functions tests run at the same time as the browser tests on the PC's runners, and the browser tests keep the usual
-# ports (the app connects to 8080 / 9099 / 9199). Usage: ci-emulators.sh <name> <firestore> <auth> <storage>
+# functions tests run at the same time as the browser tests on the PC's runners, and the browser tests run their files
+# side by side, each slot on its own set (tests/e2e/parallel.sh: e2e-<k>; the page is told them in localStorage
+# fsEmulatorPorts). Usage: ci-emulators.sh <name> <firestore> <auth> <storage>
 # → firebase.ci-<name>.json at the repo's root (the rules files resolve from there); the tests reach the emulators by
 # the *_EMULATOR_HOST variables firebase emulators:exec sets.
 set -euo pipefail

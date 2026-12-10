@@ -124,7 +124,7 @@ jobs:
             npx firebase emulators:exec --config ../../firebase.ci-rules.json --only firestore,storage --project demo-schedule "node --test rules.test.mjs"
           } 9>&-
 
-  # The functions tests (tests/auth) on their own emulator ports; a training-only change runs its own checks alone.
+  # The functions tests (tests/auth): the server's on their own emulator ports (fn), the scanner training's (train).
   functions:
     needs: changes
     if: needs.changes.outputs.fn == 'true' || needs.changes.outputs.train == 'true'
@@ -160,16 +160,13 @@ jobs:
           # one functions run at a time on a machine: two runs on the PC's runners would share these ports — the lock is
           # held by this shell only (fd 9 closed for the commands), till the step ends
           exec 9>"$HOME/.ci-fn.lock"; flock 9
-          bash ../../scripts/ci-emulators.sh fn 28080 29099 29199 9>&-
-          # the scanner-training checks (no emulator, no server code, the heaviest) on 4 workers (pytest-xdist); every other
-          # file may reach the shared emulators, so they run after, in one process, as always
-          train_tests="$(echo ../auth/test_scan_train_*.py)"
-          other="true"
-          if [ "${{ needs.changes.outputs.fn }}" = true ]; then other="$PYTHON -m pytest $(ls ../auth/test_*.py | grep -v /test_scan_train_ | tr -s '[:space:]' ' ') -q"; fi
-          npx firebase emulators:exec --config ../../firebase.ci-fn.json --only firestore,auth --project demo-schedule "$PYTHON -m pytest $train_tests -q -n 4 && $other" 9>&-
+          # the training's checks only for a training change, the server's (under the emulators) only for a server change;
+          # neither hides the other (scripts/ci-functions-tests.sh)
+          bash ../../scripts/ci-functions-tests.sh "${{ needs.changes.outputs.train }}" "${{ needs.changes.outputs.fn }}" 9>&-
 
-  # The browser tests on the built dist/ (the usual emulator ports: the app connects to them); a training-only change
-  # runs the phone parity check alone (the lab's resampling against gen/phone.py).
+  # The browser tests on the built dist/, three files at a time (tests/e2e/parallel.sh: each emulator file on its own
+  # ports, the page told them in localStorage fsEmulatorPorts); a training-only change runs the phone parity check alone
+  # (the lab's resampling against gen/phone.py).
   e2e:
     needs: changes
     if: needs.changes.outputs.web == 'true' || needs.changes.outputs.fn == 'true' || needs.changes.outputs.train == 'true'
@@ -209,17 +206,18 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/tmp"; mkdir -p "$TMPDIR"
           # the committed lock pins firebase-tools (the version tests/rules has) and everything else
           npm ci --no-audit --no-fund --prefer-offline
-          # one browser-test run at a time on a machine: the fixed ports (the emulators 8080 / 9099 / 9199 / 4400 / 4500 /
-          # 9150, the site 8765, the functions 5055, /next 8766) would clash between two runs (two PRs, a PR and a run by
-          # hand) on the PC's runners — the lock is held by this shell only (fd 9 closed for the commands), till the step ends
+          # one browser-test run at a time on a machine: its slots' fixed ports (parallel.sh: 21xxx-23xxx — the emulators,
+          # the site, the functions, /next) would clash between two runs (two PRs, a PR and a run by hand) on the PC's
+          # runners, and two runs' emulators would not fit its memory — the lock is held by this shell only (fd 9 closed
+          # for the commands), till the step ends
           exec 9>"$HOME/.ci-e2e.lock"; flock 9
           {
             # the browser kept on the PC; its system packages installed once (~/.playwright-deps)
             if [ -f ~/.playwright-deps ]; then npx playwright install chromium; else npx playwright install --with-deps chromium && touch ~/.playwright-deps; fi
             if [ "${{ needs.changes.outputs.web }}" = true ] || [ "${{ needs.changes.outputs.fn }}" = true ]; then
-              timeout -k 1m 25m npm test
+              timeout -k 1m 25m bash parallel.sh
             else
-              timeout -k 1m 25m bash -c 'npm run build && npm run test:phone'
+              timeout -k 1m 25m bash parallel.sh phone
             fi
           } 9>&-
 
