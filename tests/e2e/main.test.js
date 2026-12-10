@@ -577,7 +577,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       const r = {def: document.documentElement.dataset.theme, stored: localStorage.getItem('uiTheme')};
       const wait = ms => new Promise(res => setTimeout(res, ms));
       document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await wait(200);
-      const sw = () => document.querySelector('[data-testid=account-theme] [data-testid=theme-switch]');
+      const sw = () => document.querySelector('header [data-testid=header-theme] [data-testid=theme-switch]');
+      r.notInMenu = !document.querySelector('[data-testid=account-menu] [data-testid=theme-switch]');
       r.items = [...sw().querySelectorAll('button[data-theme-v]')].map(b => b.dataset.testid.slice(6) + '/' + b.innerText.trim()).join();
       // the menu in the windows' glass (owner 2026-10-26): the sheet gradient and the glass edge, its tail in the same
       // fill (never black) with the same edge; Dark / Light / System fit inside the menu, none cut off
@@ -587,9 +588,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         r.menuGlass = /gradient/.test(cs.backgroundImage) && cs.borderTopColor === rgb(root.getPropertyValue('--glass-edge').trim());
         r.tail = !!tail && getComputedStyle(tail).fill === rgb(root.getPropertyValue('--plate-top').trim()) && getComputedStyle(tail).fill !== 'rgb(0, 0, 0)' && getComputedStyle(edge).stroke === cs.borderTopColor;
         const mb = m.getBoundingClientRect();
-        r.fits = [...sw().querySelectorAll('button[data-theme-v]')].every(b => { const bb = b.getBoundingClientRect(); return bb.left >= mb.left && bb.right <= mb.right; });
+        r.fits = mb.width > 0 && sw().getBoundingClientRect().width > 0;
         // no words beside it (owner, 2026-12-09): the moon and the sun inside the switch, no Theme label
-        r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=account-theme]').innerText); }
+        r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=header-theme]').innerText); }
       sw().querySelector('[data-testid=theme-light]').click(); await wait(100);
       r.light = document.documentElement.dataset.theme; r.saved = localStorage.getItem('uiTheme');
       r.on = (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid?.slice(6); r.toggle = sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'checked'; // the knob at the right once Light is picked
@@ -598,8 +599,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200);
       return r;
     });
-    ok(th.def === 'dark' && th.items === 'dark/Dark,light/Light' && th.toggle && th.light === 'light' && th.saved === 'light' && th.on === 'light' && th.open && th.ground === '#eef1f7', 'theme: Dark by default; the account menu\'s one switch (Dark / Light) turns the light theme on, on this device ' + JSON.stringify(th));
-    ok(th.menuGlass && th.tail && th.fits && th.noWords, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), Dark and Light fit its width ' + JSON.stringify(th));
+    ok(th.def === 'dark' && th.notInMenu && th.items === 'dark/Dark,light/Light' && th.toggle && th.light === 'light' && th.saved === 'light' && th.on === 'light' && th.open && th.ground === '#eef1f7', 'theme: Dark by default; the title bar\'s one switch beside the bell (Dark / Light), none in the account menu, turns the light theme on, on this device ' + JSON.stringify(th));
+    ok(th.menuGlass && th.tail && th.fits && th.noWords, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), the theme switch shown ' + JSON.stringify(th));
     await sleep(1500);
     const c3 = await newCtx(); const p3 = await page(c3);
     await p3.goto(BASE + 'schedule-manager.html'); await p3.waitForSelector('#loginScreen', {state:'visible'});
@@ -611,7 +612,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // and back: Dark again, on the account too
     await p3.evaluate(async () => { const wait = ms => new Promise(res => setTimeout(res, ms));
       document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await wait(200);
-      document.querySelector('[data-testid=account-theme] [data-testid=theme-dark]').click(); await wait(100);
+      document.querySelector('[data-testid=header-theme] [data-testid=theme-dark]').click(); await wait(300);
       document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200); });
     await sleep(800);
     ok(await p3.evaluate(() => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark' && getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() === '#10141f'), 'theme: Dark switches the light theme off again');

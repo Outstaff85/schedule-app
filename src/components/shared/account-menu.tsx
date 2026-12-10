@@ -1,8 +1,9 @@
 // AccountMenu: the account at the top right (header variant C, the old pages'
 // .acct / toggleAccountMenu): one round button with the login's first letter
 // (and its name on a computer); inside, the name and role on top, then the
-// page's items, the theme switch (Dark / Light / System — ThemeSwitch, its
-// segments stacked so the three fit the menu's width) and
+// page's items, the theme switch (ThemeSwitch: Dark / Light; left out with
+// `theme={false}` where the page puts it in its title bar — the manager app,
+// beside the bell, owner 2026-12-10) and
 // Sign out last, in red. Built on the Dropdown Menu.
 import * as React from 'react';
 import { IconChevronDown, IconLogout } from '@tabler/icons-react';
@@ -11,7 +12,7 @@ import { ThemeSwitch } from '@/components/shared/theme-switch';
 import type { ThemeChoice } from '@/lib/theme';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
-export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, children }: {
+export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, theme = true, children }: {
   name: string;
   /** the firm after the name on the button (the manager app: "owner1 · Firm One") */
   firm?: string;
@@ -20,6 +21,8 @@ export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, children 
   onSignOut: () => void;
   /** keeps the theme on the signed-in user's account (updateMyTheme) */
   onThemeSave?: (c: ThemeChoice) => void;
+  /** false: no theme switch in the menu (the page shows it elsewhere) */
+  theme?: boolean;
   /** more items (DropdownMenuItem) before Sign out */
   children?: React.ReactNode;
 }) {
@@ -41,10 +44,12 @@ export function AccountMenu({ name, firm, sub, onSignOut, onThemeSave, children 
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {children}
-        <div className="flex justify-center px-1 pb-1.5 pt-1" data-testid="account-theme">
-          <ThemeSwitch onSave={onThemeSave} />
-        </div>
-        <DropdownMenuSeparator />
+        {theme && <>
+          <div className="flex justify-center px-1 pb-1.5 pt-1" data-testid="account-theme">
+            <ThemeSwitch onSave={onThemeSave} />
+          </div>
+          <DropdownMenuSeparator />
+        </>}
         <DropdownMenuItem destructive onSelect={onSignOut}><IconLogout />{tr('Sign out')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

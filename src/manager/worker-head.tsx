@@ -27,16 +27,18 @@ export function TiIcon({ name, className }: { name: string; className?: string }
 
 export const initials = (n: string) => String(n || '?').trim().split(/\s+/).map(x => x.charAt(0)).join('').slice(0, 2).toUpperCase();
 
-/** `corner`: a small badge on the avatar's top right, as the bell's count, with its bump (the NEW badge — owner, 2026-12-09). */
+/** `corner`: a small badge right after the name, a little above it (owner, 2026-12-10), as the bell's count, with its bump (the NEW badge — owner, 2026-12-09); the line then keeps room above it, so a scrolling card body never cuts it. */
 export function WorkerHeadLine({ head, title, right, corner }: { head: Head; title?: React.ReactNode; right?: React.ReactNode; corner?: React.ReactNode }) {
   return (
-    <div className="mb-2.5 flex items-center gap-3" data-testid="worker-head" style={{ ['--c' as string]: head.color }}>
+    <div className={cn('mb-2.5 flex items-center gap-3', corner && 'pt-2')} data-testid="worker-head" style={{ ['--c' as string]: head.color }}>
       <div className="relative grid size-11 shrink-0 place-items-center rounded-full text-base font-bold text-ink" style={{ background: 'color-mix(in srgb, var(--c) 34%, rgba(var(--tint),.06))', boxShadow: 'inset 0 0 0 2px var(--c)' }}>
         {initials(head.name)}
-        {corner && <span className="absolute -right-2.5 -top-1.5 z-[1] flex animate-[og-bump_2.4s_ease-in-out_infinite] rounded-full shadow-[0_0_0_2px_var(--ground)] empty:hidden" data-testid="worker-head-corner">{corner}</span>}
       </div>
       <div className="min-w-0 flex-1">
-        <h4 className="truncate text-lg font-bold text-ink" data-testid="worker-head-name">{title ?? head.name}</h4>
+        <div className="flex min-w-0 items-start gap-1.5">
+          <h4 className="min-w-0 truncate text-lg font-bold text-ink" data-testid="worker-head-name">{title ?? head.name}</h4>
+          {corner && <span className="-mt-2 -ml-2 flex shrink-0 animate-[og-bump_2.4s_ease-in-out_infinite] rounded-full shadow-[0_0_0_1px_var(--ground)] empty:hidden" data-testid="worker-head-corner">{corner}</span>}
+        </div>
         <p className="text-[13px] text-ink-2"><Line parts={[head.site && <span key="s" className="text-ink">{head.site}</span>, <TodayPin key="p" w={head} />]} /></p>
       </div>
       {right ?? (

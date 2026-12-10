@@ -13,6 +13,7 @@ import { LanguageScope, adoptLanguage, tr } from '@/lib/i18n';
 import { Shell, ShellGreeting, type ShellSection } from '@/components/shared/shell';
 import { AppBrand, ShellBell } from '@/components/shared/app-brand';
 import { AccountMenu } from '@/components/shared/account-menu';
+import { ThemeSwitch } from '@/components/shared/theme-switch';
 import { LanguageButton } from '@/components/shared/language';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { useFrame } from './frame-core';
@@ -64,10 +65,12 @@ export function Frame({ api }: { api: ManagerBridge }) {
       onSelect={k => api.switchTab(k)}
       center={f.greet && <ShellGreeting name={f.greet.name} wx={f.greet.wx} />}
       tools={<>
+        {/* the theme switch beside the bell, not in the account menu (owner, 2026-12-10) */}
+        <span className="flex shrink-0" data-testid="header-theme"><ThemeSwitch onSave={t => api.saveTheme(t)} /></span>
         {f.bell.shown && <ShellBell count={f.bell.count} onClick={e => api.toggleBell(e.nativeEvent)} />}
         <LanguageButton onPick={l => api.setLanguage(l)} />
         {a && (
-          <AccountMenu name={a.name} firm={a.firm} sub={a.sub} onSignOut={() => api.signOut()} onThemeSave={t => api.saveTheme(t)}>
+          <AccountMenu name={a.name} firm={a.firm} sub={a.sub} onSignOut={() => api.signOut()} theme={false}>
             {f.install && <DropdownMenuItem onSelect={() => api.installApp()} data-testid="account-install"><IconDownload />{tr('Install app')}</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => api.editMyName()} data-testid="account-name"><IconUserEdit />{tr('My name')}</DropdownMenuItem>
           </AccountMenu>
