@@ -427,7 +427,13 @@ SUPPLIER_WORKER_FIELDS = ("id", "name", "docGiven", "docSurname", "docId", "docT
                           "address", "houseNumber", "city", "maritalStatus", "healthFund", "workStartDate",
                           "phone", "docChildren", "clientIds", "supplierId", "startDate",
                           "expiryEnabled", "expiryMonths", "expiryWarnMonths", "docExpiry",
-                          "avatarB64", "colorIdx", "notes", "createdAt", "schedule")
+                          "avatarB64", "colorIdx", "notes", "createdAt", "schedule", "dateShifts", "status",
+                          "signDate")
+# A worker's documents go to its supplier only as dates, for the bell (an expiring visa, permit, insurance; the
+# contract term's start): never a file, a link, a name or a scan (docs/portals.md → The supplier's bell).
+SUPPLIER_DOC_FIELDS = ("type", "expiry", "uploadedAt", "contractDate", "signed")
+# The bell's read list (notifReads/{uid}, the same doc a manager-side login keeps): at most 500 ids of 200 characters.
+NOTIF_READ_MAX, NOTIF_ID_MAX = 500, 200
 SUPPLIER_EDITABLE = ("docGiven", "docSurname", "phone", "docId", "address", "houseNumber", "city", "docDob",
                      "docSex", "maritalStatus", "healthFund", "startDate", "notes", "status", "docType", "docExpiry")
 DOC_TYPES = ("israeli_id", "passport")
@@ -452,6 +458,7 @@ E_NO_SECTION = "Not allowed for this login"
 
 def strip_worker(d, supplier_id, pay=False):
     o = {k: d[k] for k in SUPPLIER_WORKER_FIELDS if k in d}
+    o["docs"] = [{k: x[k] for k in SUPPLIER_DOC_FIELDS if k in x} for x in (d.get("docs") or []) if isinstance(x, dict)]
     if pay:
         o.update({k: d[k] for k in SUPPLIER_PAY_FIELDS if k in d})
     sr = (d.get("supplierRates") or {}).get(supplier_id) or {}
@@ -523,6 +530,34 @@ def supplier_action(db, caller, body, bucket=None):
                 e["ts"] = ts.isoformat().replace("+00:00", "Z") if hasattr(ts, "isoformat") else d.get("tsRaw")
                 entries.append(e)
         return {"entries": entries}
+
+    # The bell's read list: this login's own notifReads doc, merged (never a blind overwrite — another device's reads
+    # stay), the ids sent last, so the cut to the last 500 drops the oldest stored ones first.
+    if action in ("loadNotifReads", "saveNotifReads"):
+        uid = str(caller.get("uid") or "")
+        if not uid:
+            return {"error": E_SUPPLIER_ONLY}
+        ref = db.collection("notifReads").document(uid)
+        if action == "loadNotifReads":
+            snap = ref.get()
+            return {"ok": True, "ids": list((snap.to_dict() or {}).get("ids") or []) if snap.exists else []}
+        sent = [x for x in (body.get("ids") or []) if isinstance(x, str) and len(x) <= NOTIF_ID_MAX]
+        if not isinstance(body.get("ids"), list):
+            sent = []
+
+        from google.cloud import firestore as gfs
+
+        @gfs.transactional
+        def _merge(tx):
+            snap = ref.get(transaction=tx)
+            mine = set(sent)
+            stored = [x for x in ((snap.to_dict() or {}).get("ids") or [] if snap.exists else [])
+                      if isinstance(x, str) and x not in mine]
+            ids = list(dict.fromkeys(stored + sent))[-NOTIF_READ_MAX:]
+            tx.set(ref, {"ids": ids, "at": datetime.now(timezone.utc).isoformat()})
+
+        _merge(db.transaction())
+        return {"ok": True}
 
     # Its workers are changed with the Workers tab, its hours sent and listed with Commission.
     if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage") and "workers" not in rights:

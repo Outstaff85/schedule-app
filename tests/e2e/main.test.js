@@ -401,7 +401,23 @@ let fsSeen = 0;
       oneRow: !document.querySelector('[data-testid=shell-crumb]') && Math.abs(c.top - a.top) < 12 && Math.abs(br.top - a.top) < 12 && hd.height < 70, fixed: tb.position === 'sticky' && tb.top === '0px',
       greetHidden: getComputedStyle(document.querySelector('[data-testid=shell-greet-text]')).display === 'none' && !!document.querySelector('[data-testid=shell-greeting] svg.gic'),
       shortDate: getComputedStyle(document.querySelector('[data-testid=shell-date] > span:last-child')).display !== 'none' && getComputedStyle(document.querySelector('[data-testid=shell-date] > span:first-child')).display === 'none',
-      noMenu: !document.querySelector('[data-testid=shell-menu]') && box('[data-testid=shell-bar]').bottom > innerHeight - 2}; });
+      noMenu: !document.querySelector('[data-testid=shell-menu]') && box('[data-testid=shell-bar]').bottom > innerHeight - 2,
+      // the day and month only (no weekday), the theme switch not in the title bar, and the date and weather never
+      // under the buttons (owner, 2026-12-10: they ran under the account on a phone)
+      dayMonth: (() => { const t = document.querySelector('[data-testid=shell-date] > span:last-child').innerText.trim(); return /^\d{1,2} \S+$/.test(t) ? t : 'bad:' + t; })(),
+      noHeadTheme: !document.querySelector('[data-testid=header-theme]').getClientRects().length,
+      clear: (() => { const tools = [...document.querySelectorAll('[data-slot=shell] > header [data-testid=shell-bell], [data-slot=shell] > header [data-testid=lang-btn], [data-testid=account-btn]')]
+        .filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect().left); return tools.length >= 2 && c.right <= Math.min(...tools) + 1; })()}; });
+  // on a phone the theme switch is in the account menu: shown there, and it works
+  const t3m = await p.evaluate(async () => {
+    const menu = () => document.querySelector('[data-testid=account-menu]');
+    document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await T.until(menu, 3000);
+    const sw = () => menu() && menu().querySelector('[data-testid=theme-switch]');
+    const r = {shown: !!sw() && sw().getClientRects().length > 0};
+    if (r.shown) { sw().querySelector('[data-testid=theme-light]').click(); await T.until(() => document.documentElement.dataset.theme === 'light', 3000); r.light = document.documentElement.dataset.theme;
+      sw().querySelector('[data-testid=theme-dark]').click(); await T.until(() => document.documentElement.dataset.theme === 'dark', 3000); r.dark = document.documentElement.dataset.theme; }
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await T.until(() => !menu(), 2000);
+    return r; });
   await p.screenshot({path: SP + '/t3-today.png'}).catch(()=>{});
   // A long list on a phone scrolls to its end above the bottom bar: the page keeps room for the bar under its last row.
   const endGap = await p.evaluate(async () => {
@@ -529,6 +545,8 @@ let fsSeen = 0;
   await p.setViewportSize({width: 1280, height: 720});
   ok(t3.stats === 4 && t3.row && t3.lines >= 1, 'today: four figure tiles in one row on a phone and colored plates ' + JSON.stringify(t3));
   ok(t3.oneRow && t3.fixed && t3.greetHidden && t3.shortDate && t3.noMenu, 'V7 on a phone: one header row fixed at the top (logo · short date and weather · buttons; no breadcrumb), the greeting\'s words hidden, the bottom bar stays ' + JSON.stringify(t3));
+  ok(!/^bad/.test(t3.dayMonth) && t3.noHeadTheme && t3.clear && t3m.shown && t3m.light === 'light' && t3m.dark === 'dark',
+    'title bar on a phone: the day and month only, the date and weather clear of the buttons; the theme switch in the account menu, not the title bar, and it works ' + JSON.stringify({t3, t3m}));
   // On a phone a worker card is compact: one summary line instead of the detail rows.
   await p.setViewportSize({width: 390, height: 800});
   const wc = await p.evaluate(async () => { switchTab('workers');
@@ -673,7 +691,8 @@ let fsSeen = 0;
       const menu = () => document.querySelector('[data-testid=account-menu]');
       document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await T.until(menu, 3000);
       const sw = () => document.querySelector('header [data-testid=header-theme] [data-testid=theme-switch]');
-      r.notInMenu = !document.querySelector('[data-testid=account-menu] [data-testid=theme-switch]');
+      // on a computer the menu's own switch is not shown (it is there only for a phone — theme="phone")
+      r.notInMenu = [...document.querySelectorAll('[data-testid=account-menu] [data-testid=theme-switch]')].every(e => !e.getClientRects().length);
       r.items = [...sw().querySelectorAll('button[data-theme-v]')].map(b => b.dataset.testid.slice(6) + '/' + b.innerText.trim()).join();
       // the menu in the windows' glass (owner 2026-10-26): the sheet gradient and the glass edge, its tail in the same
       // fill (never black) with the same edge; Dark / Light / System fit inside the menu, none cut off
@@ -4722,8 +4741,45 @@ let fsSeen = 0;
       && !!document.querySelector('[data-testid="supplier-portal"][data-ready="1"]'), label, {timeout: 5000}).catch(() => {}); };
   const sched = () => JSON.parse((supReplies.filter(x => x.action === 'loadSchedule').pop() || {text: '{}'}).text);
   const s0 = sched();
-  ok((s0.workers || []).length === 1 && s0.workers[0].name === 'Avi Cohen' && !('token' in s0.workers[0]) && !['docUrl', 'docFileId', 'sigFileId', 'scanPages', 'assetsFileId', 'docs'].some(k => k in s0.workers[0]) && s0.workers[0].hourlyRate === 50 && s0.showPay === true
+  ok((s0.workers || []).length === 1 && s0.workers[0].name === 'Avi Cohen' && !('token' in s0.workers[0]) && !['docUrl', 'docFileId', 'sigFileId', 'scanPages', 'assetsFileId'].some(k => k in s0.workers[0])
+    && (s0.workers[0].docs || []).every(d => Object.keys(d).every(k => ['type', 'expiry', 'uploadedAt', 'contractDate', 'signed'].includes(k))) && s0.workers[0].hourlyRate === 50 && s0.showPay === true
     && !JSON.stringify(s0.clients).includes('billRate') && !supReplies.some(x => /tok-|billRate|gpsAccuracy|"lat"|\/form101\/|\/signature\//.test(x.text)), 'supplier: own worker only; no token or file link; sees pay by default (own rate), never client billing or GPS');
+  // The supplier's bell (docs/portals.md → The supplier's bell): its own workers' documents as dates only — a visa
+  // expired, an insurance expiring, the contract ending — the same notices a manager gets, opened on its Workers tab;
+  // Mark all read kept on its account through the supplier function (the reply rewritten; "today" is E2E_NOW).
+  {
+    const day = n => { const t = new Date(process.env.E2E_NOW || Date.now()); t.setDate(t.getDate() + n); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); };
+    supTweak = j => { Object.assign(j.workers[0], {status: 'active', expiryEnabled: true, expiryMonths: 1, expiryWarnMonths: 0, startDate: day(-40),
+      docs: [{type: 'visa', expiry: day(-3), uploadedAt: day(-200)}, {type: 'insurance', expiry: day(10), uploadedAt: day(-100)}]}); };
+    await p.reload(); await waitFor(p, supReady, 15000);
+    const bellOf = () => p.evaluate(() => { const b = document.querySelector('[data-testid=shell-bell]'), c = b && b.querySelector('.og-bell-n');
+      return {shown: !!b && b.offsetParent !== null, n: c ? Number(c.textContent) : 0}; });
+    await waitFor(p, () => { const c = document.querySelector('[data-testid=shell-bell] .og-bell-n'); return !!c && Number(c.textContent) >= 3; }, 8000);
+    const b0 = await bellOf();
+    await p.click('[data-testid=shell-bell]');
+    await waitFor(p, () => document.querySelectorAll('#bellPanel .og-ni').length >= 3, 5000);
+    const titles = await p.evaluate(() => [...document.querySelectorAll('#bellPanel .og-ni')].map(x => x.textContent.replace(/\s+/g, ' ')));
+    const has = re => titles.some(t => re.test(t) && /Avi Cohen/.test(t));
+    ok(b0.shown && b0.n === 3 && titles.length === 3 && has(/Visa expired/i) && has(/Insurance expiring/i) && has(/Contract ended/i),
+      'supplier bell: its worker: a visa expired, insurance expiring and contract ended — counted and listed ' + JSON.stringify({b0, titles}));
+    const saves0 = supReplies.filter(x => x.action === 'saveNotifReads').length;
+    await p.click('#bellPanel .og-npop-all');
+    await waitFor(p, () => { const c = document.querySelector('[data-testid=shell-bell] .og-bell-n'); return !c || c.textContent === '' || c.textContent === '0' || c.offsetParent === null; }, 5000);
+    const t0 = Date.now(); while (supReplies.filter(x => x.action === 'saveNotifReads').length === saves0 && Date.now() - t0 < 5000) await new Promise(r => setTimeout(r, 50));
+    const saved = supReplies.filter(x => x.action === 'saveNotifReads').length > saves0;
+    await p.reload(); await waitFor(p, supReady, 15000);
+    const loads = () => supReplies.filter(x => x.action === 'loadNotifReads').length;
+    const l0 = loads(), t1 = Date.now(); while (loads() === l0 && Date.now() - t1 < 5000) await new Promise(r => setTimeout(r, 50));
+    await p.waitForFunction(() => !!document.querySelector('[data-testid=shell-bell]'), null, {timeout: 5000}).catch(() => {});
+    const b1 = await bellOf();
+    await p.click('[data-testid=shell-bell]');
+    await waitFor(p, () => document.querySelectorAll('#bellPanel .og-ni').length >= 3, 5000);
+    const unread = await p.evaluate(() => document.querySelectorAll('#bellPanel .og-ni.new').length);
+    await p.click('#bellPanel .og-ni');
+    const opened = await waitFor(p, () => [...document.querySelectorAll('[data-testid="shell-menu"] button[aria-current="page"]')].some(b => b.innerText.includes('Workers')), 5000);
+    ok(saved && b1.shown && b1.n === 0 && unread === 0 && opened, 'supplier bell: Mark all read kept on its account (the supplier function), still read after a reload; a tap opens its Workers tab ' + JSON.stringify({saved, b1, unread, opened}));
+    supTweak = null; await p.reload(); await waitFor(p, supReady, 15000);
+  }
   const s_sp0 = await p.evaluate(() => ({tabs: [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim()).join()}));
   ok(s_sp0.tabs === 'Today,Workers,Commission,Hours', 'supplier: its tabs in the manager frame (Hours with an hours tick) ' + JSON.stringify(s_sp0));
   // Dashboard: figures (on site, my workers, punches today) and today's punches.

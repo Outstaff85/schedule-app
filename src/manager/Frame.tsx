@@ -65,12 +65,13 @@ export function Frame({ api }: { api: ManagerBridge }) {
       onSelect={k => api.switchTab(k)}
       center={f.greet && <ShellGreeting name={f.greet.name} wx={f.greet.wx} />}
       tools={<>
-        {/* the theme switch beside the bell, not in the account menu (owner, 2026-12-10) */}
-        <span className="flex shrink-0" data-testid="header-theme"><ThemeSwitch onSave={t => api.saveTheme(t)} /></span>
+        {/* the theme switch beside the bell on a computer; on a phone it is in the account menu, so the title bar's one
+            row has room for the date and the weather (owner, 2026-12-10) */}
+        <span className="flex shrink-0 max-[700px]:hidden" data-testid="header-theme"><ThemeSwitch onSave={t => api.saveTheme(t)} /></span>
         {f.bell.shown && <ShellBell count={f.bell.count} onClick={e => api.toggleBell(e.nativeEvent)} />}
         <LanguageButton onPick={l => api.setLanguage(l)} />
         {a && (
-          <AccountMenu name={a.name} firm={a.firm} sub={a.sub} onSignOut={() => api.signOut()} theme={false}>
+          <AccountMenu name={a.name} firm={a.firm} sub={a.sub} onSignOut={() => api.signOut()} onThemeSave={t => api.saveTheme(t)} theme="phone">
             {f.install && <DropdownMenuItem onSelect={() => api.installApp()} data-testid="account-install"><IconDownload />{tr('Install app')}</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => api.editMyName()} data-testid="account-name"><IconUserEdit />{tr('My name')}</DropdownMenuItem>
           </AccountMenu>

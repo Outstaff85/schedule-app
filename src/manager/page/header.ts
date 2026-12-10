@@ -17,6 +17,7 @@ import { showToast } from '../toast';
 import { frameState, setFrame } from '../frame-core';
 import { trainingStats } from '../../scan/server';
 import { loopNotice } from '../logic/scanloop';
+import { DATA_KEY, queryClient, supplierCall, type SupplierData } from '../../supplier/api';
 Object.defineProperties(window, {
   "__notifRead": {get: () => __notifRead, set: (v?: any) => { __notifRead = v; }, configurable: true},
   "__notifReadLoaded": {get: () => __notifReadLoaded, set: (v?: any) => { __notifReadLoaded = v; }, configurable: true},
@@ -63,22 +64,41 @@ async function loadWeather(){
 // expired, contracts ending, no punch on today's shift, hours waiting for
 // approval, a client that approved a month. Each has a steady id; the ids this
 // login has read are kept on its account (notifReads/{uid}, loadNotifReads /
-// saveNotifReads), so "Mark all read" follows it to every device.
+// saveNotifReads), so "Mark all read" follows it to every device. A supplier's
+// bell is the same, over its own workers only, from the supplier function's data
+// (supplierNotifs; docs/portals.md → The supplier's bell).
 let __notifRead=new Set<string>(), __notifReadLoaded=false, __notifApprovals: any=[], __notifApprAt=0;
-function notifEnabled(){ const s=getSession(); return !!s && ['superadmin','tenant_admin','staff','hr'].includes(s.role||''); }
+function notifEnabled(){ const s=getSession(); return !!s && ['superadmin','tenant_admin','staff','hr','supplier'].includes(s.role||''); }
+const isSupplierBell=()=>getSession()?.role==='supplier';
+// One worker's notifications: an ID / passport, a document (visa, permit, insurance…) expiring or expired, the
+// contract ending, no punch on today's shift — the same for every login that has a bell, over the workers it sees.
+function workerNotifs(out: any[], w: any, t: string, todayLog: any[], open: ()=>void, acts: boolean){
+  const now=new Date(), today=localYMD(now), dayStart=new Date(now).setHours(0,0,0,0);
+  const st=workerDocStatus(w);
+  if(st.expiry){ const bad=st.expiry.level==='error'; out.push({id:t+'doc:'+w.id+':id:'+w.docExpiry, lvl:bad?'red':'amber', icon:'ti-id', title:bad?tr('ID / passport expired'):tr('ID / passport expiring'), detail:w.name+' · '+st.expiry.text, at:bad?+st.expiry.date:dayStart, open}); }
+  st.docExpiries.forEach((x?: any)=>{ const bad=x.level==='error', label=tr(WORKER_DOC_TYPES[x.doc.type]||'Document');
+    out.push({id:t+'doc:'+w.id+':'+x.doc.type+':'+x.doc.expiry, lvl:bad?'red':'amber', icon:'ti-id-badge-2', title:bad?tr('{0} expired',{0:label}):tr('{0} expiring',{0:label}), detail:w.name+' · '+x.text, at:bad?+x.date:dayStart, open}); });
+  const ex=workerExpiryStatus(w);
+  if(ex) out.push({id:t+'contract:'+w.id+':'+localYMD(ex.deadline), lvl:ex.level==='overdue'?'red':'amber', icon:'ti-file-certificate', title:ex.level==='overdue'?tr('Contract ended'):tr('Contract ending'), detail:w.name+' · '+ex.deadline.toLocaleDateString('en-GB'), at:ex.level==='overdue'?+ex.deadline:dayStart, open});
+  const td=workerToday(w,todayLog);
+  if(td.k==='none'){ const [h,m]=String(td.sh.start).split(':').map(Number); out.push({id:t+'nopunch:'+w.id+':'+today, lvl:'red', icon:'ti-clock-off', title:tr('No punch on today\'s shift'), detail:w.name+' · '+td.sh.start+'–'+(td.sh.end||''), at:new Date(now).setHours(h||0,m||0,0,0), open, acts:acts?noPunchActs(w,td.sh):[]}); }
+}
+// A supplier's bell: its own workers (the supplier function's data, kept by the portal's query cache), opened on its
+// Workers tab; its read list through the same function.
+function supplierNotifs(){
+  const out: any[]=[], s: any=getSession()||{}, d=queryClient.getQueryData<SupplierData>(DATA_KEY);
+  if(!d) return out;
+  const t='sup:'+(s.tenantId||'')+':'+(s.supplierId||'')+':', day=new Date().toDateString();
+  const todayLog=(d.punches||[]).filter((e?: any)=>new Date(e.ts).toDateString()===day);
+  const open=()=>{ if((frameState().tabs||[]).includes('workers')) switchTab('workers'); };
+  d.workers.filter(isActiveWorker).forEach((w?: any)=>workerNotifs(out, w, t, todayLog, open, false));
+  return out.sort((a,b)=>b.at-a.at);
+}
 function notifList(){
-  const out: any=[], t=fsTenantId()+':', now=new Date(), today=localYMD(now), dayStart=new Date(now).setHours(0,0,0,0);
+  if(isSupplierBell()) return supplierNotifs();
+  const out: any=[], t=fsTenantId()+':', dayStart=new Date().setHours(0,0,0,0);
   const todayLog=todayPunchLog();
-  workers.filter(isActiveWorker).forEach((w?: any)=>{
-    const st=workerDocStatus(w);
-    if(st.expiry){ const bad=st.expiry.level==='error'; out.push({id:t+'doc:'+w.id+':id:'+w.docExpiry, lvl:bad?'red':'amber', icon:'ti-id', title:bad?tr('ID / passport expired'):tr('ID / passport expiring'), detail:w.name+' · '+st.expiry.text, at:bad?+st.expiry.date:dayStart, open:()=>openNotices(w.id)}); }
-    st.docExpiries.forEach((x?: any)=>{ const bad=x.level==='error', label=tr(WORKER_DOC_TYPES[x.doc.type]||'Document');
-      out.push({id:t+'doc:'+w.id+':'+x.doc.type+':'+x.doc.expiry, lvl:bad?'red':'amber', icon:'ti-id-badge-2', title:bad?tr('{0} expired',{0:label}):tr('{0} expiring',{0:label}), detail:w.name+' · '+x.text, at:bad?+x.date:dayStart, open:()=>openNotices(w.id)}); });
-    const ex=workerExpiryStatus(w);
-    if(ex) out.push({id:t+'contract:'+w.id+':'+localYMD(ex.deadline), lvl:ex.level==='overdue'?'red':'amber', icon:'ti-file-certificate', title:ex.level==='overdue'?tr('Contract ended'):tr('Contract ending'), detail:w.name+' · '+ex.deadline.toLocaleDateString('en-GB'), at:ex.level==='overdue'?+ex.deadline:dayStart, open:()=>openNotices(w.id)});
-    const td=workerToday(w,todayLog);
-    if(td.k==='none'){ const [h,m]=String(td.sh.start).split(':').map(Number); out.push({id:t+'nopunch:'+w.id+':'+today, lvl:'red', icon:'ti-clock-off', title:tr('No punch on today\'s shift'), detail:w.name+' · '+td.sh.start+'–'+(td.sh.end||''), at:new Date(now).setHours(h||0,m||0,0,0), open:()=>openNotices(w.id), acts:noPunchActs(w,td.sh)}); }
-  });
+  workers.filter(isActiveWorker).forEach((w?: any)=>workerNotifs(out, w, t, todayLog, ()=>openNotices(w.id), true));
   if(hasPermission('accounting')&&!isHrSession()) (__hoursBatches||[]).filter((b?: any)=>b.status==='pending').forEach((b?: any)=>{
     out.push({id:t+'hours:'+b.batchId, lvl:'blue', icon:'ti-clock-hour-4', title:tr('Hours waiting for approval'), detail:[b.fileName,b.uploadedBy].filter(Boolean).join(' · '), at:Date.parse(b.uploadedAt)||dayStart, open:()=>switchTab('accounting')}); });
   __notifApprovals.forEach((a?: any)=>out.push(Object.assign({lvl:'green', icon:'ti-circle-check', open:()=>switchTab('accounting')}, a)));
@@ -209,6 +229,12 @@ async function refreshNotifApprovals(){
 // The read list is loaded once per login (merged with what was marked here
 // before it came); a failed load is tried again, at most every 30 s.
 let __notifReadLoad: Promise<boolean>|null=null, __notifReadFailAt=0;
+// The read list's calls: a manager-side login's through the data layer (Firestore), a supplier's through the
+// supplier function (it reads no Firestore).
+async function notifCall(body: any): Promise<any>{
+  if(isSupplierBell()) return supplierCall(body);
+  return (await fetch(API_URL,{method:'POST',body:JSON.stringify(body)})).json();
+}
 const NOTIF_READ_MAX=500;
 export function loadNotifReads(): Promise<boolean>{
   if(!notifEnabled()) return Promise.resolve(false);
@@ -217,7 +243,7 @@ export function loadNotifReads(): Promise<boolean>{
   if(Date.now()-__notifReadFailAt<30e3) return Promise.resolve(false);
   __notifReadLoad=(async()=>{
     let ok=false;
-    try{ const j=await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadNotifReads'})})).json();
+    try{ const j=await notifCall({action:'loadNotifReads'});
       if(j&&Array.isArray(j.ids)){ __notifRead=new Set([...j.ids, ...__notifRead]); ok=true; } }catch(e: any){}
     __notifReadLoaded=ok; __notifReadFailAt=ok?0:Date.now(); __notifReadLoad=null;
     refreshBell();
@@ -235,7 +261,7 @@ async function saveNotifReads(){
   const keep=all.filter(id=>live.has(id)).slice(-NOTIF_READ_MAX), room=NOTIF_READ_MAX-keep.length;
   const rest=room>0?all.filter(id=>!live.has(id)).slice(-room):[];
   const ids=[...rest, ...keep]; __notifRead=new Set(ids);
-  fetch(API_URL,{method:'POST',body:JSON.stringify({action:'saveNotifReads', ids})}).catch(()=>{});
+  notifCall({action:'saveNotifReads', ids}).catch(()=>{});
 }
 // The bell button and its list are the React frame's (ShellBell, BellPanel —
 // src/manager/Frame.tsx); the page builds the list (notifList) and runs its actions.
@@ -249,8 +275,17 @@ export function toggleBell(e?: any){
   if(e) e.stopPropagation();
   if(frameState().bellOpen){ closeBell(); return; }
   setFrame({bellOpen:true, bellV:frameState().bellV+1});
+  if(isSupplierBell()) return;
   refreshNotifApprovals();
   loadFirmMessages();
+}
+// A supplier's bell follows its data: drawn again whenever the portal's query cache gets the supplier function's
+// reply (its first load, a refresh after a write), its read list loaded once.
+let __supplierBellOn=false;
+export function startSupplierBell(){
+  if(__supplierBellOn) return; __supplierBellOn=true;
+  queryClient.getQueryCache().subscribe((ev?: any)=>{ if(ev?.type==='updated'&&ev.query?.queryKey?.[0]===DATA_KEY[0]&&ev.query?.queryKey?.[1]===DATA_KEY[1]) refreshBell(); });
+  refreshBell(); void loadNotifReads();
 }
 function closeBell(){ if(frameState().bellOpen) setFrame({bellOpen:false}); }
 document.addEventListener('click',()=>closeBell());

@@ -220,18 +220,20 @@ export function Shell({ brand, tools, sections = [], active = '', onSelect = () 
 
 /**
  * The middle of the app title bar (V7): the date — long on a computer, short
- * up to 980px —, the greeting by the time of day (its words hidden up to
+ * up to 980px, the day and month only on a phone —, the greeting by the time of day (its words hidden up to
  * 1180px and on a phone) and the weather icon with the temperature.
  */
 export function ShellGreeting({ name, wx, now = new Date() }: { name?: string; wx?: { kind: string; temp?: number } | null; now?: Date }) {
   const long = now.toLocaleDateString(uiLocale(), { weekday: 'long', day: 'numeric', month: 'short' });
   const short = now.toLocaleDateString(uiLocale(), { weekday: 'short', day: 'numeric', month: 'short' });
+  // a phone: the day and month only, so the title bar's row never runs under the account (owner, 2026-12-10)
+  const tiny = now.toLocaleDateString(uiLocale(), { day: 'numeric', month: 'short' });
   const html = greetingHtml(name, wx || null);
   const at = html.indexOf('<svg');
   return (
     <div data-testid="shell-greeting" className="flex min-w-0 items-center gap-3.5 whitespace-nowrap max-[700px]:gap-2">
       <span data-testid="shell-date" className="border-e border-white/14 pe-3.5 text-[13.5px] text-ink-2 max-[1180px]:border-0 max-[1180px]:pe-0 max-[700px]:border-e max-[700px]:pe-2 max-[700px]:text-[12.5px]">
-        <span className="max-[980px]:hidden">{long}</span><span className="hidden max-[980px]:inline">{short}</span>
+        <span className="max-[980px]:hidden">{long}</span><span className="hidden max-[980px]:inline max-[700px]:hidden">{short}</span><span className="hidden max-[700px]:inline">{tiny}</span>
       </span>
       <span className="flex items-center gap-2.5 text-[15px] font-semibold [&_.gic]:!m-0 [&_.gic]:!size-6">
         <span data-testid="shell-greet-text" className="truncate max-[1180px]:hidden" dangerouslySetInnerHTML={{ __html: html.slice(0, at < 0 ? undefined : at) }} />

@@ -17,6 +17,7 @@ import { API_URL } from '../data/api';
 import { showToast } from '../toast';
 import { setFrame } from '../frame-core';
 import { island } from '../bridge';
+import { startSupplierBell } from './header';
 Object.defineProperties(window, {
   "gateApp": {get: () => gateApp, configurable: true},
   "renderAccountControl": {get: () => renderAccountControl, configurable: true},
@@ -105,6 +106,8 @@ async function startPortal(s?: any){
   const tabs = portalTabs(s.role, rt);
   setFrame({tabs});
   switchTab(tabs[0] || 'hours');
+  // a supplier's bell: its own workers' documents, contracts and today's punches (docs/portals.md → The supplier's bell)
+  if(s.role === 'supplier') startSupplierBell();
 }
 export function clearPortalSessions(){ Object.values(PORTAL_SESSION_KEYS).forEach(k => { try{ localStorage.removeItem(k); }catch(e: any){} }); }
 // A login kept by the old portal pages (/supplier, /client — now they send

@@ -241,6 +241,38 @@ def test_supplier_sees_only_own_workers_stripped():
     assert "billRate" not in str(r["clients"]) and "lat" not in str(r["clients"]) and r["suppliers"] == []
 
 
+def test_supplier_gets_its_workers_documents_only_as_dates():
+    # the bell's expiring visa / permit / insurance and the contract term: the type and the dates, never a file
+    W(T1, "w1").update({"status": "vacation", "signDate": "2026-01-05", "dateShifts": {"2026-10-05": {"type": "work"}},
+                        "docs": [{"type": "visa", "expiry": "2026-12-31", "uploadedAt": "2026-01-01T10:00:00Z",
+                                  "fileId": "f-visa", "url": "https://x/visa", "name": "visa.jpg", "pages": ["p1"]},
+                                 {"type": "contract", "contractDate": "2026-01-05", "signed": True, "fileId": "f-c"},
+                                 "not a document"]})
+    w = portal.supplier_action(DB, SUP1, {"action": "loadSchedule"})["workers"][0]
+    assert w["docs"] == [{"type": "visa", "expiry": "2026-12-31", "uploadedAt": "2026-01-01T10:00:00Z"},
+                         {"type": "contract", "contractDate": "2026-01-05", "signed": True}]
+    assert "f-visa" not in str(w) and "https://" not in str(w) and "visa.jpg" not in str(w)
+    assert w["status"] == "vacation" and w["signDate"] == "2026-01-05" and w["dateShifts"] == {"2026-10-05": {"type": "work"}}
+
+
+def test_supplier_keeps_its_own_bell_read_list():
+    R = lambda uid: DB.collection("notifReads").document(uid)
+    assert portal.supplier_action(DB, SUP1, {"action": "loadNotifReads"}) == {"ok": True, "ids": []}
+    R("u-sup").set({"ids": ["old", "kept"], "at": "x"})                  # another device's reads
+    R("u-other").set({"ids": ["theirs"], "at": "x"})
+    assert portal.supplier_action(DB, SUP1, {"action": "saveNotifReads", "ids": ["kept", "new", 7, "y" * 201]}) == {"ok": True}
+    assert R("u-sup").get().to_dict()["ids"] == ["old", "kept", "new"]   # merged, the sent ones last, junk dropped
+    assert portal.supplier_action(DB, SUP1, {"action": "loadNotifReads"})["ids"] == ["old", "kept", "new"]
+    assert R("u-other").get().to_dict()["ids"] == ["theirs"]            # only its own doc
+    portal.supplier_action(DB, SUP1, {"action": "saveNotifReads", "ids": [f"n{i}" for i in range(600)]})
+    ids = R("u-sup").get().to_dict()["ids"]
+    assert len(ids) == 500 and ids[-1] == "n599" and "old" not in ids   # the oldest cut first
+    assert portal.supplier_action(DB, SUP1, {"action": "saveNotifReads", "ids": "nope"}) == {"ok": True}
+    assert R("u-sup").get().to_dict()["ids"] == ids
+    assert portal.supplier_action(DB, dict(SUP1, uid=""), {"action": "loadNotifReads"})["error"] == portal.E_SUPPLIER_ONLY
+    assert portal.supplier_action(DB, dict(SUP1, role="staff"), {"action": "saveNotifReads", "ids": ["x"]})["error"] == portal.E_SUPPLIER_ONLY
+
+
 def test_supplier_gets_its_own_commission_rate_only():
     ref = DB.collection("tenants").document(T1).collection("suppliers").document("sp1")
     keep = ref.get().to_dict() if ref.get().exists else None
