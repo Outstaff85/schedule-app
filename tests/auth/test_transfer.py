@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import pymupdf  # noqa: E402
 import contracts  # noqa: E402
+from builders import BUILDER_VERSION as NOW  # noqa: E402  (the current builder: a new version needs no edit here)
 import signing  # noqa: E402
 import transfer  # noqa: E402
 from test_contracts import Bucket, Db, _pdf, _b64  # noqa: E402
@@ -487,11 +488,11 @@ def test_a_move_is_viewed_and_signed_in_the_signer_s_language_and_a_retry_keeps_
         return build101(p, strict)
 
     assert _call(db, bucket, build, action="view", which="form101", lang="he")["ok"]
-    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", "b3")
+    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", NOW)
     assert _call(db, bucket, build, action="sign", signaturePng=SIG, lang="he")["ok"]
     r = _req(db)
-    assert (r["frozen"]["lang"], r["frozen"]["builder"]) == ("he", "b3")
-    assert _call(db, bucket, build, action="build", which="form101", lang="en")["part"]["builder"] == "b3"
+    assert (r["frozen"]["lang"], r["frozen"]["builder"]) == ("he", NOW)
+    assert _call(db, bucket, build, action="build", which="form101", lang="en")["part"]["builder"] == NOW
     assert seen[-1]["sheetLang"] == "he"
 
 
