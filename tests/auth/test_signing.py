@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import pymupdf  # noqa: E402
 import contracts  # noqa: E402
+from builders import BUILDER_VERSION as NOW  # noqa: E402  (the current builder: a new version needs no edit here)
 import signing  # noqa: E402
 from test_contracts import Bucket, Db, _pdf, _b64  # noqa: E402
 
@@ -671,15 +672,15 @@ def test_view_sign_and_a_retry_after_the_language_changed_all_use_the_signer_s()
     seen = []
     build = _seen(seen)
     assert _view(db, bucket, build, "he")["ok"]
-    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", "b3")
+    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", NOW)
     assert signing.run_worker(db, bucket, {"action": "sign", "token": "tok-avi", "signaturePng": SIG, "lang": "he"}, build, finder=finder(db))["ok"]
     r = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
-    assert (r["frozen"]["lang"], r["frozen"]["builder"]) == ("he", "b3")
+    assert (r["frozen"]["lang"], r["frozen"]["builder"]) == ("he", NOW)
     # the worker's page is now in English: nothing a later call sends reaches what was signed
     for which in signing.WHICH:
         b = signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": which, "lang": "en"}, build, finder=finder(db))
-    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", "b3")
-    assert r["parts"]["form101"]["builder"] == "b3" and "builder" not in r["parts"]["contract"]  # the contract is contracts.fill until S4
+    assert (seen[-1]["sheetLang"], seen[-1]["builder"]) == ("he", NOW)
+    assert r["parts"]["form101"]["builder"] == NOW and "builder" not in r["parts"]["contract"]  # the contract is contracts.fill until S4
 
 
 def test_russian_at_the_signature_freezes_english():

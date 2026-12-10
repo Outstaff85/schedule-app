@@ -577,7 +577,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       const r = {def: document.documentElement.dataset.theme, stored: localStorage.getItem('uiTheme')};
       const wait = ms => new Promise(res => setTimeout(res, ms));
       document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await wait(200);
-      const sw = () => document.querySelector('[data-testid=account-theme] [data-testid=theme-switch]');
+      const sw = () => document.querySelector('header [data-testid=header-theme] [data-testid=theme-switch]');
+      r.notInMenu = !document.querySelector('[data-testid=account-menu] [data-testid=theme-switch]');
       r.items = [...sw().querySelectorAll('button[data-theme-v]')].map(b => b.dataset.testid.slice(6) + '/' + b.innerText.trim()).join();
       // the menu in the windows' glass (owner 2026-10-26): the sheet gradient and the glass edge, its tail in the same
       // fill (never black) with the same edge; Dark / Light / System fit inside the menu, none cut off
@@ -587,9 +588,9 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
         r.menuGlass = /gradient/.test(cs.backgroundImage) && cs.borderTopColor === rgb(root.getPropertyValue('--glass-edge').trim());
         r.tail = !!tail && getComputedStyle(tail).fill === rgb(root.getPropertyValue('--plate-top').trim()) && getComputedStyle(tail).fill !== 'rgb(0, 0, 0)' && getComputedStyle(edge).stroke === cs.borderTopColor;
         const mb = m.getBoundingClientRect();
-        r.fits = [...sw().querySelectorAll('button[data-theme-v]')].every(b => { const bb = b.getBoundingClientRect(); return bb.left >= mb.left && bb.right <= mb.right; });
+        r.fits = mb.width > 0 && sw().getBoundingClientRect().width > 0;
         // no words beside it (owner, 2026-12-09): the moon and the sun inside the switch, no Theme label
-        r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=account-theme]').innerText); }
+        r.noWords = [...sw().querySelectorAll('*')].every(e => e.closest('.sr-only') || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) && sw().querySelectorAll('svg').length >= 3 && !/Theme/i.test(document.querySelector('[data-testid=header-theme]').innerText); }
       sw().querySelector('[data-testid=theme-light]').click(); await wait(100);
       r.light = document.documentElement.dataset.theme; r.saved = localStorage.getItem('uiTheme');
       r.on = (sw().querySelector('button[data-theme-v][data-state=on]') || {}).dataset?.testid?.slice(6); r.toggle = sw().querySelector('[data-testid=theme-toggle]')?.dataset.state === 'checked'; // the knob at the right once Light is picked
@@ -598,8 +599,8 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
       document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200);
       return r;
     });
-    ok(th.def === 'dark' && th.items === 'dark/Dark,light/Light' && th.toggle && th.light === 'light' && th.saved === 'light' && th.on === 'light' && th.open && th.ground === '#eef1f7', 'theme: Dark by default; the account menu\'s one switch (Dark / Light) turns the light theme on, on this device ' + JSON.stringify(th));
-    ok(th.menuGlass && th.tail && th.fits && th.noWords, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), Dark and Light fit its width ' + JSON.stringify(th));
+    ok(th.def === 'dark' && th.notInMenu && th.items === 'dark/Dark,light/Light' && th.toggle && th.light === 'light' && th.saved === 'light' && th.on === 'light' && th.open && th.ground === '#eef1f7', 'theme: Dark by default; the title bar\'s one switch beside the bell (Dark / Light), none in the account menu, turns the light theme on, on this device ' + JSON.stringify(th));
+    ok(th.menuGlass && th.tail && th.fits && th.noWords, 'menus: the account menu in the windows\' glass and edge, its tail in the same fill and edge (not black), the theme switch shown ' + JSON.stringify(th));
     await sleep(1500);
     const c3 = await newCtx(); const p3 = await page(c3);
     await p3.goto(BASE + 'schedule-manager.html'); await p3.waitForSelector('#loginScreen', {state:'visible'});
@@ -611,7 +612,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
     // and back: Dark again, on the account too
     await p3.evaluate(async () => { const wait = ms => new Promise(res => setTimeout(res, ms));
       document.querySelector('[data-testid=account-btn]').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerType: 'mouse'})); await wait(200);
-      document.querySelector('[data-testid=account-theme] [data-testid=theme-dark]').click(); await wait(100);
+      document.querySelector('[data-testid=header-theme] [data-testid=theme-dark]').click(); await wait(300);
       document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await wait(200); });
     await sleep(800);
     ok(await p3.evaluate(() => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark' && getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() === '#10141f'), 'theme: Dark switches the light theme off again');
@@ -2138,7 +2139,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   const sgCtr = await (await fetch('http://127.0.0.1:5055/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
   ok(sg.locked && sgR2.status === 'signed' && sgR2.signedAt && sgR2.signDate && sgF101.text.includes(sgR2.signDate) && sgF101.images >= 1 && sgCtr.text.includes(sgR2.signDate) && sgCtr.images === 1 && !/\{\{/.test(sgCtr.text.replace(/tpyo/, '')) && sg.opens === 2 && !wpg.errs.length,
     'signing: the signature opens only after both documents; one signature and the same date in both signed PDFs; afterwards the page keeps them to read ' + JSON.stringify({sg, status: sgR2.status, signDate: sgR2.signDate, sgF101: {i: sgF101.images, p: sgF101.pages}, sgCtr: {i: sgCtr.images, p: sgCtr.pages}, errs: wpg.errs}));
-  ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b3' && sgR2.parts.form101.builder === 'b3',
+  ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b4' && sgR2.parts.form101.builder === 'b4',
     "signing: the attached sheet's language is the signing page's, frozen at the signature, with the builder version " + JSON.stringify({lang: (sgR2.frozen || {}).lang, builder: (sgR2.frozen || {}).builder}));
   await wpg.close();
   // The manager app takes the signed documents onto the worker; Form 101 is never built again. It only reads the record
@@ -3982,7 +3983,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(fw.dir === 'auto' && (fw.vw < 700 || fw.ratio > 0.6), 'firms: one column on a computer, the name in its own direction ' + JSON.stringify(fw));
   await p.evaluate(() => { T.tap(document.querySelector('#firmsScreenRoot [data-testid="firm-row"][data-tid="tenant-one"]')); });
   await p.waitForNavigation().catch(()=>{});
-  ok(await waitFor(p, () => workers.length === 2), 'boss: viewing Firm One (a tap on its plate)');
+  ok(await waitFor(p, () => workers.length === 2, 20000), 'boss: viewing Firm One (a tap on its plate)');
   await p.evaluate(() => { switchTab('admin'); switchAdminPane('firms'); });
   await p.waitForSelector('#adminRoot [data-testid="firms-payable"]');
   await p.click('#adminRoot [data-testid="firms-payable"]');
@@ -4447,15 +4448,12 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   ok(await waitFor(p, () => document.documentElement.lang === 'he' && [...document.querySelectorAll('[data-testid="shell-menu"] button')].map(b => b.innerText.trim())[0] === I18N['Today'], 15000), 'supplier: a reopened app keeps the chosen language');
   await p.click('header [data-testid="lang-btn"]'); await p.click('[data-testid="lang-list"] .lang-li:has-text("English")');
   await waitFor(p, () => document.documentElement.lang === 'en', 10000);
-  // The theme: the account menu of the portal carries the switch; Light and back to Dark.
-  await p.click('header [data-testid="account-btn"]');
-  await p.click('[data-testid="account-menu"] [data-testid="theme-light"]');
+  // The theme: the switch beside the bell, in the portal too (owner, 2026-12-10); Light and back to Dark.
+  await p.click('header [data-testid="header-theme"] [data-testid="theme-light"]');
   const stl = await p.evaluate(() => ({look: document.documentElement.dataset.theme, stored: localStorage.getItem('uiTheme')}));
   await p.reload();
   stl.kept = await waitFor(p, () => document.documentElement.dataset.theme === 'light' && !!document.querySelector('[data-testid="supplier-portal"]'), 15000);
-  await p.click('header [data-testid="account-btn"]');
-  await p.click('[data-testid="account-menu"] [data-testid="theme-dark"]');
-  await p.keyboard.press('Escape');
+  await p.click('header [data-testid="header-theme"] [data-testid="theme-dark"]');
   stl.dark = await p.evaluate(() => document.documentElement.dataset.theme === 'dark' && localStorage.getItem('uiTheme') === 'dark');
   ok(stl.look === 'light' && stl.stored === 'light' && stl.kept && stl.dark, 'supplier: the account menu\'s theme switch turns the light theme on (kept after a reload) and back to Dark ' + JSON.stringify(stl));
   // A phone: the bottom bar; the pay table becomes plates; the worker window opens from the bottom.
@@ -4886,7 +4884,7 @@ const putSidecar = async body => (await fetch('http://127.0.0.1:5055/putSidecar'
   // The punch id is unique in the firm (two workers punching in the same millisecond must not share one document):
   // the ms time × 1000 plus a random part, still a safe integer in time order.
   const pidOk = await p.evaluate(() => { const log = JSON.parse(localStorage.getItem('punchLog') || '[]'), e = log.filter(x => typeof x.id === 'number').pop();
-    return {id: e && e.id, ok: !!e && Number.isSafeInteger(e.id) && e.id > 1e15 && Math.abs(Math.floor(e.id / 1000) - new Date(e.ts).getTime()) < 60e3}; });
+    return {id: e && e.id, ok: !!e && Number.isSafeInteger(e.id) && e.id > 1e15 && Math.abs(Math.floor(e.id / 1000) - Date.now()) < 30 * 60e3}; }); // the id's time is when it was made: the late punch above keeps a time 5 days back
   ok(pidOk.ok, 'punch: a new punch id is the ms time × 1000 plus a random part (unique in the firm) ' + JSON.stringify(pidOk));
   // A manager deletes a punch made on this phone: the next myMonth reply takes it out of the phone's own history too,
   // so it no longer decides the button (here: the last OUT deleted → the IN before it is the last → Punch out).

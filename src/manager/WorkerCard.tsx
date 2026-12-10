@@ -50,6 +50,9 @@ const NONE = <span className="text-faint">—</span>;
 // a tap on a fact's box copies its value as plain text (owner, 2026-12-09: every field of the card); the card gives it
 const CopyCtx = React.createContext<((text: string) => void) | null>(null);
 
+/** An entered value (a number, a date, a city, an income type, a phone) is 1px smaller than the tile's other values, so every tile reads alike (owner, 2026-12-10). */
+const DATA = 'text-[13px] min-[701px]:text-sm';
+
 function Kv({ label, children, sub, wide, testid }: { label: string; children: React.ReactNode; sub?: React.ReactNode; wide?: boolean; testid?: string }) {
   const copy = React.useContext(CopyCtx);
   const empty = children == null || children === '' || children === false;
@@ -76,7 +79,7 @@ function Kv({ label, children, sub, wide, testid }: { label: string; children: R
 function CopyText({ text, api, testid, className, children }: { text: string; api: ManagerBridge; testid: string; className?: string; children?: React.ReactNode }) {
   return (
     <button type="button" data-testid={testid} title={tr('Tap to copy')}
-      className={cn("relative max-w-full cursor-pointer pb-1 text-left after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[linear-gradient(to_right,rgba(var(--tint),.45),rgba(var(--tint),.3)_55%,transparent)] after:opacity-70 after:transition-opacity after:[clip-path:polygon(0_0,100%_50%,0_100%)] after:content-[''] hover:after:opacity-100", className)}
+      className={cn("relative max-w-full cursor-pointer pb-1 pr-6 text-left after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[linear-gradient(to_right,rgba(var(--tint),.45),rgba(var(--tint),.3)_55%,transparent)] after:opacity-70 after:transition-opacity after:[clip-path:polygon(0_0,100%_50%,0_100%)] after:content-[''] hover:after:opacity-100", className)}
       onClick={e => { e.stopPropagation(); api.copyText(String(text).trim()); }}>{children ?? text}</button>
   );
 }
@@ -292,18 +295,18 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
 
         <CopyCtx.Provider value={t => api.copyText(t)}>
         <div className="grid grid-cols-2 gap-2 min-[701px]:gap-2.5" data-testid="card-info">
-          <Kv label={tr('ID / Passport')} testid="id">{docId && <span className="font-mono" data-testid="card-copy-id">{docId}</span>}</Kv>
+          <Kv label={tr('ID / Passport')} testid="id">{docId && <span className={cn('font-mono', DATA)} data-testid="card-copy-id">{docId}</span>}</Kv>
           <Kv label={tr('Clients')} testid="clients">{snap.clients.length ? snap.clients.map((o, i) => <React.Fragment key={o.id}>{i > 0 && ', '}<span style={{ color: o.color }}>{o.name}</span></React.Fragment>) : <span className="text-ink-2">{tr('Not assigned to any object')}</span>}</Kv>
           <Kv label={tr('HR')} testid="hr">{snap.hr && (snap.hr.name
             ? <span style={{ color: snap.hr.color }}>{snap.hr.name}</span>
             // an HR is set but its name is not known to this login (only the owner / super-admin loads the HR logins)
             : <span className="text-ink-2">{tr('Assigned')}</span>)}</Kv>
           <Kv label={tr('Supplier')} testid="supplier">{snap.supplier && <span style={{ color: snap.supplier.color }}>{snap.supplier.name}</span>}</Kv>
-          <Kv label={tr('Start date')} testid="start">{w.startDate && <span className="font-mono">{fmtDMY(w.startDate)}</span>}</Kv>
-          <Kv label={tr('Shift today')} testid="shift">{snap.shiftToday ? <span className="font-mono text-fig">{snap.shiftToday.start}–{snap.shiftToday.end}</span> : <span className="text-warn">{tr('Day off')}</span>}</Kv>
+          <Kv label={tr('Start date')} testid="start">{w.startDate && <span className={cn('font-mono', DATA)}>{fmtDMY(w.startDate)}</span>}</Kv>
+          <Kv label={tr('Shift today')} testid="shift">{snap.shiftToday ? <span className={cn('font-mono text-fig', DATA)}>{snap.shiftToday.start}–{snap.shiftToday.end}</span> : <span className="text-warn">{tr('Day off')}</span>}</Kv>
           {/* the city on the first line, the street under it; without a city the street takes the first line */}
-          <Kv label={tr('Address')} testid="address" sub={w.city && street && <span dir="rtl">{street}</span>}>{(w.city || street) && <span dir="rtl">{w.city || street}</span>}</Kv>
-          <Kv label={tr('Income')} testid="income">{w.incomeType && INCOME_LABELS[w.incomeType] && <span dir={f101Dir()}>{f101(INCOME_LABELS[w.incomeType])}</span>}</Kv>
+          <Kv label={tr('Address')} testid="address" sub={w.city && street && <span dir="rtl">{street}</span>}>{(w.city || street) && <span dir="rtl" className={DATA}>{w.city || street}</span>}</Kv>
+          <Kv label={tr('Income')} testid="income">{w.incomeType && INCOME_LABELS[w.incomeType] && <span dir={f101Dir()} className={DATA}>{f101(INCOME_LABELS[w.incomeType])}</span>}</Kv>
           <Kv label={tr('Documents')} testid="docs-status">
             {snap.docLevel === 'ok'
               ? <span className="text-ok">{tr('Complete')}</span>
@@ -313,9 +316,9 @@ export function WorkerCard({ snap, api }: { snap: CardSnapshot; api: ManagerBrid
             {hb && hs && <span className={hsColor[hs[1]]} data-testid="card-hours-status" data-status={hb.status}>{tr(hs[0])}</span>}
           </Kv>
           {/* the facts the mock leaves out stay, in the same pairs, only when the worker has them */}
-          {w.phone && <Kv label={tr('Phone')} testid="phone">{w.phone}</Kv>}
+          {w.phone && <Kv label={tr('Phone')} testid="phone"><span className={DATA}>{w.phone}</span></Kv>}
           {snap.contract && <Kv label={tr('Contract')} testid="contract"><span className={snap.contract.overdue ? 'text-bad' : 'text-warn'}>{snap.contract.overdue ? tr('Expired') : tr('Expiring soon')} — {snap.contract.deadline}</span></Kv>}
-          {w.otherIncomeType && w.otherIncomeType !== 'none' && OTHER_INCOME_LABELS[w.otherIncomeType] && <Kv label={tr('Other income')} testid="other-income"><span dir={f101Dir()}>{f101(OTHER_INCOME_LABELS[w.otherIncomeType])}</span></Kv>}
+          {w.otherIncomeType && w.otherIncomeType !== 'none' && OTHER_INCOME_LABELS[w.otherIncomeType] && <Kv label={tr('Other income')} testid="other-income"><span dir={f101Dir()} className={DATA}>{f101(OTHER_INCOME_LABELS[w.otherIncomeType])}</span></Kv>}
           {w.notes && <div className="col-span-2 whitespace-pre-wrap rounded-[14px] bg-white/[.04] px-3 py-2 text-[13px] text-ink-2" data-testid="card-notes">{w.notes}</div>}
           {can && <MissingScanRows snap={snap} api={api} />}
           <DocsBox snap={snap} api={api} />
