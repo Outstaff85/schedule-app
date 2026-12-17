@@ -118,7 +118,13 @@ def load(examples, resize="phone", with_weights=False):
     kernel draws from a stream of their own."""
     X, Y, U, T, W, R = [], [], [], [], [], []
     rng = random.Random("train_doctypes.py:resize")
+    # a page kind the model does not have yet (the visa, collected for stage 2): left out and said, never another class
+    later = Counter(e.get("doctype") for e in examples if e.get("doctype") not in DOCTYPES)
+    if later:
+        print("  " + ", ".join(f"{k}: {n} kept for stage 2" for k, n in sorted(later.items(), key=lambda kv: str(kv[0]))))
     for e in examples:
+        if e.get("doctype") not in DOCTYPES:
+            continue
         w = float(e.get("weight", 1.0))
         if w <= 0:
             continue

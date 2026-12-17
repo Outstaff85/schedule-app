@@ -14,6 +14,7 @@ import type { HeFields } from '../scan/Scanner';
 import { heShadowFields } from './he';
 import { mrzFields, parseMrz } from './mrz';
 import type { Rec } from './types';
+import { visaDateIso } from './visa';
 
 let cache: Cache = new Map();
 let last: OutPage[] = [];
@@ -24,6 +25,8 @@ let lastZone: string[] | null = null;
 let lastHe: HeFields | null = null;
 /** the zone reader's lines on the scan's first visa page that has them (a sticker's MRV — docs/scan.md → Visas) */
 let lastVisaZone: string[] | null = null;
+/** the scan's visa (its pages' reads merged), null when the scan had none */
+let lastVisa: Rec | null = null;
 /** this scan's epoch: a read that started before a resetScan() / cancelRead() stores nothing when it ends
  * (a window closed while its pages were being read must not leave them for the next worker) */
 let epoch = 0;
@@ -51,6 +54,7 @@ export async function readScan(pages: InPage[], progress: (label: string, pct: n
   const visa = withVisa ? res.visa : null;
   const vz = pages.find((p, i) => res.pages[i]?.kind === 'visa' && Array.isArray(p.mrz) && p.mrz.length)?.mrz;
   lastVisaZone = visa && Array.isArray(vz) ? vz : null;
+  lastVisa = visa;
   const others = res.pages.filter(p => !p.primary).map(p => ({ b64: p.b64, mediaType: p.mediaType, kind: p.kind, contract: p.contract,
     ...(p.kind === 'visa' ? { visa: visa || {} } : {}) }));
   if (!res.record) {
@@ -75,14 +79,14 @@ export async function readScan(pages: InPage[], progress: (label: string, pct: n
 
 /** The pages of this session's scan, primary first — the scanner's starting pages for "Scan again". */
 export function sessionPages(): { b64: string; mediaType: string; kind: string | null }[] {
-  if (!window.__aiScanImage) return [];
+  if (!window.__aiScanImage && !lastVisa) return [];
   return [...last.filter(p => p.primary), ...last.filter(p => !p.primary)].map(p => ({ b64: p.b64, mediaType: p.mediaType, kind: p.kind }));
 }
 
 /** A new scan: the reads of the last one are forgotten; a new scan session (src/scan/server.ts). */
 export function resetScan(): void {
   epoch++;
-  cache = new Map(); last = []; lastRead = null; lastZone = null; lastHe = null; lastVisaZone = null;
+  cache = new Map(); last = []; lastRead = null; lastZone = null; lastHe = null; lastVisaZone = null; lastVisa = null;
   newScanSession();
   window.__aiScanImage = null;
   window.__aiPacketOtherPages = [];
@@ -95,20 +99,33 @@ export function resetScan(): void {
 export function cancelRead(): void { epoch++; }
 
 /** This session's scan as a full document for the field reader model (docs/hf-plan.md → H8a):
- * its pages, the AI's read, the fields the scan filled and the ones saved; null when no scan is in memory. */
+ * its pages, the AI's read, the fields the scan filled and the ones saved; null when no scan is in memory.
+ * A visa (docs/scan.md → Visas; the future visa field reader's labels — owner, 2026-12-17): its pages (doctype visa,
+ * never primary), each page's AI read with its fieldBoxes (visaReads), the merged visa (visa) and what the visa
+ * document was saved with (visaSaved: its expiry, workAllowed) — kept only in the training record, never on the
+ * worker. A scan of a visa alone is a document too: no primary page, no read. */
 export function scanDocument(saved: Rec): { pages: { b64: string; mediaType: string; doctype: string | null; primary: boolean }[];
-  read: Rec; reads: (Rec | null)[]; scanned: Rec; saved: Rec; mrzShadow?: Rec; heShadow?: Rec; visaShadow?: Rec } | null {
-  if (!lastRead || !window.__aiScanImage) return null;
+  read: Rec; reads: (Rec | null)[]; scanned: Rec; saved: Rec; mrzShadow?: Rec; heShadow?: Rec; visaShadow?: Rec;
+  visa?: Rec; visaReads?: (Rec | null)[]; visaSaved?: Rec } | null {
+  const primary = !!(lastRead && window.__aiScanImage);
+  if (!primary && !lastVisa) return null;
   // the document's own pages only: a contract (or a page that is no document) is not collected
   const pages = [...last.filter(p => p.primary), ...last.filter(p => !p.primary && !p.contract && p.kind !== 'contract' && p.kind !== 'other')]
+    .filter(p => primary || p.kind === 'visa')
     .map(p => ({ b64: p.b64, mediaType: p.mediaType, doctype: p.kind, primary: !!p.primary }));
   // the reads keep their fieldBoxes: where each field is on the page is what a field reader learns from too
   // the passport zone reader in shadow (H8b): what it read on the primary page, beside the AI's — never used for the worker
-  const mrzShadow = lastZone ? { lines: lastZone, ...(mrzFields(parseMrz(lastZone.join('\n'))) || {}) } : null;
+  const mrzShadow = primary && lastZone ? { lines: lastZone, ...(mrzFields(parseMrz(lastZone.join('\n'))) || {}) } : null;
   // the Hebrew field reader in shadow (H8c): the fields it read on the primary ID card, the same way
-  const heShadow = lastHe?.layout ? heShadowFields(lastHe) : null;
+  const heShadow = primary && lastHe?.layout ? heShadowFields(lastHe) : null;
   // the zone reader on a visa sticker (MRV), the same way — never used for the worker or the visa document
   const visaShadow = lastVisaZone ? { lines: lastVisaZone, ...(mrzFields(parseMrz(lastVisaZone.join('\n'), undefined, 'visa')) || {}) } : null;
-  return { pages, read: lastRead.record, reads: lastRead.reads, scanned: workerFields(lastRead.record, lastRead.reads), saved,
-    ...(mrzShadow ? { mrzShadow } : {}), ...(heShadow ? { heShadow } : {}), ...(visaShadow ? { visaShadow } : {}) };
+  const visa = lastVisa ? {
+    visa: lastVisa,
+    visaReads: last.filter(p => p.kind === 'visa').map(p => p.read),
+    visaSaved: { expiry: visaDateIso(lastVisa.validUntil), ...(lastVisa.workAllowed === false ? { workAllowed: false } : {}) },
+  } : {};
+  return { pages, read: primary ? lastRead!.record : {}, reads: primary ? lastRead!.reads : [],
+    scanned: primary ? workerFields(lastRead!.record, lastRead!.reads) : {}, saved,
+    ...(mrzShadow ? { mrzShadow } : {}), ...(heShadow ? { heShadow } : {}), ...(visaShadow ? { visaShadow } : {}), ...visa };
 }

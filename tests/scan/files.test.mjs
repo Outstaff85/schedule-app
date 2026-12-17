@@ -828,6 +828,15 @@ await run('the lab\'s kinds: the tick sends the type shown at once, keep when it
   assert.deepEqual([e3.origin, e3.doctypeConfirmed, e3.turnModel, e3.turnBy, e3.model], ['lab', true, 1, 'face', 'v5']);
 });
 
+await run('the lab\'s kinds: a page picked Visa (a kind the model does not have yet) is sent as the others — confirmed, with its copy; its log names it', async () => {
+  const { k, posts, fire, logs } = kindsOn();
+  k.offer('v', answer('passport')); k.pick('v', 'visa'); fire(); await settle();
+  const ex = examplesOf(posts);
+  assert.equal(ex.length, 1);
+  assert.deepEqual([ex[0].doctypeFixed, ex[0].doctypeModel, ex[0].doctypeConfirmed, ex[0].pageImage, ex[0].origin], ['visa', 'passport', true, 'copy256', 'lab']);
+  assert.ok(logs.some(t => t === 'Document type sent for training: Visa (the model said Passport)'), logs.join('|'));
+});
+
 await run('the lab\'s kinds: a pick goes KIND_WAIT after the last change, or when the page is left; never an untouched answer', async () => {
   const { k, posts, timers, fire, pagehide } = kindsOn();
   k.offer('a', answer('sefach')); k.offer('b', answer('passport')); k.offer('quiet', answer('id_back'));

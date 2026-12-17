@@ -27,6 +27,21 @@ HELDOUT = HERE / "heldout.json"
 
 # ---------- the page kinds (the document type model's 6 answers, in its output order) ----------
 DOCTYPES = ("id_front", "id_back", "sefach", "passport", "contract", "other")
+# the real documents by kind (functions/feedback.py REAL_KINDS / real_kinds — duplicated on purpose): each saved full
+# document counts once for every kind of page it holds; a passport is Israeli by the nationality the zone reader read,
+# else the AI's (owner, 2026-12-17)
+REAL_KINDS = ("visa", "passport_foreign", "passport_isr", "id_front", "id_back", "sefach")
+ISRAELI = ("ISR", "ISRAEL", "ISRAELI", "ישראל", "ישראלי", "ישראלית")
+
+
+def real_kinds(doc):
+    """The kinds of real document a saved full document record holds (REAL_KINDS order), each once."""
+    kinds = {pg.get("doctype") for pg in doc.get("pages") or [] if isinstance(pg, dict)}
+    out = [k for k in ("visa", "id_front", "id_back", "sefach") if k in kinds]
+    if "passport" in kinds:
+        nat = str((doc.get("mrzShadow") or {}).get("nationality") or (doc.get("read") or {}).get("nationality") or "").strip().upper()
+        out.append("passport_isr" if nat in ISRAELI else "passport_foreign")
+    return sorted(out, key=REAL_KINDS.index)
 # a real page's template folder (pull_templates.py, synth_docs.TEMPLATE_KINDS)
 TEMPLATE_KINDS = ("id_front", "id_back", "passport", "sefach", "insert", "licence", "contract", "other")
 # the documents synth_docs.py / synth_pages.py draw from nothing (he_sheet: a Hebrew A4 page that is not a contract)

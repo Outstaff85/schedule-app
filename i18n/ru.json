@@ -2045,5 +2045,14 @@
   "Visa not saved": "Виза не сохранена",
   "The scanned visa could not be saved — add it from Add document": "Отсканированную визу не удалось сохранить — добавьте её через «Добавить документ»",
   "Reading the visa… (page {0} of {1})": "Чтение визы… (стр. {0} из {1})",
-  "This document is not a work permit": "Этот документ не является разрешением на работу"
+  "This document is not a work permit": "Этот документ не является разрешением на работу",
+  "Real documents collected": "Собрано настоящих документов",
+  "Counted on each document saved after a scan; a passport is Israeli by the nationality its zone gives, else the AI's.": "Считается по каждому документу, сохранённому после скана; паспорт считается израильским по гражданству из машинной зоны, иначе — по чтению ИИ.",
+  "Visas": "Визы",
+  "Foreign passports": "Иностранные паспорта",
+  "Israeli passports": "Израильские паспорта",
+  "ID cards (front)": "Удостоверения (лицевая сторона)",
+  "ID cards (back)": "Удостоверения (обратная сторона)",
+  "Appendices (ספח)": "Вкладыши (ספח)",
+  "{0} in all · {1} since the last training": "{0} всего · {1} с последнего обучения"
 }

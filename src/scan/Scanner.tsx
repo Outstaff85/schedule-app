@@ -83,18 +83,21 @@ const SHOT_WORK = new Set<SessionStatus['key']>(['captured', 'preparing_accurate
 /** How long Done waits for the pages' types before it goes on without the ones still missing. */
 const WAIT_MS = 30e3;
 let rightSeen = 0; // one right page in five keeps its copy (the document type model's examples)
+/** The page kinds every page of which keeps its copy, not one in five (a rare class collected for the next model —
+ *  owner, 2026-12-17: the visa). scripts/scan-train/gen/real.py KEEP_ALL is its copy. */
+const KEEP_ALL: readonly string[] = ['visa'];
 let nextBefore = 0;
 
 /** The pages' training examples (functions/feedback.py, source "page"): every page with a type from
  * Haiku or the model — a changed one with its copy, one a person picked (doctypeConfirmed, as the lab's — owner,
- * 2026-12-09) with its copy too, one right page in five with its copy —, each with the scan's session id, the
+ * 2026-12-09) with its copy too, every visa page (KEEP_ALL) and one right page in five with its copy —, each with the scan's session id, the
  * worker's id when known, and who set its turn. */
 async function examples(pages: Stored[], workerId?: string): Promise<Example[]> {
   const out: Example[] = [], sessionId = scanSessionId();
   for (const p of pages) {
     if (!p.doctypeModel) continue;
     const fixed = p.kind || p.doctypeModel, changed = fixed !== p.doctypeModel, confirmed = !!p.picked;
-    const keep = !changed && (confirmed || rightSeen++ % 5 === 0);
+    const keep = !changed && (confirmed || KEEP_ALL.includes(fixed) || rightSeen++ % 5 === 0);
     const copy = changed || keep ? await pageCopy(p.b64, p.mediaType).catch(() => undefined) : undefined;
     if (changed && !copy) continue;
     out.push({ source: 'page', doctypeModel: p.doctypeModel, doctypeFixed: fixed, doctypeBy: p.doctypeBy || 'haiku',

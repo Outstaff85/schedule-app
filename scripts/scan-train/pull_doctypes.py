@@ -177,6 +177,8 @@ def main():
           f" of the model's own type dropped and of an unknown type giver left out of the exam {dict(dupes)}")
     print("  by labelBy: " + ", ".join(f"{k} {n}" for k, n in sorted(Counter(str(e.get("labelBy")) for e in out).items())))
     print("  to train on, by document type: " + ", ".join(f"{k} {per.get(k, 0)}" for k in DOCTYPES))
+    # a page kind collected for the next model (the visa): not trained yet, never mixed up with "other" — said, not dropped silently
+    print("  " + real.stage2_line(real.stage2_counts(recs, docs)))
 
 
 if __name__ == "__main__":

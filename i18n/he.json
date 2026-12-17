@@ -2045,5 +2045,14 @@
   "Visa not saved": "הוויזה לא נשמרה",
   "The scanned visa could not be saved — add it from Add document": "לא ניתן היה לשמור את הוויזה הסרוקה — הוסיפו אותה דרך הוספת מסמך",
   "Reading the visa… (page {0} of {1})": "קורא את הוויזה… (עמוד {0} מתוך {1})",
-  "This document is not a work permit": "מסמך זה אינו היתר עבודה"
+  "This document is not a work permit": "מסמך זה אינו היתר עבודה",
+  "Real documents collected": "מסמכים אמיתיים שנאספו",
+  "Counted on each document saved after a scan; a passport is Israeli by the nationality its zone gives, else the AI's.": "נספר בכל מסמך שנשמר אחרי סריקה; דרכון נחשב ישראלי לפי האזרחות שבשורות הקריאה שלו, אחרת לפי ה-AI.",
+  "Visas": "ויזות",
+  "Foreign passports": "דרכונים זרים",
+  "Israeli passports": "דרכונים ישראליים",
+  "ID cards (front)": "תעודות זהות (חזית)",
+  "ID cards (back)": "תעודות זהות (גב)",
+  "Appendices (ספח)": "ספחים",
+  "{0} in all · {1} since the last training": "{0} בסך הכול · {1} מאז האימון האחרון"
 }

@@ -81,6 +81,11 @@ export type ScanDocument = {
   mrzShadow?: Record<string, unknown>;
   /** the Hebrew field reader's fields on the primary ID card, in shadow (H8c) */
   heShadow?: Record<string, unknown>;
+  /** a visa sticker's zone in shadow (docs/scan.md → Visas) */
+  visaShadow?: Record<string, unknown>;
+  /** the scan's visa (merged), each visa page's AI read with its fieldBoxes, and what its document was saved with
+   * (expiry, workAllowed): the future visa field reader's labels, only in the training record */
+  visa?: Record<string, unknown>; visaReads?: (Record<string, unknown> | null)[]; visaSaved?: Record<string, unknown>;
 };
 export async function sendScanDocument(doc: ScanDocument): Promise<void> {
   attemptsSaved(doc.workerId);
@@ -144,6 +149,8 @@ export type TrainingStats = { due: boolean; edgesSince: number; doctypesDue: boo
   attemptsSince?: number; attemptsAt?: number; attemptsDue?: boolean;
   /** the readers (functions/feedback.py reader_counts): real passports / ID cards saved since each one's last training */
   passportsSince?: number; idCardsSince?: number; realNeeded?: number; passportsDue?: boolean; idCardsDue?: boolean;
+  /** the real documents saved after a scan, by kind (functions/feedback.py real_kinds): in all and since the last training */
+  realDocs?: Record<string, { all: number; since: number }>;
   /** the automatic training cycle on the owner's PC (scripts/scan-train/loop_report.py → scanTrainingStats/loop) */
   loop?: { latest: LoopReport | null; history: LoopReport[] } };
 /** One report of the automatic training cycle (docs/scan-training.md → The automatic cycle → Reports). */

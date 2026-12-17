@@ -184,11 +184,23 @@ def model_status(work, model):
     return {"lines": lines, "next": nxt}
 
 
+def real_kinds_lines(work):
+    """The real documents saved, by kind (visas, foreign / Israeli passports, ID card front and back, ספח), and the pages
+    kept for stage 2 — as gen real last counted them (real/real.json); the server's own counts since the last training
+    are Admin → Scanner's."""
+    info = _json(pathlib.Path(work) / "real" / "real.json")
+    if not isinstance(info, dict) or not isinstance(info.get("realDocs"), dict):
+        return ["real documents by kind: no count yet (python -m gen real counts them)"]
+    from .real import stage2_line
+    return ["real documents saved, by kind: " + ", ".join(f"{k} {n}" for k, n in info["realDocs"].items()),
+            stage2_line(info.get("stage2") or {}) or "stage 2: nothing kept yet"]
+
+
 def status(work=None):
     """[lines] of `python -m gen status`."""
     import home
     work = pathlib.Path(work or home.WORK)
-    out = [f"work folder: {work}"]
+    out = [f"work folder: {work}"] + real_kinds_lines(work)
     for model in MODELS:
         s = model_status(work, model)
         out.append(f"{model}:")

@@ -10,6 +10,7 @@ import base64
 import datetime
 import hashlib
 import math
+import re
 
 MAX_EXAMPLES = 20          # per request
 MAX_IMAGE_BYTES = 80_000   # a 256×256 JPEG
@@ -267,6 +268,16 @@ def check_document(p):
     visa = visa_shadow(p.get("visaShadow"))
     if visa is not None:
         doc["visaShadow"] = visa
+    # a visa's AI read, each visa page's read with its boxes and what its document was saved with: the future visa
+    # field reader's labels (docs/scan.md → Visas), only in this training record
+    v = visa_read(p.get("visa"))
+    if v:
+        doc["visa"] = v
+        doc["visaReads"] = [visa_read(r) for r in (p.get("visaReads") or [])[:DOC_MAX_PAGES]]
+        doc["visaSaved"] = visa_saved(p.get("visaSaved"))
+    # a scan of a visa alone has no primary page and no read: nothing of the worker's fields was the scan's
+    if not any(pg["primary"] for pg in out):
+        doc["corrected"] = []
     return doc, None
 
 
@@ -304,6 +315,75 @@ def visa_shadow(v):
         if isinstance(v.get(k), str) and v[k].strip():
             out[k] = v[k].strip()[:60]
     return out
+
+
+# The visa's fields as aiReadVisa gives them (functions-auth/ai.py; src/scan-process/visa.ts VISA_FIELDS) and where
+# each was on its page (fieldBoxes): kept as read, as text, a box as four fractions.
+VISA_READ_KEYS = ("given", "surname", "passportNo", "nationality", "visaNo", "visaType", "category", "issueDate", "validFrom",
+                  "validUntil", "dob", "mrzLine2")
+
+
+def _box(b):
+    if not isinstance(b, dict):
+        return None
+    try:
+        out = {k: float(b[k]) for k in ("x0", "y0", "x1", "y1")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    return out if all(-0.5 <= x <= 1.5 for x in out.values()) else None
+
+
+def visa_read(v):
+    """A visa read (merged or one page's) cleaned: its text fields, workAllowed (true / false / none) and fieldBoxes;
+    None when it holds none of them."""
+    if not isinstance(v, dict):
+        return None
+    out = {k: str(v[k]).strip()[:120] for k in VISA_READ_KEYS
+           if isinstance(v.get(k), (str, int)) and not isinstance(v.get(k), bool) and str(v[k]).strip()}
+    if isinstance(v.get("workAllowed"), bool):
+        out["workAllowed"] = v["workAllowed"]
+    boxes = v.get("fieldBoxes") if isinstance(v.get("fieldBoxes"), dict) else {}
+    fb = {k: b for k, b in ((k, _box(boxes.get(k))) for k in VISA_READ_KEYS) if b}
+    if fb:
+        out["fieldBoxes"] = fb
+    return out or None
+
+
+def visa_saved(v):
+    """What the visa document was saved with: its expiry (YYYY-MM-DD) and workAllowed false when it is no work permit."""
+    v = v if isinstance(v, dict) else {}
+    out = {}
+    if isinstance(v.get("expiry"), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v["expiry"]):
+        out["expiry"] = v["expiry"]
+    if v.get("workAllowed") is False:
+        out["workAllowed"] = False
+    return out
+
+
+# ---------- the real documents collected, by kind (owner, 2026-12-17) ----------
+# Each saved full document counts once for every kind of page it holds: visas, foreign and Israeli passports (by the
+# nationality the passport zone reader read, else the AI's), an Israeli ID card's front and back, a ספח. Kept as
+# realDocs (all time) and realDocsSince (since the last training: publish.py clears it); Admin → Scanner and
+# `python -m gen status` show them. scripts/scan-train/gen/common.py REAL_KINDS / real_kinds is its copy.
+REAL_KINDS = ("visa", "passport_foreign", "passport_isr", "id_front", "id_back", "sefach")
+ISRAELI = ("ISR", "ISRAEL", "ISRAELI", "ישראל", "ישראלי", "ישראלית")
+
+
+def real_kinds(doc):
+    """The kinds of real document a saved full document holds (REAL_KINDS order), each once."""
+    kinds = {pg.get("doctype") for pg in doc.get("pages") or [] if isinstance(pg, dict)}
+    out = [k for k in ("visa", "id_front", "id_back", "sefach") if k in kinds]
+    if "passport" in kinds:
+        nat = str((doc.get("mrzShadow") or {}).get("nationality") or (doc.get("read") or {}).get("nationality") or "").strip().upper()
+        out.append("passport_isr" if nat in ISRAELI else "passport_foreign")
+    return sorted(out, key=REAL_KINDS.index)
+
+
+def real_counts(stats):
+    """The real documents by kind for the stats answer: {kind: {"all": n, "since": n}}."""
+    a = stats.get("realDocs") if isinstance(stats.get("realDocs"), dict) else {}
+    s = stats.get("realDocsSince") if isinstance(stats.get("realDocsSince"), dict) else {}
+    return {k: {"all": int(a.get(k) or 0), "since": int(s.get(k) or 0)} for k in REAL_KINDS}
 
 
 def _same(a, b):
@@ -406,6 +486,7 @@ def document_record(doc, tenant_id, now, doc_id, page_paths):
             **({"mrzShadow": doc["mrzShadow"]} if "mrzShadow" in doc else {}),
             **({"heShadow": doc["heShadow"]} if "heShadow" in doc else {}),
             **({"visaShadow": doc["visaShadow"]} if "visaShadow" in doc else {}),
+            **({k: doc[k] for k in ("visa", "visaReads", "visaSaved") if k in doc}),
             **({"listed": doc["listed"]} if "listed" in doc else {})}
 
 

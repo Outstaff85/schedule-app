@@ -217,6 +217,40 @@ def test_a_visa_page_is_a_page_kind_and_its_zone_shadow_is_kept():
     assert "visaShadow" not in d
 
 
+def test_a_visa_pages_copy_is_always_kept_and_its_read_goes_with_the_full_document():
+    # the site sends every visa page's copy (Scanner.tsx KEEP_ALL, keep): Haiku's untouched Visa is kept, its copy stored
+    e, why = feedback.check({"source": "page", "doctypeModel": "visa", "doctypeFixed": "visa", "doctypeBy": "haiku", "pageImage": JPG, "keep": True})
+    assert why is None and feedback.kept(e) and e["pageImage"]
+    # the future visa field reader's labels: the visa's read, each visa page's read with its boxes, what its document
+    # was saved with — cleaned, only in the training record
+    box = {"x0": 0.1, "y0": 0.2, "x1": 0.3, "y1": 0.25}
+    visa = {"visaNo": "123-4567890-12", "passportNo": "1234/56789", "given": "SAMPLE", "surname": "TEST", "validUntil": "31/12/2027",
+            "category": "WORKING PERMIT", "visaType": "B/1", "workAllowed": False, "dob": "01/02/1990", "nationality": "ERI",
+            "fieldBoxes": {"visaNo": box, "validUntil": {"x0": "no"}, "bogus": box}, "secret": "dropped"}
+    pages = [{"b64": DOC_JPG, "doctype": "passport", "primary": True}, {"b64": DOC_JPG, "doctype": "visa"}]
+    d, _ = feedback.check_document(doc(pages=pages, visa=visa, visaReads=[visa, "nope"], visaSaved={"expiry": "2027-12-31", "workAllowed": False, "x": 1}))
+    want = {k: v for k, v in visa.items() if k not in ("fieldBoxes", "secret")}
+    assert d["visa"] == dict(want, fieldBoxes={"visaNo": box})
+    assert d["visaReads"] == [d["visa"], None] and d["visaSaved"] == {"expiry": "2027-12-31", "workAllowed": False}
+    rec = feedback.document_record(d, "t1", "now", "x", ["p1", "p2"])
+    assert rec["visa"] == d["visa"] and rec["visaSaved"] == d["visaSaved"]
+    d, _ = feedback.check_document(doc(visa={"secret": "x"}))
+    assert "visa" not in d and "visaSaved" not in d
+    # a visa alone: no primary page, no read — nothing of the saved fields counts as the AI's correction
+    alone, why = feedback.check_document(doc(pages=[{"b64": DOC_JPG, "doctype": "visa"}], read={}, reads=[], scanned={}, visa=visa))
+    assert why is None and alone["corrected"] == [] and alone["visa"]["visaNo"] == "123-4567890-12"
+
+
+def test_the_real_documents_are_counted_by_kind():
+    k = feedback.real_kinds
+    assert k({"pages": [{"doctype": "passport"}, {"doctype": "visa"}], "mrzShadow": {"nationality": "ERI"}}) == ["visa", "passport_foreign"]
+    assert k({"pages": [{"doctype": "passport"}], "read": {"nationality": "ISR"}}) == ["passport_isr"]
+    assert k({"pages": [{"doctype": "passport"}], "mrzShadow": {"nationality": "ISR"}, "read": {"nationality": "PHL"}}) == ["passport_isr"]
+    assert k({"pages": [{"doctype": "sefach"}, {"doctype": "id_back"}, {"doctype": "id_front"}, {"doctype": "contract"}]}) == ["id_front", "id_back", "sefach"]
+    c = feedback.real_counts({"realDocs": {"visa": 4, "passport_isr": 2}, "realDocsSince": {"visa": 1}})
+    assert list(c) == list(feedback.REAL_KINDS) and c["visa"] == {"all": 4, "since": 1} and c["sefach"] == {"all": 0, "since": 0}
+
+
 def test_the_hebrew_field_readers_shadow_is_kept_and_counted_against_the_ai():
     he = {"layout": "new", "idOk": True, "docSurname": "כהן", "docGiven": "דוד", "docId": "123456782",
           "docDob": "01/02/1990", "docExpiry": "", "bogus": "no"}
@@ -647,3 +681,19 @@ def test_a_super_admins_full_document_belongs_to_the_firm_it_views(functions_mai
     functions_main._scan_document({"asTenantId": "t1"}, {"role": "tenant_admin", "tenantId": "t2"}, None, None, None)
     functions_main._scan_document({"asTenantId": "t1"}, {"role": "staff"}, None, None, None)
     assert asked == ["t1", "t2", ""]
+
+
+def test_a_saved_document_counts_its_real_kinds_all_time_and_since_the_last_training(monkeypatch, functions_main):
+    # owner, 2026-12-17: Admin → Scanner shows the real documents by kind — a visa with an Israeli passport here
+    main, put, _ = _server(monkeypatch, functions_main)
+    stats = _Stats()
+    pages = [{"b64": DOC_JPG, "doctype": "passport", "primary": True}, {"b64": DOC_JPG, "doctype": "visa"}]
+    code, j = _body(main._scan_document(doc(pages=pages, read={"nationality": "ISR"}, visa={"visaNo": "123-4567890-12"}),
+                                        {"tenantId": "t1"}, _Db(), stats, None))
+    assert code == 200 and j["kept"]
+    up = stats.updates[-1]
+    assert sorted(up["realDocs"]) == ["passport_isr", "visa"] and sorted(up["realDocsSince"]) == ["passport_isr", "visa"]
+    assert all(getattr(v, "value", None) == 1 for v in up["realDocs"].values())
+    # the record kept in the bucket carries the visa's read beside the pages
+    rec = [data for path, data in put if path.endswith("record.json")][0]
+    assert b"123-4567890-12" in (rec if isinstance(rec, bytes) else rec.encode())
