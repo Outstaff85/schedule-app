@@ -71,8 +71,8 @@ function readingOrder(a: Box, b: Box): number {
 // A phone's screenshot (owner, 2026-12-17: a visa sent in a chat came out as the chat's two bars): a tall picture
 // (H ≥ SHOT_TALL × W) whose top and / or bottom rows are the screen's bars — rows almost all not white
 // (≥ SHOT_ROW) from its edge, each run SHOT_BAR_MIN..SHOT_BAR_MAX of its height — and whose rest is mostly
-// white (≥ SHOT_WHITE not busy). The bars are never photos: the screen's content between them is the one part,
-// and the edges model finds the documents in it (a face's photo on a visa is no photo of its own).
+// white (≥ SHOT_WHITE not busy). The bars are never photos: the screen's content between them is the one part — or
+// the document's white sheet in it when it lies on a darker background (screenSheet, below) — and the edges model finds the documents in it (a face's photo on a visa is no photo of its own).
 // Mirrored in scripts/scan-train/docfind.py screen_bars.
 export const SHOT_TALL = 1.6, SHOT_ROW = 0.9, SHOT_BAR_MIN = 0.02, SHOT_BAR_MAX = 0.18, SHOT_WHITE = 0.4;
 
@@ -91,13 +91,57 @@ export function screenBars(busy: ArrayLike<number>, w: number, h: number): [numb
   return 1 - n / ((b - t) * w) >= SHOT_WHITE ? [t, b] : null;
 }
 
+// The document's white sheet on a screenshot (owner, 2026-12-17: a printed visa shown on a chat's light-grey
+// background came out with the chat's grey date strip and an empty light area above it): inside the content
+// between the bars, the largest piece of near-white (every channel ≥ SHEET_WHITE, 4-neighbours) — its box at least
+// SHEET_W of the width and SHEET_H of the content's height, mostly near-white inside (≥ SHEET_FILL), and clearly
+// brighter than what lies around it (at most SHEET_OUT of the content outside the box near-white, and at least
+// SHEET_REST of the content outside it) — is the part: the whole sheet, from the header at its top down to its
+// stamp and date line at its bottom. None when the content is all white or the document is no lighter than its
+// background (then the content between the bars stays the part). Mirrored in scripts/scan-train/docfind.py
+// screen_sheet.
+export const SHEET_WHITE = 246, SHEET_W = 0.7, SHEET_H = 0.25, SHEET_FILL = 0.5, SHEET_OUT = 0.25, SHEET_REST = 0.03;
+
+/** The white sheet on the small picture's rows [t, b): its box [x0, y0, x1, y1] in the small picture's pixels, or null. */
+export function screenSheet(d: ArrayLike<number>, w: number, t: number, b: number): Box | null {
+  const h = b - t, n = w * h;
+  if (h <= 0 || w <= 0) return null;
+  const white = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const k = (t * w + i) * 4; white[i] = Math.min(d[k], d[k + 1], d[k + 2]) >= SHEET_WHITE ? 1 : 0; }
+  const seen = new Uint8Array(n), stack: number[] = [];
+  let best: Box | null = null, bestArea = 0;
+  for (let s = 0; s < n; s++) {
+    if (!white[s] || seen[s]) continue;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, area = 0; seen[s] = 1; stack.push(s);
+    while (stack.length) {
+      const i = stack.pop() as number, x = i % w, y = (i / w) | 0; area++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i >= w ? i - w : -1, i < n - w ? i + w : -1]) if (j >= 0 && white[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+    }
+    if (area > bestArea) { bestArea = area; best = [x0, y0, x1 + 1, y1 + 1]; }
+  }
+  if (!best) return null;
+  const [x0, y0, x1, y1] = best, bw = x1 - x0, bh = y1 - y0;
+  if (bw < SHEET_W * w || bh < SHEET_H * h) return null;
+  let inside = 0, total = 0;
+  for (let i = 0; i < n; i++) total += white[i];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) inside += white[y * w + x];
+  const rest = n - bw * bh;
+  if (inside / (bw * bh) < SHEET_FILL || rest < SHEET_REST * n || (total - inside) / rest > SHEET_OUT) return null;
+  return [x0, y0 + t, x1, y1 + t];
+}
+
 /** px: the W×H picture scaled to photosSize(W, H) → the photos' boxes [x0, y0, x1, y1] in the picture's pixels. */
 export function photosOnPagePixels(px: PixelsLike, W: number, H: number): [number, number, number, number][] {
   const sc0 = PHOTOS_SIDE / Math.max(W, H), w0 = px.width, h0 = px.height;
   const busy0 = new Uint8Array(w0 * h0);
   for (let i = 0; i < w0 * h0; i++) busy0[i] = Math.min(px.data[i * 4], px.data[i * 4 + 1], px.data[i * 4 + 2]) < 225 ? 1 : 0;
   const bars = screenBars(busy0, w0, h0);
-  if (bars) return [[0, Math.floor(bars[0] / sc0), W, Math.min(H, Math.ceil(bars[1] / sc0))]];
+  if (bars) {
+    const sheet = screenSheet(px.data, w0, bars[0], bars[1]);
+    if (sheet) return [[Math.floor(sheet[0] / sc0), Math.floor(sheet[1] / sc0), Math.min(W, Math.ceil(sheet[2] / sc0)), Math.min(H, Math.ceil(sheet[3] / sc0))]];
+    return [[0, Math.floor(bars[0] / sc0), W, Math.min(H, Math.ceil(bars[1] / sc0))]];
+  }
   const sc = sc0, w = w0, h = h0, d = px.data, busy = busy0;
   const rowShare = (y: number) => { let n = 0; for (let x = 0; x < w; x++) n += busy[y * w + x]; return n / w; };
   const small: Box[] = [];
