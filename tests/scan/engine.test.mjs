@@ -498,6 +498,47 @@ await run('a phone screenshot: the bars are no photos, the content between them 
   return 'screenshot, tall page, dark picture';
 });
 
+// A printed visa shown on a chat's light-grey background (owner, 2026-12-17: cut from the ministry's header down
+// to the stamp and the date line — the whole white sheet, nothing of the chat's grey date strip or the chat around it):
+// the part is the white sheet (screenSheet, mirrored in docfind.py screen_sheet). Content all white keeps the content
+// between the bars. A synthetic picture with the real screenshot's layout (no one's data).
+const VISA_SHEET = [0.03, 0.165, 0.97, 0.85];
+function visaScreenshot() {
+  const [sx0, sy0, sx1, sy1] = VISA_SHEET;
+  return [
+    [0, 0, 1, 0.09, 20, 20, 25],                       // the status bar and the app's bar
+    [0.4, 0.115, 0.6, 0.14, 150, 150, 150],            // the chat's date on its grey strip
+    [0.05, 0.17, 0.95, 0.215, 200, 225, 245],          // the ministry's header band
+    [0.1, 0.235, 0.9, 0.27, 40, 40, 40],               // the barcode and 'Visa' band
+    [0.08, 0.3, 0.3, 0.46, 90, 80, 70],                // the face photo
+    [0.35, 0.3, 0.9, 0.315, 60, 60, 60], [0.35, 0.36, 0.85, 0.375, 60, 60, 60], [0.35, 0.42, 0.9, 0.435, 60, 60, 60],
+    [0.1, 0.5, 0.9, 0.51, 70, 70, 70], [0.1, 0.56, 0.8, 0.575, 60, 60, 60],   // the table of fields
+    [0.4, 0.6, 0.7, 0.7, 215, 230, 245],               // the star watermark
+    [0.2, 0.76, 0.6, 0.775, 50, 50, 50],               // the Hebrew line
+    [0.2, 0.79, 0.5, 0.8, 60, 60, 60],                 // the date line
+    [0.65, 0.76, 0.85, 0.835, 60, 70, 160],            // the round stamp
+    [sx0, sy0, sx1, sy1, 254, 254, 254],               // the white sheet
+    [0.3, 0.9, 0.9, 0.95, 40, 40, 40],                 // the reply bar's dark pill
+    [0, 0.88, 1, 1, 120, 120, 120],                    // the reply bar
+  ];
+}
+await run('a phone screenshot of a white sheet on a grey chat: the sheet is the part', () => {
+  const S = [1080, 2412], grey = [232, 232, 232], { w, h } = PI.photosSize(S[0], S[1]);
+  const got = PI.photosOnPagePixels({ data: picture(S[0], S[1], grey, visaScreenshot(), 21).px(w, h), width: w, height: h }, S[0], S[1]);
+  assert.equal(got.length, 1, 'one part: ' + JSON.stringify(got));
+  const b = got[0], [sx0, sy0, sx1, sy1] = VISA_SHEET;
+  assert.ok([b[0] / S[0] - sx0, b[1] / S[1] - sy0, b[2] / S[0] - sx1, b[3] / S[1] - sy1].every(v => Math.abs(v) < 0.02), 'the sheet: ' + JSON.stringify(b));
+  // the content all white: no sheet of its own — the content between the bars, as before
+  const plain = [[0, 0, 1, 0.09, 20, 20, 25], [0.08, 0.3, 0.25, 0.4, 90, 80, 70], [0.3, 0.32, 0.9, 0.335, 60, 60, 60], [0.3, 0.9, 0.9, 0.95, 40, 40, 40], [0, 0.88, 1, 1, 120, 120, 120]];
+  const all = PI.photosOnPagePixels({ data: picture(S[0], S[1], [254, 254, 254], plain, 22).px(w, h), width: w, height: h }, S[0], S[1]);
+  assert.equal(all.length, 1, 'all white: ' + JSON.stringify(all));
+  assert.ok(all[0][0] === 0 && all[0][2] === S[0] && Math.abs(all[0][1] / S[1] - 0.09) < 0.02 && Math.abs(all[0][3] / S[1] - 0.88) < 0.02, 'all white, between the bars: ' + JSON.stringify(all[0]));
+  // the sheet no lighter than the chat: the content between the bars
+  const same = PI.photosOnPagePixels({ data: picture(S[0], S[1], [232, 232, 232], visaScreenshot().map(r => r[4] === 254 ? [...r.slice(0, 4), 232, 232, 232] : r), 23).px(w, h), width: w, height: h }, S[0], S[1]);
+  assert.ok(same.length === 1 && same[0][0] === 0 && same[0][2] === S[0], 'no lighter sheet: ' + JSON.stringify(same));
+  return 'sheet, all white, no lighter sheet';
+});
+
 // ── the readers ──
 // The pixels a line's canvas reads back, made from the numbers its drawImage got (both sides draw the same).
 function linePixels(args) {
