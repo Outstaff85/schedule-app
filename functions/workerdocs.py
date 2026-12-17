@@ -424,10 +424,12 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
             data = reader.read([stored]).get(stored)
             if data:
                 try:
-                    sections.append(("טופס 101" + (" (חתום)" if _signed(w) else ""), "form101-signed" if _signed(w) else "form101-stored",
-                                     pymupdf.open(stream=data, filetype="pdf")))
+                    held = _visa_frozen_with(stored, requests)
+                    # a signing that froze the visa holds its pages: the summary's list says so (owner, 2026-12-17)
+                    sections.append(("טופס 101" + (" (חתום)" if _signed(w) else "") + (" + ויזה" if held else ""),
+                                     "form101-signed" if _signed(w) else "form101-stored", pymupdf.open(stream=data, filetype="pdf")))
                     stored_101 = True
-                    attached |= _visa_frozen_with(stored, requests)
+                    attached |= held
                 except Exception:
                     dropped += 1
             if stored_101:

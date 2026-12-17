@@ -572,6 +572,7 @@ def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa
     out = call(db, bucket, OWNER, {"form101": True, "docs": True})
     texts, _ = text(out)
     assert out["parts"] == ["summary", "form101-stored", "doc"] and not any("NEW VISA" in t for t in texts) and "STORED101" in texts[1]
+    assert "ויזה" in texts[0] or "הזיו" in texts[0]  # the summary's list says the signed Form 101 holds the visa
 
 
 def test_who_sees_the_visa_is_who_sees_the_worker():
