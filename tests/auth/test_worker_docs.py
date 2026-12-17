@@ -578,6 +578,32 @@ def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa
     assert "ויזה" in lines[item + 1] or "הזיו" in lines[item + 1], lines  # the next item: the visa inside it
 
 
+def test_a_newer_visa_replaces_the_one_a_signing_froze():
+    # signed (b5) with the older visa frozen: its copy carries that visa as its last page, captioned; a newer visa
+    # uploaded since replaces it everywhere (owner, 2026-12-17) — the frozen visa's page is left out, the newer one after
+    stored = pymupdf.open()
+    for t in ("FORM PAGE 1", "FORM PAGE 2", "Visa"):
+        stored.new_page().insert_text((50, 50), t)
+    db, bucket = _with_visa()
+    bucket.store[P + "form101/2-signed.pdf"] = stored.tobytes()
+    db.collection("tenants").document("t1").collection("signRequests").document("r1").set(
+        {"workerId": "w1", "status": "signed", "signedAtIso": "2026-09-02", "parts": {"form101": {"path": P + "form101/2-signed.pdf"}},
+         "frozen": {"visa": [{"fileId": P + "docs/1-visa.pdf", "sha256": "x"}]}})
+    out = call(db, bucket, OWNER, {"form101": True})
+    texts, doc = text(out)
+    assert out["parts"] == ["summary", "form101-stored", "visa"] and doc.page_count == 4, (out["parts"], doc.page_count)
+    assert "FORM PAGE 1" in texts[1] and "FORM PAGE 2" in texts[2] and _visa_pages(texts[1:3]) == [] and len(doc[3].get_images()) == 1
+    # the summary lists the visa once
+    assert sum(1 for t in texts[0].splitlines() if "ויזה" in t or "הזיו" in t) == 1, texts[0]
+    # the frozen visa still the current one: the signed copy whole, its visa named once
+    db.collection("tenants").document("t1").collection("signRequests").document("r1").set(
+        {"workerId": "w1", "status": "signed", "signedAtIso": "2026-09-02", "parts": {"form101": {"path": P + "form101/2-signed.pdf"}},
+         "frozen": {"visa": [{"fileId": P + "docs/5-visa.pdf", "sha256": "x"}]}})
+    out = call(db, bucket, OWNER, {"form101": True})
+    texts, doc = text(out)
+    assert out["parts"] == ["summary", "form101-stored"] and doc.page_count == 4 and "Visa" in texts[3]
+
+
 def test_who_sees_the_visa_is_who_sees_the_worker():
     db, bucket = _with_visa()
     assert call(db, bucket, HR_OWN, action="form101")["pages"] == 5

@@ -283,6 +283,15 @@ def _current_visa(w):
     return current_visa(w)
 
 
+def _drop_visa_pages(doc):
+    """Takes off a signed Form 101's trailing visa pages: those whose caption is a visa's in any language (builder b5
+    puts the frozen visa after every other page, each page captioned). The form's own two pages always stay."""
+    words = {c["visa"] for c in idsheet.CAPTIONS.values()}
+    words |= {w[::-1] for w in words}
+    while doc.page_count > 2 and any(w in doc[doc.page_count - 1].get_text() for w in words):
+        doc.delete_page(doc.page_count - 1)
+
+
 def _visa_frozen_with(path, requests):
     """The visa files a stored signed Form 101 holds: those its signing froze (`frozen.visa`, builder b5 on)."""
     for r in requests:
@@ -425,8 +434,16 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
             if data:
                 try:
                     held = _visa_frozen_with(stored, requests)
+                    signed_doc = pymupdf.open(stream=data, filetype="pdf")
+                    current = {str(x.get("fileId")) for x in _current_visa(w)}
+                    if held and current and not current <= held:
+                        # a newer visa replaces the one the signing froze, everywhere (owner, 2026-12-17): the frozen
+                        # visa's pages (the last ones, captioned Visa) are left out of the copy given; the newer visa
+                        # is attached after it below. With no visa left on the worker, the signed copy stays whole.
+                        _drop_visa_pages(signed_doc)
+                        held = set()
                     sections.append(("טופס 101" + (" (חתום)" if _signed(w) else ""), "form101-signed" if _signed(w) else "form101-stored",
-                                     pymupdf.open(stream=data, filetype="pdf")))
+                                     signed_doc))
                     if held:
                         # a signing that froze the visa holds its pages after the form's: the summary's list names it
                         # on a line of its own (owner, 2026-12-17); nothing more goes into the PDF
