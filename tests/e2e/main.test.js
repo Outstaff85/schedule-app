@@ -4662,10 +4662,21 @@ let fsSeen = 0;
     const off = await T.until(() => (__firmsCache.find(t => t.tenantId === t3) || {}).active === false && /disabled/.test(row(t3).innerText), 10000);
     await setTenantsActive([t3], true);
     const on = (__firmsCache.find(t => t.tenantId === t3) || {}).active !== false;
-    await deleteTenantsNow([t3]);
-    return {off, on, gone: !__firmsCache.some(t => t.tenantId === t3) && !row(t3)};
+    // a delete out of time answers {ok, left} (its files still there, its records kept) and is sent again while `left`
+    // goes down; one that stops going down is left (a toast), the firm still listed. Only the page's calls (API_URL) are
+    // counted: the data layer's own request to users_admin goes through window.fetch too
+    const f = window.fetch, sent = [];
+    const answer = left => new Response(JSON.stringify({ok: true, left, removed: {files: 1}}), {headers: {'Content-Type': 'application/json'}});
+    window.fetch = (u, o) => { if (String(u).startsWith('api://') && o && /deleteTenant/.test(o.body)) { sent.push(1); if (sent.length <= 2) return Promise.resolve(answer(5)); } return f(u, o); };
+    try { await deleteTenantsNow([t3]); } finally { window.fetch = f; }
+    const stuck = sent.length === 2 && __firmsCache.some(t => t.tenantId === t3) && !!row(t3);
+    sent.length = 0;
+    window.fetch = (u, o) => { if (String(u).startsWith('api://') && o && /deleteTenant/.test(o.body)) { sent.push(1); if (sent.length <= 2) return Promise.resolve(answer(sent.length === 1 ? 7 : 3)); } return f(u, o); };
+    try { await deleteTenantsNow([t3]); } finally { window.fetch = f; }
+    return {off, on, stuck, rounds: sent.length, gone: !__firmsCache.some(t => t.tenantId === t3) && !row(t3)};
   });
-  ok(fd.off && fd.on && fd.gone, 'firms: Select → Disable, Enable, and delete (deleteTenant) ' + JSON.stringify(fd));
+  ok(fd.off && fd.on && fd.stuck && fd.rounds === 3 && fd.gone,
+    'firms: Select → Disable, Enable, and delete (deleteTenant, called again while files are left) ' + JSON.stringify(fd));
   // the firms list in one column on a computer (owner, 2026-10-27: one firm stood in a narrow third of the screen), a
   // name in its own direction so a Hebrew one is cut at its end, never its start
   const fw = await p.evaluate(() => {

@@ -444,6 +444,60 @@ def _id_token(username, password):
     return json.loads(urllib.request.urlopen(req).read())["idToken"]
 
 
+def test_http_delete_tenant_files_first_and_resumes():
+    """deleteTenant (perf review auth-core-6): the signed archive's copy first (once), then the firm's Storage files, and
+    the records only when no file is left; a call out of time answers {ok, left} with the records kept, and the next
+    call goes on without copying again. A copy that fails deletes nothing."""
+    import main
+    from test_files import Bucket
+    tid = "t-resume"
+    DB.collection("tenants").document(tid).set({"companyName": "Resume Firm"})
+    DB.collection("tenants").document(tid).collection("workers").document("w1").set({"name": "W"})
+    bucket = Bucket()
+    bucket.store = {f"tenants/{tid}/workers/w1/p{i}.jpg": b"x" for i in range(3)}
+    bucket.store["tenants/other/workers/w9/p.jpg"] = b"o"
+    hdr = {"Authorization": "Bearer " + _id_token("boss", "boss-pass-1")}
+    copies = []
+    orig = (main.storage.bucket, main.signed_archive.archive_tenant, main.DELETE_FILES_BUDGET_S)
+    main.storage.bucket = lambda *a, **k: bucket
+    try:
+        def failing(db, b, t):
+            raise main.signed_archive.NotArchived("no copy")
+        main.signed_archive.archive_tenant = failing
+        status, out = _call(main.users_admin, {"action": "deleteTenant", "tenantId": tid}, hdr)
+        assert status == 200 and out == {"error": main.signed_archive.E_FIRM}
+        assert len(bucket.store) == 4 and DB.collection("tenants").document(tid).get().exists
+        assert not DB.collection("tenants").document(tid).get().to_dict().get("deletingSince")
+
+        main.signed_archive.archive_tenant = lambda db, b, t: copies.append(t) or 0
+        main.DELETE_FILES_BUDGET_S = -1          # out of time at once: no file batch starts
+        status, out = _call(main.users_admin, {"action": "deleteTenant", "tenantId": tid}, hdr)
+        assert status == 200 and out["ok"] and out["left"] == 3 and out["removed"]["files"] == 0
+        assert copies == [tid] and len(bucket.store) == 4
+        snap = DB.collection("tenants").document(tid).get()
+        assert snap.exists and snap.to_dict().get("deletingSince")
+        assert DB.collection("tenants").document(tid).collection("workers").document("w1").get().exists
+
+        main.DELETE_FILES_BUDGET_S = orig[2]
+        status, out = _call(main.users_admin, {"action": "deleteTenant", "tenantId": tid}, hdr)
+        assert status == 200 and out["ok"] and out["left"] == 0 and out["removed"]["files"] == 3
+        assert copies == [tid], "the archive's copy is made once"
+        assert list(bucket.store) == ["tenants/other/workers/w9/p.jpg"]
+        assert not DB.collection("tenants").document(tid).get().exists
+        assert not DB.collection("tenants").document(tid).collection("workers").document("w1").get().exists
+
+        # a mark older than DELETE_MARK_TTL_S (a delete left half done, the firm used meanwhile): the copy is made again
+        DB.collection("tenants").document(tid).set({"companyName": "Again", "deletingSince": "2020-01-01T00:00:00+00:00"})
+        status, out = _call(main.users_admin, {"action": "deleteTenant", "tenantId": tid}, hdr)
+        assert status == 200 and out["ok"] and copies == [tid, tid]
+        assert not DB.collection("tenants").document(tid).get().exists
+        # a firm id with a "/" is refused before anything is read or copied
+        assert _call(main.users_admin, {"action": "deleteTenant", "tenantId": tid + "/workers/w1"}, hdr)[1] == {"error": "No tenantId"}
+        assert copies == [tid, tid]
+    finally:
+        main.storage.bucket, main.signed_archive.archive_tenant, main.DELETE_FILES_BUDGET_S = orig
+
+
 def test_http_archive_is_the_super_admin_s_alone():
     """Admin → Archive (archive_admin.py, documents plan N5): the `archive` function's settings, its gate — no token 401,
     any role but the super-admin 403 "Not enough rights" — and a file answered raw with its headers."""

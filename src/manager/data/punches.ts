@@ -20,20 +20,34 @@ type Rec = Record<string, any>;
 
 export const PUNCH_KEY_PREFIX = 'punchLog:';
 const punchKey = (): string => PUNCH_KEY_PREFIX + (fsTenantId() || '_anon');
-// The list when localStorage could not hold it (and the firm it is of).
-let mem: {key: string; log: Rec[]} | null = null;
+// The parsed list kept in memory (C2): getPunchLog() runs on every render and
+// the log can be megabytes, so it is parsed again only when what localStorage
+// holds really changed (another tab, a purge, a test writing it) — `raw` is the
+// stored text the list was parsed from or saved as, compared on every read.
+// Every write of this app goes through savePunchLog(), which updates the copy.
+// raw null: localStorage could not hold the list, which then lives only here.
+// The punch page keeps the same copy of its own 'punchLog' (src/punch/core.ts).
+let mem: {key: string; raw: string | null; log: Rec[]} | null = null;
 export function getPunchLog(): Rec[] {
   const key = punchKey();
-  if (mem && mem.key === key) return mem.log;
-  try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; }
+  if (mem && mem.key === key && mem.raw === null) return mem.log;
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(key); } catch { /* no storage */ }
+  if (mem && mem.key === key && mem.raw === raw) return mem.log;
+  let log: Rec[];
+  try { log = JSON.parse(raw || '[]'); } catch { log = []; }
+  if (!Array.isArray(log)) log = [];
+  mem = raw == null ? null : {key, raw, log};
+  return log;
 }
 export function savePunchLog(log: Rec[]): void {
   const key = punchKey();
-  try { localStorage.setItem(key, JSON.stringify(log)); mem = null; }
+  const raw = JSON.stringify(log);
+  try { localStorage.setItem(key, raw); mem = {key, raw, log}; }
   catch (e) {
     console.warn('Punch cache write failed', e);
     try { localStorage.removeItem(key); } catch { /* ignore */ }
-    mem = {key, log};
+    mem = {key, raw: null, log};
   }
 }
 

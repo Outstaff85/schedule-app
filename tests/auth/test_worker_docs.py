@@ -677,3 +677,15 @@ class FakeSummaryDb:
     def document(self, _id):
         return self
 
+
+
+def test_the_worker_s_requests_are_read_by_a_query_on_the_worker():
+    """perf review C18a: workerdocs._requests reads this worker's sign requests alone, never the whole firm's."""
+    db = Db()
+    col = db.collection("tenants").document("t1").collection("signRequests")
+    col.document("a").set({"workerId": "w1", "status": "signed"})
+    col.document("b").set({"workerId": "w2", "status": "signed"})
+    col.document("c").set({"workerId": "w1", "status": "sent"})
+    db.collection("tenants").document("t2").collection("signRequests").document("d").set({"workerId": "w1"})
+    assert [x["status"] for x in workerdocs._requests(db, "t1", "w1")] == ["signed", "sent"]
+    assert db.streams == [("tenants/t1/signRequests", (("workerId", "==", "w1"),), 2)]

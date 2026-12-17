@@ -142,8 +142,26 @@ export function showToast(msg: string) {
 }
 
 // ── The device's punch log ──
-export function getPunchLog(): PunchEntry[] { try { return JSON.parse(localStorage.getItem('punchLog') || '[]'); } catch { return []; } }
-function savePunchLog(log: PunchEntry[]) { localStorage.setItem('punchLog', JSON.stringify(log)); }
+// The parsed log kept in memory, parsed again only when the stored text really changed (the manager app's copy,
+// src/manager/data/punches.ts, does the same); every write here goes through savePunchLog(), which drops it.
+let logMem: { raw: string; log: PunchEntry[] } | null = null;
+export function getPunchLog(): PunchEntry[] {
+  let raw: string | null = null;
+  try { raw = localStorage.getItem('punchLog'); } catch { return []; }
+  if (logMem && raw !== null && logMem.raw === raw) return logMem.log;
+  let log: PunchEntry[];
+  try { log = JSON.parse(raw || '[]'); } catch { return []; }
+  logMem = raw === null ? null : { raw, log };
+  return log;
+}
+function savePunchLog(log: PunchEntry[]) {
+  const raw = JSON.stringify(log);
+  // a write that fails (a full storage) leaves nothing parsed in memory: the next read takes what is stored
+  // nothing is kept in memory after a write: the entry just saved is still the caller's object (the punch queue adds
+  // the link's token to it, which must never reach the stored log), so the next read parses what was stored
+  logMem = null;
+  localStorage.setItem('punchLog', raw);
+}
 /** A punch's key on this device: its id and worker (the server's punch document is the id). */
 const punchKey = (e: { id?: unknown; workerId?: unknown }) => String(e.id) + '|' + String(e.workerId);
 /** A new punch's id: the time in ms × 1000 plus a random 0–999, so two workers of a firm who punch

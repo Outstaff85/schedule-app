@@ -34,6 +34,7 @@ Minting custom tokens needs the runtime service account to hold
 
 import json
 import threading
+import time
 
 import requests
 
@@ -109,7 +110,11 @@ def _body(req):
 
 # min_instances=0: no standing cost; after a long idle the first login waits
 # for a cold start (10-30 s in the Timings pane). Set 1 to keep one warm.
-@https_fn.on_request(cors=_CORS, timeout_sec=30, min_instances=0)
+# cpu=1, concurrency=20 (perf review C10): one instance serves the logins of a
+# busy morning at once instead of a cold start each, scrypt on a whole CPU. No
+# per-request state is shared (_db() is under its lock, core._converted is an
+# idempotent flag); 512 MB because each scrypt takes 16 MB (20 at once: 320 MB).
+@https_fn.on_request(cors=_CORS, timeout_sec=30, min_instances=0, memory=options.MemoryOption.MB_512, cpu=1, concurrency=20)
 def login(req: https_fn.Request) -> https_fn.Response:
     if req.method != "POST":
         return _json({"error": "POST only"}, 405)
@@ -140,10 +145,66 @@ def _verified(req):
 E_SESSION = "Session expired or invalid — please sign in again"
 
 
+# A firm's delete stops starting new file batches this long after its call began (users_admin's timeout is 60 s): the
+# rest of the time is the records' delete. The files still there come back as `left`, and the caller calls again.
+DELETE_FILES_BUDGET_S = 35
+# A firm's `deletingSince` mark skips the signed archive's copy only this long (one delete and the calls that follow it):
+# a firm whose delete was left half done and that signs something later is copied again at its next delete (the copy is
+# idempotent and passes over the files already deleted).
+DELETE_MARK_TTL_S = 15 * 60
+
+
+def _fresh_mark(mark, now):
+    """True when a firm's deletingSince mark (an ISO time) is younger than DELETE_MARK_TTL_S."""
+    from datetime import datetime
+    try:
+        age = (now - datetime.fromisoformat(str(mark))).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < DELETE_MARK_TTL_S
+
+
+def _delete_tenant(caller, body, started):
+    """deleteTenant (the super-admin's): what the firm's workers signed by hand into the signed archive first (a failure
+    stops the delete, so nothing signed is lost), then its Storage files in parallel batches, and only when none is left
+    its records and logins (core.delete_tenant). A call that runs out of time answers {ok, left, removed: {files}} with
+    the records kept; the caller calls again. The archive's copy is made once per delete: the firm is marked
+    `deletingSince` after it, so a repeated call goes straight on to the files. A
+    file under a hold is never deleted (counted in removed.held). The mark counts for DELETE_MARK_TTL_S only."""
+    from datetime import datetime, timezone
+    tid = str(body["tenantId"])
+    if "/" in tid:
+        return {"error": "No tenantId"}
+    t_ref = _db().collection("tenants").document(tid)
+    snap = t_ref.get()
+    now = datetime.now(timezone.utc)
+    if not (snap.exists and _fresh_mark((snap.to_dict() or {}).get("deletingSince"), now)):
+        try:
+            signed_archive.archive_tenant(_db(), storage.bucket(), tid)
+        except signed_archive.NotArchived as e:
+            print("deleteTenant stopped: " + str(e))
+            return {"error": signed_archive.E_FIRM}
+        if snap.exists:
+            t_ref.set({"deletingSince": now.isoformat()}, merge=True)
+    gone = files.delete_tenant_files_until(storage.bucket(), tid, deadline=started + DELETE_FILES_BUDGET_S)
+    if gone["left"]:
+        return {"ok": True, "left": gone["left"], "removed": {"files": gone["deleted"], "held": gone["held"]}}
+    result = core.run_action(_db(), caller, body, _revoke)
+    if result.get("ok"):
+        result["removed"]["files"] = gone["deleted"]
+        result["removed"]["held"] = gone["held"]
+        result["left"] = 0
+    return result
+
+
+# Left at the default (one request per instance, perf review C10): a bulk Delete worker sends its calls at once and
+# each builds the signed archive's scan sheets in memory (signed_archive.scans_pdf, ~100+ MB for a long scan), so 20 in
+# one 256 MB instance would run it out of memory; a firm delete deletes its files in parallel batches itself.
 @https_fn.on_request(cors=_CORS, timeout_sec=60)
 def users_admin(req: https_fn.Request) -> https_fn.Response:
     if req.method != "POST":
         return _json({"error": "POST only"}, 405)
+    started = time.monotonic()
     body = _body(req)
     if body.get("ping") is True:  # warm-up when the app opens: no data, no token needed
         _db()
@@ -198,22 +259,15 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
                 print("deleteWorker stopped: " + str(e))
                 return _json({"error": signed_archive.E_WORKER})
         if body.get("action") == "deleteTenant" and caller["role"] == "superadmin" and body.get("tenantId"):
-            # before anything of the firm goes: what its workers signed by hand, into the signed archive; a failure
-            # stops the delete, so nothing signed is lost
-            try:
-                signed_archive.archive_tenant(_db(), storage.bucket(), str(body["tenantId"]))
-            except signed_archive.NotArchived as e:
-                print("deleteTenant stopped: " + str(e))
-                return _json({"error": signed_archive.E_FIRM})
-        result = core.run_action(_db(), caller, body, _revoke)
-        if body.get("action") == "deleteTenant" and result.get("ok"):
-            result["removed"]["files"] = files.delete_tenant_files(storage.bucket(), body.get("tenantId"))
-        return _json(result)
+            return _json(_delete_tenant(caller, body, started))
+        return _json(core.run_action(_db(), caller, body, _revoke))
     except Exception as e:
         return _json({"error": str(e)}, 500)
 
 
-@https_fn.on_request(cors=_CORS, timeout_sec=30)
+# cpu=1, concurrency=20 (perf review C10): the punch page's parallel calls (load, myMonth) share one warm
+# instance; Firestore only, nothing shared per request.
+@https_fn.on_request(cors=_CORS, timeout_sec=30, cpu=1, concurrency=20)
 def punch(req: https_fn.Request) -> https_fn.Response:
     """Worker punch link (worker-punch.html). No login: the
     link token picks the worker, and only that worker's data goes out."""
@@ -229,6 +283,8 @@ def punch(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": str(e)}, 500)
 
 
+# Left at the default (perf review C10): its scan uploads (up to 12 pages of 4 MB sent at once, a 15 MB visa) and its
+# Delete worker (the signed archive's scan sheets) would not fit 20 at a time in 256 MB.
 @https_fn.on_request(cors=_CORS, timeout_sec=60)
 def supplier(req: https_fn.Request) -> https_fn.Response:
     """Supplier portal (supplier-portal.html)."""
@@ -246,7 +302,9 @@ def supplier(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": str(e)}, 500)
 
 
-@https_fn.on_request(cors=_CORS, timeout_sec=60)
+# cpu=1, concurrency=20 (perf review C10): a review's bursts share one instance; nothing shared per request. 512 MB
+# for `sign`, whose month pages (up to 12 × 2 MB) are held while the PDF is built.
+@https_fn.on_request(cors=_CORS, timeout_sec=60, memory=options.MemoryOption.MB_512, cpu=1, concurrency=20)
 def hours(req: https_fn.Request) -> https_fn.Response:
     """Hours review (hours.py): a client, supplier or HR login reviews its
     workers' shifts; a manager lists the approvals and resolves fixes."""

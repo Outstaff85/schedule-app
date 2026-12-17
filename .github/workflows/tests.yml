@@ -78,7 +78,7 @@ jobs:
           node tests/build/check.js
           node tests/build/sw.test.mjs
 
-      - name: Payroll, Accounting, the scan process, the scanner engine, the Undo snack
+      - name: Payroll, Accounting, the scan process, the scanner engine, the Undo snack, the data layer
         run: |
           node tests/payroll/compare.test.mjs
           node tests/accounting/compare.test.mjs
@@ -96,6 +96,7 @@ jobs:
           node tests/scan/back.test.mjs
           node tests/scan/scan-read.test.mjs
           node tests/shared/undo.test.mjs
+          node tests/data/punch-cache.test.mjs
 
   # The rules, on their own emulator ports.
   rules:

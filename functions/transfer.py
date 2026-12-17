@@ -236,11 +236,15 @@ def ask(db, claims, tenant, body, bucket=None):
             sweep_expired(db, bucket, _iso(now))
         except Exception as e:  # never stops the ask: the next ask, or the worker's page, ends them
             contracts.log_error(db, tenant, f"Expired moves could not be swept: {e}", "transfer.sweep")
+    # this firm's requests still asked, read once (not every firm's requests once per hit): a hit is one worker, so a
+    # request this loop replaces or adds is never another hit's
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    open_asks = list(col.where(filter=FieldFilter("toTenant", "==", tenant)).where(filter=FieldFilter("status", "==", "asked")).stream()) if hits else []
     for h in hits:
         from_t = h.reference.parent.parent.id
         if from_t == tenant or (h.to_dict() or {}).get("status") == "fired":
             continue
-        for d in col.stream():
+        for d in open_asks:
             x = d.to_dict() or {}
             if x.get("fromWorker") == h.id and x.get("fromTenant") == from_t and x.get("toTenant") == tenant and x.get("status") == "asked":
                 col.document(d.id).update({"status": "replaced"})
@@ -361,11 +365,13 @@ def _drop_staged(bucket, ref, req):
 def sweep_expired(db, bucket, now=None):
     """Every request still asked past its 14 days → expired (only while still asked: moves.move), and its staged pages and
     frozen seal deleted at once (documents plan N6) — run by every `ask`, so an expired move's files do not wait for the
-    old firm's worker page to open. → the ids moved."""
+    old firm's worker page to open. → the ids moved. Only the requests still asked are read (a query on status); the
+    date is checked here, so a request with no expiresAt is ended as before."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
     now = now or _iso(_now())
     col = db.collection("transferRequests")
     out = []
-    for d in col.stream():
+    for d in col.where(filter=FieldFilter("status", "==", "asked")).stream():
         x = d.to_dict() or {}
         if x.get("status") != "asked" or not (str(x.get("expiresAt") or "") < now):
             continue
@@ -387,10 +393,14 @@ def _signing_over(x, now):
 
 def current(db, tenant, wid, bucket=None):
     """The worker's open request from another firm: (id, dict) or (None, None); an old one is marked expired, also a
-    signing nobody finished."""
+    signing nobody finished. Only this worker's requests are read (fromTenant and fromWorker, equality alone: no
+    composite index), never every firm's."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
     now = _iso(_now())
     best = (None, None)
-    for d in db.collection("transferRequests").stream():
+    q = (db.collection("transferRequests").where(filter=FieldFilter("fromTenant", "==", tenant))
+         .where(filter=FieldFilter("fromWorker", "==", wid)))
+    for d in q.stream():
         x = d.to_dict() or {}
         if x.get("fromTenant") != tenant or x.get("fromWorker") != wid:
             continue

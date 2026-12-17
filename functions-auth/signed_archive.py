@@ -294,14 +294,23 @@ def put(db, bucket, tenant, path, worker, requests, firm=None):
 
 
 def _signings(db, tenant, wid=None):
-    """The firm's signings and moves into it, by worker id (each with its id as _id); one worker's alone with wid."""
+    """The firm's signings and moves into it, by worker id (each with its id as _id); one worker's alone with wid.
+    Read by queries: one worker's signings (workerId) and the moves into this firm (toTenant, with newWorkerId for one
+    worker) — never every firm's moves; the firm's whole list of signings only for the firm (archive_tenant)."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
     t = db.collection("tenants").document(tenant)
     by_worker = {}
-    for d in t.collection("signRequests").stream():
+    signings = t.collection("signRequests")
+    if wid is not None:
+        signings = signings.where(filter=FieldFilter("workerId", "==", wid))
+    for d in signings.stream():
         x = dict(d.to_dict() or {}, _id=d.id)
         if wid is None or str(x.get("workerId") or "") == wid:
             by_worker.setdefault(str(x.get("workerId") or ""), []).append(x)
-    for d in db.collection("transferRequests").stream():
+    moves = db.collection("transferRequests").where(filter=FieldFilter("toTenant", "==", tenant))
+    if wid is not None:
+        moves = moves.where(filter=FieldFilter("newWorkerId", "==", wid))
+    for d in moves.stream():
         x = dict(d.to_dict() or {}, _id=d.id)
         if x.get("toTenant") == tenant and x.get("newWorkerId") and (wid is None or x["newWorkerId"] == wid):
             by_worker.setdefault(str(x["newWorkerId"]), []).append(x)

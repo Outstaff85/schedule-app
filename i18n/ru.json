@@ -2055,5 +2055,6 @@
   "ID cards (front)": "Удостоверения (лицевая сторона)",
   "ID cards (back)": "Удостоверения (обратная сторона)",
   "Appendices (ספח)": "Вкладыши (ספח)",
-  "{0} in all · {1} since the last training": "{0} всего · {1} с последнего обучения"
+  "{0} in all · {1} since the last training": "{0} всего · {1} с последнего обучения",
+  "Not every file of the firm could be deleted yet — delete it again": "Ещё не все файлы фирмы удалены — удалите её ещё раз"
 }

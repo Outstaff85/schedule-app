@@ -103,9 +103,12 @@ def worker_of(db, tenant, claims, wid):
 
 
 def _requests(db, tenant, wid):
-    """The worker's sign requests (tenants/<t>/signRequests; no client reads them)."""
+    """The worker's sign requests (tenants/<t>/signRequests; no client reads them): only this worker's are read (a
+    query on workerId), never the whole firm's."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
     out = []
-    for d in db.collection("tenants").document(tenant).collection("signRequests").stream():
+    col = db.collection("tenants").document(tenant).collection("signRequests")
+    for d in col.where(filter=FieldFilter("workerId", "==", wid)).stream():
         x = d.to_dict() or {}
         if x.get("workerId") == wid:
             out.append(x)
