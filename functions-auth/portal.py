@@ -767,13 +767,19 @@ def _scan_visa(db, t_ref, tid, sid, body, bucket):
     if work is False:
         doc["workAllowed"] = False
 
+    replaced = []
+
     @gfs.transactional
     def put(tx):
+        replaced.clear()
         cur = ref.get(transaction=tx)
         d = (cur.to_dict() or {}) if cur.exists else {}
         if not cur.exists or d.get("supplierId") != sid:
             return False
-        upd = {"docs": list(d.get("docs") or []) + [doc]}
+        # a new visa replaces the older ones (owner, 2026-12-17: no duplicates); their files go after the write
+        olds = [x for x in (d.get("docs") or []) if isinstance(x, dict) and x.get("type") == "visa"]
+        replaced.extend(str(x.get("fileId") or "") for x in olds)
+        upd = {"docs": [x for x in (d.get("docs") or []) if x not in olds] + [doc]}
         if d.get("visaUploadFailed"):
             upd["visaUploadFailed"] = gfs.DELETE_FIELD
         tx.update(ref, upd)
@@ -782,6 +788,12 @@ def _scan_visa(db, t_ref, tid, sid, body, bucket):
     if not put(db.transaction()):
         blob.delete()
         return {"error": "Worker not found"}
+    for f in replaced:
+        if f != path and f.startswith(f"tenants/{tid}/workers/{wid}/docs/"):  # only the worker's own older files
+            try:
+                b.blob(f).delete()
+            except Exception:
+                pass
     return {"ok": True}
 
 

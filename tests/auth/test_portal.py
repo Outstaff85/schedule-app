@@ -451,13 +451,17 @@ def test_supplier_scan_visa_is_its_own_workers_visa_document():
     assert doc["expiry"] == "2027-12-30" and "workAllowed" not in doc and doc["mediaType"] == "application/pdf"
     assert doc["name"] == "Visa Avi Cohen.pdf" and "visaUploadFailed" not in d
     assert doc["fileId"].startswith(f"tenants/{T1}/workers/w1/docs/") and b.store[doc["fileId"]].startswith(b"%PDF-")
-    # not a work permit, no end date read: both kept as they are
-    assert portal.supplier_action(DB, SUP1, visa(expiry="", workAllowed=False), b) == {"ok": True}
-    docs = W(T1, "w1").get().to_dict()["docs"]
-    assert len(docs) == 2 and docs[1]["workAllowed"] is False and "expiry" not in docs[1]
     # the supplier sees it only as its dates (the bell)
     w = portal.supplier_action(DB, SUP1, {"action": "loadSchedule"})["workers"][0]
     assert {"type": "visa", "expiry": "2027-12-30", "uploadedAt": doc["uploadedAt"]} in w["docs"] and "/docs/" not in str(w)
+    # a newer visa replaces the older (owner, 2026-12-17: no duplicates) — its entry and its file go; not a work
+    # permit, no end date read: both kept as they are
+    import time
+    time.sleep(0.01)
+    assert portal.supplier_action(DB, SUP1, visa(expiry="", workAllowed=False), b) == {"ok": True}
+    docs = W(T1, "w1").get().to_dict()["docs"]
+    assert len(docs) == 1 and docs[0]["workAllowed"] is False and "expiry" not in docs[0]
+    assert doc["fileId"] not in b.store and list(b.store) == [docs[0]["fileId"]]
     # refused: another supplier's worker, an unknown worker, not a PDF, too big, a bad date or flag, no Workers tab
     assert portal.supplier_action(DB, SUP1, visa(workerId="w2"), b)["error"] == "Worker not found"
     assert portal.supplier_action(DB, SUP1, visa(workerId="nope"), b)["error"] == "Worker not found"
@@ -469,7 +473,7 @@ def test_supplier_scan_visa_is_its_own_workers_visa_document():
     for bad in ({"expiry": "30/12/2027"}, {"expiry": "2027-02-31"}, {"workAllowed": True}, {"workAllowed": "false"}):
         assert portal.supplier_action(DB, SUP1, visa(**bad), b)["error"] == "Bad visa"
     assert portal.supplier_action(DB, dict(SUP1, rights=["commission"]), visa(), b)["error"] == portal.E_NO_SECTION
-    assert len(W(T1, "w1").get().to_dict()["docs"]) == 2 and len(b.store) == 2
+    assert len(W(T1, "w1").get().to_dict()["docs"]) == 1 and len(b.store) == 1
     assert not [x for x in (W(T1, "w2").get().to_dict().get("docs") or [])]
 
 

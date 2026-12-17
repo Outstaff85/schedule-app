@@ -2077,6 +2077,17 @@ let fsSeen = 0;
     && ct2.date === ctToday && ct2.type === 'Contract' && ct2.onTop && ct2.picked === ct2.pickedWant,
     'contract term: counted from the latest contract (Add document\'s Contract date, today by default; a signed one\'s signing day; an old one\'s upload), else the start date — '
     + 'a new contract ends the overdue warning, 11.5 months into a 12-month term warns, the option off never warns; the window opens with today again ' + JSON.stringify({ct0, ct1, ct2, ct3, ctToday}));
+  // A visa warns two months ahead (WORKER_DOC_WARN_DAYS: 60 days — owner, 2026-12-17): 59 days left warns, 61 not yet,
+  // a day past is expired; only the latest visa upload counts, and the bell lists it as Visa expiring
+  const visaWarn = await p.evaluate(() => {
+    const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return localYMD(d); };
+    const lv = (...docs) => workerDocExpiries({docs}).map(x => x.doc.id + ':' + x.level).join() || 'none';
+    const v = (id, n, at) => ({id, type: 'visa', name: 'v.pdf', fileId: 'f' + id, uploadedAt: at || '2026-01-01T00:00:00Z', expiry: day(n)});
+    return {d59: lv(v('a', 59)), d61: lv(v('a', 61)), past: lv(v('a', -1)),
+      newer: lv(v('old', 10), v('new', 300, '2026-06-01T00:00:00Z'))};
+  });
+  ok(visaWarn.d59 === 'a:warn' && visaWarn.d61 === 'none' && visaWarn.past === 'a:error' && visaWarn.newer === 'none',
+    'visa reminder: two months (60 days) ahead it warns, a day past it is expired; a newer visa ends the older one\'s warning ' + JSON.stringify(visaWarn));
   // A worker whose only missing document is the signature: its notice's action opens the worker card with Documents to sign, not the camera.
   const so = await p.evaluate(async () => {
     const w = workers[1], keep = JSON.stringify(w);

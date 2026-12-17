@@ -551,7 +551,14 @@ provideBridge({
   newId:()=>uid(),
   fileForStorage:(f?: any)=>fileForStorage(f),
   uploadWorkerFile:(body?: any,onProgress?: any)=>uploadWorkerFile({...body,...gsAuth()},onProgress),
-  addDocs(wid?: any,docs?: any){ const w=workers.find((x?: any)=>x.id===wid); if(w&&docs.length){ w.docs=[...(w.docs||[]),...docs]; if(docs.some((d?: any)=>d.type==='contract')) delete w.contractUploadFailed; if(docs.some((d?: any)=>d.type==='visa')) delete w.visaUploadFailed; autoSave(); render(); } },
+  // A new document replaces the worker's older ones of its type — every type but "other" (owner, 2026-12-17: no
+  // duplicates); the files sent together stay together (a visa's front and back). The older entries go as a person's
+  // delete would take them (removeDocs: their files deleted, a signed one kept in the signed archive first).
+  addDocs(wid?: any,docs?: any){ const w=workers.find((x?: any)=>x.id===wid); if(w&&docs.length){
+    const types=new Set(docs.map((d?: any)=>d.type).filter((t?: any)=>t&&t!=='other'));
+    const older=(w.docs||[]).filter((d?: any)=>types.has(d.type));
+    w.docs=[...(w.docs||[]).filter((d?: any)=>!older.includes(d)),...docs];
+    older.forEach((d?: any)=>{ if(d.fileId) gsDeleteWorkerDoc(d.fileId, true); }); if(docs.some((d?: any)=>d.type==='contract')) delete w.contractUploadFailed; if(docs.some((d?: any)=>d.type==='visa')) delete w.visaUploadFailed; autoSave(); render(); } },
   reportError:(msg?: any,where?: any)=>reportError(msg,where,''),
   hoursInfo(id?: any){
     const w=workers.find((x?: any)=>x.id===id); if(!w) return null;

@@ -536,16 +536,16 @@ def test_download_data_carries_the_visa_once():
     # the scans and the documents: the visa after the ID sheet, never again among the documents
     out = call(db, bucket, OWNER, {"form101": True, "scans": True, "docs": True})
     texts, _ = text(out)
-    assert out["parts"] == ["summary", "form101-preview", "id-sheet,scan,visa", "doc"] and len(_visa_pages(texts[1:])) == 1
+    assert out["parts"] == ["summary", "form101-preview", "id-sheet,scan,visa"] and len(_visa_pages(texts[1:])) == 1  # the older visa replaced
     assert "ויזה" in texts[0] or "הזיו" in texts[0]  # the summary's list names it
     # Form 101 alone with the documents: in the preview, not repeated
     out = call(db, bucket, OWNER, {"form101": True, "docs": True})
     texts, _ = text(out)
-    assert out["parts"] == ["summary", "form101-preview", "doc"] and len(_visa_pages(texts[1:])) == 1
-    # the documents alone: the visa there, as a document (the older one too, as before)
+    assert out["parts"] == ["summary", "form101-preview"] and len(_visa_pages(texts[1:])) == 1
+    # the documents alone: the visa there, as a document — the newest only, the older one replaced
     out = call(db, bucket, OWNER, {"docs": True})
     texts, _ = text(out)
-    assert out["parts"] == ["summary", "doc", "doc"] and any("NEW VISA" in t for t in texts)
+    assert out["parts"] == ["summary", "doc"] and any("NEW VISA" in t for t in texts)
 
 
 def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa_is_not_repeated():
@@ -557,7 +557,7 @@ def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa
     bucket.store[P + "form101/1-signed.pdf"] = stored.tobytes()
     out = call(db, bucket, OWNER, {"form101": True, "scans": True, "docs": True})
     texts, doc = text(out)
-    assert out["parts"] == ["summary", "form101-signed", "visa", "doc"] and "STORED101" in texts[1]
+    assert out["parts"] == ["summary", "form101-signed", "visa"] and "STORED101" in texts[1]  # the older visa replaced
     assert _visa_pages(texts[2:3]) == [0] and len(doc[2].get_images()) == 1 and not any("NEW VISA" in t for t in texts)
     assert "ויזה" in texts[0] or "הזיו" in texts[0]  # the summary's list names it
     # Form 101 alone: the signed copy and the visa
@@ -571,7 +571,7 @@ def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa
          "frozen": {"visa": [{"fileId": P + "docs/5-visa.pdf", "sha256": "x"}]}})
     out = call(db, bucket, OWNER, {"form101": True, "docs": True})
     texts, _ = text(out)
-    assert out["parts"] == ["summary", "form101-stored", "doc"] and not any("NEW VISA" in t for t in texts) and "STORED101" in texts[1]
+    assert out["parts"] == ["summary", "form101-stored"] and not any("NEW VISA" in t for t in texts) and "STORED101" in texts[1]
     # the summary's list: the signed Form 101, then the visa it holds on a line of its own
     lines = [t.strip() for t in texts[0].splitlines()]
     item = lines.index(next(t for t in lines if "101" in t and ("טופס" in t or "ספוט" in t)))
@@ -602,6 +602,27 @@ def test_a_newer_visa_replaces_the_one_a_signing_froze():
     out = call(db, bucket, OWNER, {"form101": True})
     texts, doc = text(out)
     assert out["parts"] == ["summary", "form101-stored"] and doc.page_count == 4 and "Visa" in texts[3]
+
+
+def test_other_documents_give_each_type_its_latest_upload_only():
+    # a newer upload of a type replaces the older (owner, 2026-12-17: no duplicates); files sent together stay
+    # together; every "other" document counts; no older contract among the documents
+    docs = [{"id": "p1", "type": "work_permit", "fileId": P + "docs/p1.pdf", "uploadedAt": "2026-01-01"},
+            {"id": "p2", "type": "work_permit", "fileId": P + "docs/p2.pdf", "uploadedAt": "2026-05-01"},
+            {"id": "p3", "type": "work_permit", "fileId": P + "docs/p3.pdf", "uploadedAt": "2026-05-01"},
+            {"id": "i1", "type": "insurance", "fileId": P + "docs/i1.pdf", "uploadedAt": "2026-01-01"},
+            {"id": "i2", "type": "insurance", "fileId": P + "docs/i2.pdf", "uploadedAt": "2026-03-01"},
+            {"id": "o1", "type": "other", "fileId": P + "docs/o1.pdf", "uploadedAt": "2026-01-01"},
+            {"id": "o2", "type": "other", "fileId": P + "docs/o2.pdf", "uploadedAt": "2026-02-01"},
+            {"id": "c1", "type": "contract", "fileId": P + "docs/c1.pdf", "uploadedAt": "2026-01-01"},
+            {"id": "c2", "type": "contract", "fileId": P + "docs/c2.pdf", "uploadedAt": "2026-04-01"}]
+    db, bucket = setup(docs=docs)
+    for d in docs:
+        bucket.store[d["fileId"]] = one_page(d["id"].upper())
+    texts, _ = text(call(db, bucket, OWNER, {"docs": True}))
+    got = sorted(d["id"].upper() for d in docs if any(d["id"].upper() in t for t in texts[1:]))
+    assert got == ["I2", "O1", "O2", "P2", "P3"], got
+    assert [d["id"] for d in workerdocs._current_docs(docs)] == ["p2", "p3", "i2", "o1", "o2", "c2"]
 
 
 def test_who_sees_the_visa_is_who_sees_the_worker():
