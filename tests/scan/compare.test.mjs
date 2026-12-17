@@ -238,7 +238,7 @@ const visaRun = async (pages, docOf) => {
   return { res, calls, ms: Date.now() - t0 };
 };
 const VISA_READ = { type: 'visa', given: 'SAMPLE', surname: 'TESFAY', passportNo: '1234/56789', visaNo: '123-4567890-12', visaType: 'Temp Working Permit', validUntil: '30/12/2027' };
-const PASS_READ = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '123456789', dob: '01/02/1990', expiry: '01/02/2030' };
+const PASS_READ = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '123456789', dob: '01/02/1990', expiry: '01/02/2030', mrzName: 'TESFAY<<SAMPLE<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '1234567897ERI9002010M3002016<<<<<<<<<<<<<<04' };
 await run('visa: with a passport, read beside it — the passport the primary, the visa its own, no ספח read', async () => {
   const { res, calls, ms } = await visaRun([{ b64: 'P', kind: 'passport' }, { b64: 'V', kind: 'visa', visa: VISA_READ }], () => PASS_READ);
   assert.ok(ms < 1500, 'the visa\'s read started beside the passport\'s, not after it: ' + ms + ' ms');
@@ -277,6 +277,24 @@ await run('visa: a printed visa the full read calls a passport — a slashed num
   assert.equal(SP.visaLike({ type: 'passport', passportNo: '628/90479', mrzLine2: 'X1234567<8ERI9001017M2705021<<<<<<<<<<<<<<04' }), false);
   assert.equal(SP.visaLike({ type: 'passport', passportNo: 'EP1234567' }), false);
   assert.equal(SP.visaLike({ type: 'visa' }), true);
+});
+await run('visa: a printed visa read as a passport with no slash and no zone — the visa\'s read decides', async () => {
+  const asPassport = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '462890479', expiry: '02/05/2027' };
+  let { res, calls } = await visaRun([{ b64: 'V', kind: 'passport', visa: VISA_READ }], () => asPassport);
+  assert.equal(res.record, null, 'the visa\'s read found a visa: no passport record');
+  assert.equal(res.pages.map(p => p.kind).join(), 'visa');
+  assert.equal(res.visa.visaNo, '123-4567890-12');
+  assert.equal(count(calls).aiReadVisa, 1);
+  // a real passport whose zone the read missed: the visa's read finds no visa — it stays the passport
+  ({ res } = await visaRun([{ b64: 'P', kind: 'passport', visa: { type: 'visa' } }], () => asPassport));
+  assert.equal(res.record && res.record.type, 'passport');
+  assert.equal(res.visa, null);
+  // a passport with its zone read: never sent to the visa's read
+  ({ res, calls } = await visaRun([{ b64: 'P', kind: 'passport', visa: VISA_READ }], () => ({ ...asPassport, mrzLine2: 'X1234567<8ERI9001017M2705021<<<<<<<<<<<<<<04' })));
+  assert.equal(res.record.type, 'passport');
+  assert.equal(count(calls).aiReadVisa || 0, 0);
+  assert.equal(SP.visaFound({ validUntil: '02/05/2027', visaType: 'Temp Working Permit' }), true);
+  assert.equal(SP.visaFound({ validUntil: '02/05/2027' }), false);
 });
 await run('visa: into the worker window — names only where empty, the passport number compared as letters and digits', () => {
   const plain = v => JSON.parse(JSON.stringify(v));

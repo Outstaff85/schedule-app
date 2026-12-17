@@ -34,7 +34,12 @@ export type OutPage = Img & {
 /** visa: the visa pages' reads as one (visa.ts mergeVisa), null with no visa page or none read */
 /** A full read that is a visa: so typed, or a "passport" with a slashed number and no zone (see readPages). */
 export const visaLike = (p: Rec | null | undefined): boolean => !!p && (p.type === 'visa'
-  || (p.type === 'passport' && /\//.test(String(p.passportNo ?? '')) && !String(p.mrzLine2 ?? '').trim()));
+  || (p.type === 'passport' && /\//.test(String(p.passportNo ?? '')) && noZone(p)));
+/** A "passport" read with no machine-readable zone: every passport's photo page has one, a printed visa none. */
+export const noZone = (p: Rec): boolean => !String(p.mrzLine2 ?? '').trim() && !String(p.mrzName ?? '').trim();
+/** A visa read that found a visa: its Visa Number, or its valid-until date with the kind of permit. */
+export const visaFound = (v: Rec | null | undefined): boolean => !!v && (!!String(v.visaNo ?? '').trim()
+  || (!!String(v.validUntil ?? '').trim() && !!String(v.visaType ?? v.category ?? '').trim()));
 
 export type ReadResult = { record: Rec | null; pages: OutPage[]; visa: Rec | null };
 export type Deps = {
@@ -167,6 +172,18 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
           visas.push(read);
           out.push({ ...it, kind, read, primary: false, contract: false });
           continue;
+        }
+        // a "passport" with no zone and no slash in its number (not every visa writes one — owner, 2026-12-17): the
+        // visa's own read says — a Visa Number, or a valid-until date with the kind of permit, makes it a visa
+        if (p && p.type === 'passport' && noZone(p) && deps.readVisa) {
+          const v = await visaRead(it).catch(() => null);
+          if (visaFound(v)) {
+            kind = 'visa';
+            read = v;
+            visas.push(read);
+            out.push({ ...it, kind, read, primary: false, contract: false });
+            continue;
+          }
         }
         if (isDoc(p)) {
           prefetchFrom(i + 1, p);

@@ -1694,7 +1694,7 @@ let fsSeen = 0;
     if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
     const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
     visaCalls.push(body.action);
-    if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'YONAS', surname: 'TESFAY', passportNo: '462890479', dob: '01/02/1990', sex: 'M', expiry: '01/02/2031', nationality: 'ERI'}});
+    if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'YONAS', surname: 'TESFAY', passportNo: '462890479', dob: '01/02/1990', sex: 'M', expiry: '01/02/2031', nationality: 'ERI', mrzName: 'TESFAY<<YONAS<<<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '4628904797ERI9002010M3102013<<<<<<<<<<<<<<04'}});
     // the rescan's visa (the second read) is the paper temporary licence: not a work permit, with a birth date; the
     // fifth another person's visa (a new worker made from a visa alone), with the sex its zone gave
     const nVisa = visaCalls.filter(c => c === 'aiReadVisa').length;
@@ -5063,7 +5063,7 @@ let fsSeen = 0;
       if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
       const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
       sAi.push(body.action);
-      if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'SUPVISA', surname: 'PERSON', passportNo: '55512345', dob: '03/04/1990', sex: 'M', expiry: '01/02/2031'}});
+      if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'SUPVISA', surname: 'PERSON', passportNo: '55512345', dob: '03/04/1990', sex: 'M', expiry: '01/02/2031', mrzName: 'PERSON<<SUPVISA<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '55512345<0ERI9004031M3102013<<<<<<<<<<<<<<04'}});
       if (body.action === 'aiReadVisa') return json({ok: true, parsed: {type: 'visa', given: 'SUPVISA', surname: 'PERSON', passportNo: '555/12345', validUntil: until, workAllowed: true}});
       if (body.action === 'aiDetectAlign') return json({ok: true, align: {kind: 'passport', rotate: 0}});
       if (body.action === 'aiVerifyFields') return json({ok: true, values: {}});
