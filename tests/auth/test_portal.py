@@ -437,6 +437,59 @@ def test_supplier_scan_pages_go_with_a_new_worker_never_over_a_stored_scan():
     assert portal.supplier_action(DB, dict(SUP1, rights=["commission"]), page(0), b)["error"]
 
 
+def test_supplier_rescan_of_an_own_worker_replaces_its_scan_only_once_every_page_is_up():
+    # owner, 2026-12-17: a supplier rescans its own worker; the new pages replace the stored scan (and its files) only
+    # on the commit, once every page is up; another supplier's worker is refused; the reply names no file
+    import base64
+    import time
+    jpg = base64.b64encode(bytes((0xFF, 0xD8, 0xFF, 0xE0)) + b"page").decode()
+    old = f"tenants/{T1}/workers/w1/pages/1-0-id_front.jpg"
+    b, batch = MemBucket({old: b"old page", f"tenants/{T1}/workers/w1/signature/1-signature.png": b"sig"}), int(time.time() * 1000)
+    page = lambda i, **kw: dict({"action": "supplierScanPage", "workerId": "w1", "batch": batch, "index": i, "rescan": True,
+                                 "kind": "passport" if i == 0 else "other", "primary": i == 0, "b64": jpg}, **kw)
+    commit = lambda **kw: dict({"action": "supplierScanCommit", "workerId": "w1", "batch": batch, "count": 2, "primary": True}, **kw)
+    assert portal.supplier_action(DB, SUP1, page(0), b) == {"ok": True}
+    # a page short: nothing changes, the stored scan stays
+    assert portal.supplier_action(DB, SUP1, commit(), b)["error"] == "Not every page was saved"
+    assert [p["fileId"] for p in W(T1, "w1").get().to_dict()["scanPages"]] == [old] and old in b.store
+    assert portal.supplier_action(DB, SUP1, page(1), b) == {"ok": True}
+    assert [p["fileId"] for p in W(T1, "w1").get().to_dict()["scanPages"]] == [old]   # still the stored one before the commit
+    r = portal.supplier_action(DB, SUP1, commit(), b)
+    assert r == {"ok": True}
+    pages = W(T1, "w1").get().to_dict()["scanPages"]
+    assert [p["kind"] for p in pages] == ["passport", "other"] and pages[0]["primary"] and "primary" not in pages[1]
+    assert all(p["fileId"].startswith(f"tenants/{T1}/workers/w1/pages/{batch}-") and p["fileId"] in b.store for p in pages)
+    # the older scan's file is gone; the signature stays
+    assert old not in b.store and f"tenants/{T1}/workers/w1/signature/1-signature.png" in b.store
+    # the rescan's fields saved through the allow-list: the passport's type and expiry, never a wage or another supplier
+    r = portal.supplier_action(DB, SUP1, {"action": "supplierUpdateWorker", "workerId": "w1",
+                                          "worker": {"docType": "passport", "docId": "FA1234567", "docExpiry": "01/02/2031",
+                                                     "hourlyRate": 1, "supplierId": "sp2", "token": "x"}})
+    d = W(T1, "w1").get().to_dict()
+    assert r["ok"] and d["docType"] == "passport" and d["docId"] == "FA1234567" and d["docExpiry"] == "01/02/2031"
+    assert d["hourlyRate"] == 55 and d["supplierId"] == "sp1" and d["token"] == "tok-avi"
+    assert "token" not in r["worker"] and "/pages/" not in str(r)
+    # another supplier's worker: refused, nothing written
+    n = len(b.store)
+    assert portal.supplier_action(DB, SUP1, page(0, workerId="w2"), b)["error"] == "Worker not found"
+    assert portal.supplier_action(DB, SUP1, commit(workerId="w2"), b)["error"] == "Worker not found"
+    assert portal.supplier_action(DB, SUP1, commit(workerId="w9"), b)["error"] == "Worker not found"   # another firm's id
+    assert len(b.store) == n and not W(T1, "w2").get().to_dict().get("scanPages")
+    # a rescan page never writes over a page of the stored scan
+    keep = dict(b.store)
+    assert portal.supplier_action(DB, SUP1, page(0), b)["error"] == "Bad page" and b.store == keep
+    # the files waiting for a commit are capped (a rescan never committed cannot fill the folder)
+    for i in range(portal.MAX_WAITING_PAGES):
+        assert portal.supplier_action(DB, SUP1, page(i % portal.MAX_SCAN_PAGES, batch=batch - 1000 * (i + 1)), b) == {"ok": True}
+    assert portal.supplier_action(DB, SUP1, page(0, batch=batch + 7), b)["error"] == "Too many pages waiting"
+    # a bad batch or count, no Workers tab
+    assert portal.supplier_action(DB, SUP1, commit(batch=1), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, SUP1, commit(count=0), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, SUP1, commit(count=portal.MAX_SCAN_PAGES + 1), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, dict(SUP1, rights=["commission"]), commit(), b)["error"] == portal.E_NO_SECTION
+    # a visa alone on a rescan: no pages committed, the scan stays; the visa replaces the older one (test below)
+
+
 def test_supplier_scan_visa_is_its_own_workers_visa_document():
     # owner, 2026-12-17: a supplier scans its workers' visas as their passports; the server keeps the PDF and the
     # document (type visa, expiry, workAllowed false when no work permit) — the reply names no file

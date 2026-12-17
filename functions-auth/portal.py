@@ -33,7 +33,10 @@ supplier_action(db, caller, body)  supplier-portal.html; caller from the ID toke
   supplierAddWorker / supplierUpdateWorker / supplierDeleteWorker
                                    (a signed worker is never deleted)
   supplierScanPage                 one page of a new worker's scan into its
-                                   scanPages (no file link back)
+                                   scanPages (no file link back); with rescan
+                                   only the file, for supplierScanCommit
+  supplierScanCommit               a rescan of an own worker: its uploaded pages
+                                   replace the stored scan (the old files go)
   supplierScanVisa                 a scan's visa (one PDF) as its worker's visa
                                    document, with its expiry (no file link back)
 
@@ -562,7 +565,8 @@ def supplier_action(db, caller, body, bucket=None):
         return {"ok": True}
 
     # Its workers are changed with the Workers tab, its hours sent and listed with Commission.
-    if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage", "supplierScanVisa") and "workers" not in rights:
+    if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage", "supplierScanCommit",
+                  "supplierScanVisa") and "workers" not in rights:
         return {"error": E_NO_SECTION}
     if action in ("supplierSubmitHours", "supplierListHours") and "commission" not in rights:
         return {"error": E_NO_SECTION}
@@ -613,6 +617,8 @@ def supplier_action(db, caller, body, bucket=None):
 
     if action == "supplierScanPage":
         return _scan_page(db, t_ref, tid, sid, body, bucket)
+    if action == "supplierScanCommit":
+        return _scan_commit(db, t_ref, tid, sid, body, bucket)
     if action == "supplierScanVisa":
         return _scan_visa(db, t_ref, tid, sid, body, bucket)
 
@@ -636,6 +642,7 @@ def supplier_action(db, caller, body, bucket=None):
 SCAN_PAGE_KINDS = ("id_front", "id_back", "sefach", "passport", "other")
 MAX_SCAN_PAGES = 12
 MAX_PAGE_BYTES = 4 * 1024 * 1024
+MAX_WAITING_PAGES = 2 * MAX_SCAN_PAGES   # a rescan's files not yet committed (security review, 2026-12-17)
 _BATCH_SLACK_MS = 24 * 3600 * 1000
 
 
@@ -672,9 +679,19 @@ def _scan_page(db, t_ref, tid, sid, body, bucket):
     def ours(pages):
         return all(isinstance(p, dict) and str(p.get("fileId") or "").rsplit("/", 1)[-1].startswith(prefix) for p in pages)
 
-    if not ours((snap.to_dict() or {}).get("scanPages") or []):
+    rescan = body.get("rescan") is True
+    if not rescan and not ours((snap.to_dict() or {}).get("scanPages") or []):
         return {"error": "This worker already has a scan"}
     b = bucket() if callable(bucket) else bucket
+    if rescan:
+        # a rescan never writes over a page of the stored scan (it stays until the commit), and the files waiting for a
+        # commit are capped: a rescan never committed cannot fill the worker's folder
+        stored = {str(p.get("fileId") or "") for p in (snap.to_dict() or {}).get("scanPages") or [] if isinstance(p, dict)}
+        if path in stored:
+            return {"error": "Bad page"}
+        waiting = [x.name for x in b.list_blobs(prefix=f"tenants/{tid}/workers/{wid}/pages/") if x.name not in stored and x.name != path]
+        if len(waiting) >= MAX_WAITING_PAGES:
+            return {"error": "Too many pages waiting"}
     blob = b.blob(path)
     meta = {"workerId": wid, "kind": "pages", "supplierId": sid}
     hr = (snap.to_dict() or {}).get("hrId")
@@ -682,6 +699,8 @@ def _scan_page(db, t_ref, tid, sid, body, bucket):
         meta["hrId"] = str(hr)
     blob.metadata = meta
     blob.upload_from_string(data, content_type="image/jpeg")
+    if rescan:  # a rescan's page waits for supplierScanCommit: the stored scan stays until every page is up
+        return {"ok": True}
     page = {"fileId": path, "kind": kind, "savedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
     if primary:
         page["primary"] = True
@@ -703,6 +722,68 @@ def _scan_page(db, t_ref, tid, sid, body, bucket):
     if not put(db.transaction()):
         blob.delete()
         return {"error": "This worker already has a scan"}
+    return {"ok": True}
+
+
+# ── A rescan of an own worker (owner, 2026-12-17; docs/portals.md → Workers → Rescan) ──────────────────────
+# The pages of a rescan are sent with `rescan: true` (only their files, under the worker's pages/, named by the scan's
+# batch and their place); once every one is up, supplierScanCommit {workerId, batch, count, primary} makes them the
+# worker's scan in one transaction — a new scan replaces the older one, as the manager's rescan does (docs/contracts.md
+# → Scanned pages) — and deletes the replaced files (only the worker's own pages/). Pages that did not all get up: no
+# commit, the stored scan stays. The reply names no file.
+def _scan_commit(db, t_ref, tid, sid, body, bucket):
+    from google.cloud import firestore as gfs
+    if bucket is None:
+        return {"error": "Not available"}
+    wid = str(body.get("workerId") or "")
+    ref = t_ref.collection("workers").document(wid) if wid and "/" not in wid else None
+    snap = ref.get() if ref else None
+    if not snap or not snap.exists or (snap.to_dict() or {}).get("supplierId") != sid:
+        return {"error": "Worker not found"}
+    batch, count = body.get("batch"), body.get("count")
+    now_ms = int(time.time() * 1000)
+    if (not isinstance(batch, int) or isinstance(batch, bool) or abs(now_ms - batch) > _BATCH_SLACK_MS
+            or not isinstance(count, int) or isinstance(count, bool) or not 0 < count <= MAX_SCAN_PAGES):
+        return {"error": "Bad page"}
+    folder = f"tenants/{tid}/workers/{wid}/pages/"
+    b = bucket() if callable(bucket) else bucket
+    found = {}
+    for blob in b.list_blobs(prefix=f"{folder}{batch}-"):
+        parts = blob.name[len(folder):].split("-", 2)
+        kind = parts[2][:-4] if len(parts) == 3 and parts[2].endswith(".jpg") else ""
+        if parts[1].isdigit() and kind in SCAN_PAGE_KINDS:
+            found[int(parts[1])] = (blob.name, kind)
+    if sorted(found) != list(range(count)):
+        return {"error": "Not every page was saved"}
+    at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    pages = []
+    for i in range(count):
+        page = {"fileId": found[i][0], "kind": found[i][1], "savedAt": at}
+        if i == 0 and body.get("primary") is True:
+            page["primary"] = True
+        pages.append(page)
+    keep = {p["fileId"] for p in pages}
+    old = []
+
+    @gfs.transactional
+    def put(tx):
+        old.clear()
+        cur = ref.get(transaction=tx)
+        d = (cur.to_dict() or {}) if cur.exists else {}
+        if not cur.exists or d.get("supplierId") != sid:
+            return False
+        old.extend(str(p.get("fileId") or "") for p in d.get("scanPages") or [] if isinstance(p, dict))
+        tx.update(ref, {"scanPages": pages})
+        return True
+
+    if not put(db.transaction()):
+        return {"error": "Worker not found"}
+    for f in old:
+        if f not in keep and f.startswith(folder):  # only the worker's own older pages
+            try:
+                b.blob(f).delete()
+            except Exception:
+                pass
     return {"ok": True}
 
 
