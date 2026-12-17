@@ -611,6 +611,29 @@ let fsSeen = 0;
     return {worker, client, supplier, left: [...document.querySelectorAll('.overlay.open')].map(o => o.id)}; });
   await p.setViewportSize({width: 1280, height: 720});
   ok(wsz.worker > 600 && wsz.client === wsz.worker && wsz.supplier === wsz.worker && !wsz.left.length, 'windows: on a phone the worker, client and supplier windows are one size ' + JSON.stringify(wsz));
+  // A very long name stays inside the phone's screen in the worker window: the title and every section's summary end
+  // in … and no section plate is wider than the window (owner, 2026-12-18: the plates ran off the screen).
+  await p.setViewportSize({width: 390, height: 800});
+  const longW = await p.evaluate(async () => {
+    const w = workers[0], keep = {name: w.name, docGiven: w.docGiven, docSurname: w.docSurname};
+    const long = 'CHAMILA LALINDA ATTANAYAKA DUNWATTE GEDARA WICKRAMASINGHE';
+    Object.assign(w, {name: long, docGiven: 'CHAMILA LALINDA ATTANAYAKA', docSurname: 'DUNWATTE GEDARA WICKRAMASINGHE'});
+    openEditWorker(0);
+    await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && !!document.querySelector('#workerModal [data-testid="worker-editor"]'), 3000);
+    const modal = document.getElementById('workerModal').getBoundingClientRect();
+    const plates = [...document.querySelectorAll('#workerModal [data-slot="accordion-item"]')].map(x => x.getBoundingClientRect());
+    const title = document.querySelector('#workerModal [data-testid="editor-title"]');
+    const summ = [...document.querySelectorAll('#workerModal [data-slot="accordion-trigger"] small')];
+    const out = {plates: plates.length, inside: plates.every(r => r.left >= modal.left - 1 && r.right <= modal.right + 1), inScreen: modal.right <= innerWidth + 1,
+      titleCut: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
+      summCut: summ.every(s => getComputedStyle(s).textOverflow === 'ellipsis' && s.getBoundingClientRect().right <= modal.right + 1)};
+    closeModal('workerOverlay'); await T.until(() => !document.querySelector('.overlay.open'), 3000);
+    Object.assign(w, keep);
+    return out;
+  });
+  await p.setViewportSize({width: 1280, height: 720});
+  ok(longW.plates > 3 && longW.inside && longW.inScreen && longW.titleCut && longW.summCut,
+    'worker window on a phone: a very long name stays on the screen — the title and the sections\' lines end in …, no section wider than the window ' + JSON.stringify(longW));
   ok(rt.keptAfterEdit, 'worker pay: an edit in the worker modal keeps the pay fields', JSON.stringify(rt));
   ok(rt.moved === 0, "worker pay: moved to a client with a rate, the worker takes the client's rate", JSON.stringify(rt));
   // Commission for a worker paid by the day: a fixed ₪ per day when set, else hours × ₪/h.
