@@ -5239,6 +5239,94 @@ let fsSeen = 0;
     await p.unroute(/cloudfunctions\.net\/ai_read$/); await p.unroute(/cloudfunctions\.net\/scan_feedback$/);
     await p.reload(); await waitFor(p, supReady, 15000); await tabTo('Workers');
   }
+  // A supplier rescans its own worker (owner, 2026-12-17): the edit form's Rescan → the same scanner and scan process
+  // (the AI mocked, every value made up) → the read fields fill the form, the visa's different passport number replacing
+  // the worker's, framed "check it" → Save: the fields through the supplier function, the scan's pages in place of the
+  // stored scan (supplierScanPage rescan + supplierScanCommit), the visa replacing the older one; the scan's training
+  // data sent under the supplier's own login (scan_feedback, here mocked: its requests are read). Another supplier's
+  // worker is refused at every write.
+  {
+    const S = body => fetch(FN_URL + '/supplier', {method: 'POST', body: JSON.stringify(body), headers: {Authorization: supAuth}}).then(r => r.json());
+    const dayDmy = n => { const t = new Date(process.env.E2E_NOW || Date.now()); t.setDate(t.getDate() + n); return String(t.getDate()).padStart(2, '0') + '/' + String(t.getMonth() + 1).padStart(2, '0') + '/' + t.getFullYear(); };
+    const until = dayDmy(25), pdf = Buffer.from('%PDF-1.4 made-up older visa').toString('base64');
+    const rid = ((await S({action: 'supplierAddWorker', worker: {docGiven: 'Rescan', docSurname: 'Guy', docType: 'passport', docId: '55512345'}})).worker || {}).id || '';
+    const rs = {older: await S({action: 'supplierScanVisa', workerId: rid, b64: pdf, expiry: '2027-01-01'})};
+    // another supplier's worker (w2) and another firm's (w9): refused, nothing written
+    rs.foreign = [];
+    for (const wid of ['w2', 'w9']) {
+      rs.foreign.push((await S({action: 'supplierScanPage', workerId: wid, batch: Date.now(), index: 0, kind: 'passport', primary: true, rescan: true, b64: JPG})).error,
+        (await S({action: 'supplierScanCommit', workerId: wid, batch: Date.now(), count: 1, primary: true})).error,
+        (await S({action: 'supplierScanVisa', workerId: wid, b64: pdf})).error,
+        (await S({action: 'supplierUpdateWorker', workerId: wid, worker: {docId: '1'}})).error);
+    }
+    const fbReq = [];
+    await p.route(/cloudfunctions\.net\/ai_read$/, async r => {
+      if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
+      const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
+      if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'SUPVISA', surname: 'PERSON', passportNo: '55512345', dob: '03/04/1990', sex: 'M', expiry: '01/02/2031', mrzName: 'PERSON<<SUPVISA<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '55512345<0ERI9004031M3102013<<<<<<<<<<<<<<04'}});
+      if (body.action === 'aiReadVisa') return json({ok: true, parsed: {type: 'visa', given: 'SUPVISA', surname: 'PERSON', passportNo: '777/65432', validUntil: until, workAllowed: true}});
+      if (body.action === 'aiDetectAlign') return json({ok: true, align: {kind: 'passport', rotate: 0}});
+      if (body.action === 'aiVerifyFields') return json({ok: true, values: {}});
+      return json({ok: true, found: {}});
+    });
+    await p.route(/cloudfunctions\.net\/scan_feedback$/, async r => {
+      if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
+      fbReq.push({auth: /^Bearer ./.test(r.request().headers().authorization || ''), body: JSON.parse(r.request().postData() || '{}')});
+      return r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify({ok: true, doctypeMode: 'off', dirs: {}})});
+    });
+    await p.reload(); await waitFor(p, supReady, 15000); await tabTo('Workers');
+    await p.click(plateOf(rid) + ' .og-plate b');
+    await p.waitForSelector('[data-testid="worker-form"] [data-testid="worker-rescan"]');
+    await p.click('[data-testid="worker-rescan"]');
+    Object.assign(rs, await p.evaluate(async ([a, b2]) => {
+      const r = {};
+      await T.until(() => window.ManagerScan && document.querySelector('[data-testid="scanner"] [data-testid="scan-status"]'), 15000);
+      const H = await ManagerScan.hooks();
+      const thumbs = () => [...document.querySelectorAll('[data-testid="scan-thumb"]')];
+      await T.tick(500);
+      for (const t of thumbs()) { await T.openThumb(t); await T.until(() => document.querySelector('[data-testid="page-view"]'), 3000);
+        const del = document.querySelector('[data-testid="page-view"] [data-testid="page-delete"]'); if (del) del.click();
+        await T.until(() => !document.querySelector('[data-testid="page-view"]'), 3000); }
+      await H.inject({pics: [a, b2].map(b64 => ({b64}))});
+      await T.until(() => document.querySelectorAll('[data-testid="scan-thumb"][data-kind]').length === 2, 15000);
+      await T.openThumb(thumbs()[1]); await T.until(() => document.querySelector('[data-testid="page-view"]'), 3000);
+      const chip = () => document.querySelector('[data-testid="kind-chip"][data-kind="visa"]') || {dataset: {}};
+      if (chip().dataset.state !== 'on') chip().click();
+      await T.until(() => chip().dataset.state === 'on', 3000);
+      document.querySelector('[data-testid="page-view"]').click(); await T.until(() => !document.querySelector('[data-testid="page-view"]'), 3000);
+      document.querySelector('[data-testid="scan-done"]').click();
+      const val = f => (document.querySelector('[data-testid="worker-form"] [data-field="' + f + '"]') || {}).value;
+      await T.until(() => !document.querySelector('[data-testid="scanner"] [data-testid="scan-status"]') && val('docGiven') === 'SUPVISA', 20000);
+      r.form = [val('docGiven'), val('docSurname'), val('docId'), val('docDob')].join('|');
+      r.check = [...document.querySelectorAll('[data-testid="worker-form"] [data-testid="scan-hint"]')].map(e => e.dataset.for).join();
+      return r;
+    }, [JPG, JPG2]));
+    const replies = a => supReplies.filter(x => x.action === a);
+    const n0 = {upd: replies('supplierUpdateWorker').length, visa: replies('supplierScanVisa').length, pages: replies('supplierScanPage').length};
+    await p.click('[data-testid="worker-save"]');
+    for (let i = 0; i < 120 && (replies('supplierScanVisa').length === n0.visa || !fbReq.some(x => x.body.action === 'document')); i++) await sleep(150);
+    rs.update = (replies('supplierUpdateWorker').slice(n0.upd).pop() || {}).text || '';
+    rs.pages = replies('supplierScanPage').slice(n0.pages).filter(x => /"ok": ?true/.test(x.text)).length;
+    rs.commit = (replies('supplierScanCommit').pop() || {}).text || '';
+    rs.visa = (replies('supplierScanVisa').pop() || {}).text || '';
+    const docReq = (fbReq.filter(x => x.body.action === 'document').pop() || {body: {}});
+    rs.training = {document: docReq.body.workerId === rid && (docReq.body.pages || []).length >= 1 && docReq.body.saved && docReq.body.saved.docId === '777/65432',
+      auth: fbReq.length > 0 && fbReq.every(x => x.auth), actions: [...new Set(fbReq.map(x => x.body.action))].sort().join()};
+    await p.reload(); await waitFor(p, supReady, 15000);
+    const sw = (sched().workers || []).find(w => w.id === rid) || {};
+    rs.after = {docId: sw.docId, docType: sw.docType, name: sw.name, docs: sw.docs, files: /\/pages\/|\/docs\/|fileId/.test(JSON.stringify(sw))};
+    const isoUntil = until.split('/').reverse().join('-');
+    ok(rid && /^\{"ok": ?true\}$/.test(JSON.stringify(rs.older).replace(/\s/g, '')) && rs.foreign.every(e => e === 'Worker not found')
+      && rs.form === 'SUPVISA|PERSON|777/65432|03/04/1990' && rs.check.split(',').includes('docId')
+      && /"ok": ?true/.test(rs.update) && rs.pages === 1 && /^\{"ok": ?true\}$/.test(rs.commit) && /^\{"ok": ?true\}$/.test(rs.visa)
+      && rs.after.docId === '777/65432' && rs.after.docType === 'passport' && rs.after.name === 'SUPVISA PERSON' && !rs.after.files
+      && (rs.after.docs || []).length === 1 && rs.after.docs[0].type === 'visa' && rs.after.docs[0].expiry === isoUntil
+      && rs.training.document && rs.training.auth && rs.training.actions.includes('document'),
+      'supplier rescans its own worker: the scan fills the form (the visa\'s passport number framed "check it"), saved through the supplier function, the pages replace the stored scan, the newer visa replaces the older one, the training data sent under its own login; another supplier\'s or firm\'s worker refused ' + JSON.stringify(rs));
+    if (rid) await S({action: 'supplierDeleteWorker', workerId: rid});
+    await p.unroute(/cloudfunctions\.net\/ai_read$/); await p.unroute(/cloudfunctions\.net\/scan_feedback$/);
+    await p.reload(); await waitFor(p, supReady, 15000); await tabTo('Workers');
+  }
   const addWorker = async n => {
     await p.click('[data-testid="workers-new-more"]'); await p.click('[data-testid="workers-new-hand"]'); await p.waitForSelector('[data-testid="worker-form"]');
     await p.fill('[data-field="docGiven"]', n); await p.fill('[data-field="docSurname"]', 'Temp'); await p.click('[data-testid="worker-save"]');

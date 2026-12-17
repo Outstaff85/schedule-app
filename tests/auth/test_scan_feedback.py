@@ -697,3 +697,104 @@ def test_a_saved_document_counts_its_real_kinds_all_time_and_since_the_last_trai
     # the record kept in the bucket carries the visa's read beside the pages
     rec = [data for path, data in put if path.endswith("record.json")][0]
     assert b"123-4567890-12" in (rec if isinstance(rec, bytes) else rec.encode())
+
+
+# ---------- a supplier's scans (owner, 2026-12-17; docs/portals.md → Workers → The scan) ----------
+# A supplier login sends its scans' training data like a manager's (gate.scan_claims_of lets it in only for the writes),
+# under its own firm and that firm's switch, naming only its own workers (main.own_worker).
+SUPPLIER = {"role": "supplier", "tenantId": "t1", "supplierId": "sp1", "rt": ["workers"]}
+
+
+class _FirmDb(_Db):
+    """_Db with the firm's workers (tenants/<t>/workers/<w>), which own_worker reads."""
+    def __init__(self, workers, notes=None):
+        super().__init__(notes)
+        self.workers, self.read = workers, []
+
+    def collection(self, name):
+        if name != "tenants":
+            return super().collection(name)
+        db = self
+
+        class Col:
+            def __init__(self, path):
+                self.path = path
+
+            def document(self, i):
+                path = self.path + [i]
+
+                class Doc:
+                    def collection(self, n):
+                        return Col(path + [n])
+
+                    def get(self):
+                        db.read.append("/".join(path))
+                        rec = db.workers.get(path[1], {}).get(path[3]) if len(path) == 4 and path[2] == "workers" else None
+                        return types.SimpleNamespace(exists=rec is not None, to_dict=lambda: dict(rec or {}))
+                return Doc()
+        return Col(["tenants"])
+
+
+WORKERS = {"t1": {"w1": {"supplierId": "sp1"}, "w2": {"supplierId": "sp2"}, "w3": {}}, "t2": {"w9": {"supplierId": "sp1"}}}
+
+
+def test_a_supplier_names_only_its_own_workers(functions_main):
+    db = _FirmDb(WORKERS)
+    own = functions_main.own_worker
+    assert own(db, SUPPLIER, "w1") and not own(db, SUPPLIER, "w2") and not own(db, SUPPLIER, "w3")
+    assert not own(db, SUPPLIER, "w9")            # its supplier id in another firm: never
+    assert not own(db, SUPPLIER, "") and not own(db, SUPPLIER, "a/b") and not own(db, SUPPLIER, "nope")
+    assert db.read == ["tenants/t1/workers/w1", "tenants/t1/workers/w2", "tenants/t1/workers/w3", "tenants/t1/workers/w9",
+                       "tenants/t1/workers/nope"]
+    # a manager-side login names any worker of its firm, as before (nothing read)
+    assert own(db, {"role": "staff", "tenantId": "t1"}, "w2") and len(db.read) == 5
+
+
+def test_a_suppliers_page_examples_are_kept_like_a_managers_but_another_suppliers_worker_is_refused(monkeypatch, functions_main):
+    main, put, asked = _server(monkeypatch, functions_main)
+    db, stats = _FirmDb(WORKERS), _Stats()
+    mine, theirs, none = dict(PAGE, workerId="w1"), dict(PAGE, workerId="w2"), dict(PAGE)
+    code, j = _body(main._scan_add({"examples": [mine, theirs, none, dict(PAGE, workerId="w1")]}, SUPPLIER, db, stats, None))
+    assert code == 200 and j["kept"] == 3 and j["refused"] == 1 and asked == ["t1"]
+    recs = [r for _, r in db.records]
+    assert [r["workerId"] for r in recs] == ["w1", None, "w1"] and all(r["tenantId"] == "t1" for r in recs)
+    assert db.read.count("tenants/t1/workers/w1") == 1   # asked once per worker in a batch
+    # the firm's switch off: only counted, as a manager's
+    main, put, asked = _server(monkeypatch, functions_main, collects=False)
+    code, j = _body(main._scan_add({"examples": [mine]}, SUPPLIER, _FirmDb(WORKERS), _Stats(), None))
+    assert j["kept"] == 0 and put == [] and asked == ["t1"]
+
+
+def test_a_suppliers_full_document_is_kept_for_its_own_worker_only(monkeypatch, functions_main):
+    main, put, asked = _server(monkeypatch, functions_main)
+    payload = doc(pages=[{"b64": DOC_JPG, "doctype": "passport", "primary": True}], saved=PASSPORT, scanned=PASSPORT)
+    code, j = _body(main._scan_document(dict(payload, workerId="w1"), SUPPLIER, _FirmDb(WORKERS), _Stats(), None))
+    assert code == 200 and j["kept"] is True and asked == ["t1"]
+    assert all(p.startswith("documents/t1/") for p, _ in put)
+    put.clear()
+    for wid in ("w2", "w9", "", "nope"):
+        code, j = _body(main._scan_document(dict(payload, workerId=wid), SUPPLIER, _FirmDb(WORKERS), _Stats(), None))
+        assert code == 403 and j["error"] == main.E_NOT_OWN, wid
+    # a supplier never files under another firm (asTenantId is the super-admin's alone)
+    code, j = _body(main._scan_document(dict(payload, workerId="w1", asTenantId="t2"), SUPPLIER, _FirmDb(WORKERS), _Stats(), None))
+    assert code == 200 and all(p.startswith("documents/t1/") for p, _ in put)
+    # the firm's switch off: nothing kept
+    main, put, asked = _server(monkeypatch, functions_main, collects=False)
+    code, j = _body(main._scan_document(dict(payload, workerId="w1"), SUPPLIER, _FirmDb(WORKERS), _Stats(), None))
+    assert code == 200 and j["kept"] is False and put == []
+
+
+def test_a_suppliers_attempts_go_under_its_firm_and_saved_names_only_its_own_worker(monkeypatch, functions_main):
+    main, put, _ = _server(monkeypatch, functions_main)
+    db = _FirmDb(WORKERS)
+    code, j = _body(main._scan_attempts({"attempts": [att()]}, SUPPLIER, db, _Stats(), None))
+    base = j["dirs"]["s12"]
+    assert code == 200 and db.notes[feedback.attempt_key(base)]["tenantId"] == "t1"
+    assert _body(main._scan_attempt_outcome({"dir": base, "outcome": "saved", "workerId": "w1"}, SUPPLIER, db, None))[0] == 200
+    n = len(put)
+    assert _body(main._scan_attempt_outcome({"dir": base, "outcome": "saved", "workerId": "w2"}, SUPPLIER, db, None)) == (403, {"error": main.E_NOT_OWN})
+    assert _body(main._scan_attempt_outcome({"dir": base, "outcome": "deleted", "page": 0}, SUPPLIER, db, None))[0] == 200
+    # another firm's attempt: refused before any worker is asked
+    other = dict(SUPPLIER, tenantId="t2")
+    assert _body(main._scan_attempt_outcome({"dir": base, "outcome": "deleted"}, other, db, None))[0] == 403
+    assert len(put) == n + 1

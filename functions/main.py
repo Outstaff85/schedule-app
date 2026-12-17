@@ -178,6 +178,27 @@ def _scan_settings(payload, db):
     return _json({"ok": True, "doctypeMode": cur.get("doctypeMode") if cur.get("doctypeMode") in DOCTYPE_MODES else "shadow", "collect": collect})
 
 
+E_NOT_OWN = "Worker not found"
+
+
+def own_worker(db, claims, wid, seen=None):
+    """Whether this login may name the worker in its training data: a manager-side login any id (as before); a supplier
+    login (gate.scan_claims_of) only a worker of its own firm whose supplierId is its own (docs/portals.md: a supplier
+    only ever reaches its own workers). seen: {id: answer}, so a batch asks Firestore once per worker."""
+    if claims.get("role") != "supplier":
+        return True
+    wid = feedback.worker_id(wid)
+    if seen is not None and wid in seen:
+        return seen[wid]
+    ok = False
+    if wid and "/" not in wid and claims.get("tenantId") and claims.get("supplierId"):
+        snap = db.collection("tenants").document(str(claims["tenantId"])).collection("workers").document(wid).get()
+        ok = bool(snap.exists and (snap.to_dict() or {}).get("supplierId") == claims["supplierId"])
+    if seen is not None:
+        seen[wid] = ok
+    return ok
+
+
 def _scan_document(payload, claims, db, stats_ref, storage):
     """A full document with the fields the user saved (H8a): kept when the firm collects them."""
     from firebase_admin import firestore
@@ -185,6 +206,8 @@ def _scan_document(payload, claims, db, stats_ref, storage):
     tenant = claims.get("tenantId") or ""
     if not tenant and claims.get("role") == "superadmin" and isinstance(payload.get("asTenantId"), str):
         tenant = payload["asTenantId"]
+    if not own_worker(db, claims, payload.get("workerId")):  # a supplier's document names its own worker
+        return _json({"error": E_NOT_OWN}, 403)
     if not collects_documents(db, tenant):
         return _json({"ok": True, "kept": False, "why": "off for this firm"})
     doc, why = feedback.check_document(payload)
@@ -273,6 +296,8 @@ def _scan_attempt_outcome(payload, claims, db, storage):
     out, why = feedback.check_outcome(payload, claims.get("tenantId"), answer)
     if not out:
         return _json({"error": why}, OUTCOME_STATUS.get(why, 400))
+    if out["workerId"] and not own_worker(db, claims, out["workerId"]):  # a supplier's "saved" names its own worker
+        return _json({"error": E_NOT_OWN}, 403)
     now = datetime.datetime.now(datetime.timezone.utc)
     datastore.put([(f"{base}/outcome-{now:%Y%m%dT%H%M%S%f}.json", datastore.as_json({**out, "at": now}))], fb)
     return _json({"ok": True})
@@ -295,10 +320,11 @@ def _scan_add(payload, claims, db, stats_ref, storage):
     fb = lambda: bucket[0] if bucket else (bucket.append(_model_bucket(storage)) or bucket[0])
     kept = right = bad = fixes = 0
     moved_sum = 0.0
-    doctypes, shadow = {}, {}
+    doctypes, shadow, owned = {}, {}, {}
     for raw in examples[:feedback.MAX_EXAMPLES]:
         ex, why = feedback.check(raw)
-        if not ex:
+        # a supplier's example names only its own worker (a device's queue may still hold another login's): refused
+        if not ex or (ex["workerId"] and not own_worker(db, claims, ex["workerId"], owned)):
             bad += 1
             continue
         if not feedback.correction(ex):
@@ -349,7 +375,7 @@ def _scan_add(payload, claims, db, stats_ref, storage):
 def scan_feedback(req: https_fn.Request) -> https_fn.Response:
     """The scanner's training examples (feedback.py; docs/scan-plan.md → S6).
     {"action": "add", "examples": [...]} from the scan window's Done and the scanner lab (any manager
-    login; _scan_add): pages whose document type changed (and one right page in five) are kept, the rest only counted.
+    login, and a supplier login for its own scans — gate.scan_claims_of, own_worker; _scan_add): pages whose document type changed (and one right page in five) are kept, the rest only counted.
     {"action": "document", "pages", "read", "reads", "scanned", "saved", "workerId", "sessionId", "mrzShadow"?, "heShadow"?} from
     the save of the worker window after a scan: a full document for the field reader model (H8a), with the
     passport zone reader's answer in shadow (H8b; counted: mrzShadowPassports / mrzShadowRight / mrzAiRight)
@@ -370,7 +396,8 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
         pong = _ping_response(payload)
         if pong:
             return pong
-        status, error, claims = gate.claims_of(req.headers, _verify_token)
+        # a supplier login only for a scan's writes (gate.SUPPLIER_SCAN_ACTIONS), naming only its own workers
+        status, error, claims = gate.scan_claims_of(req.headers, _verify_token, payload.get("action"))
         if status:
             return _json({"error": error}, status)
         from firebase_admin import firestore, storage
