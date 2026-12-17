@@ -375,7 +375,9 @@ let fsSeen = 0;
   tick.today = await waitFor(p, () => window.__draws.today >= 1, 3000);
   Object.assign(tick, await p.evaluate(async () => {
     switchTab('workers'); await T.until(() => document.querySelector('#workersRoot [data-testid]'), 3000);
-    await T.tick(300); window.__draws.workers = 0;
+    // quiet first: the tab's own loads (its sign requests) redraw it once more when they answer
+    for (let i = 0, n = -1; i < 16 && n !== window.__draws.workers; i++) { n = window.__draws.workers; await T.tick(700); }
+    window.__draws.workers = 0;
     const log = getPunchLog(); mergeRemotePunches(log); mergeRemotePunches(log); mergeRemotePunches(log);
     const now = window.__draws.workers;
     await T.until(() => window.__draws.workers >= 1, 3000); await T.tick(400);
