@@ -479,6 +479,25 @@ await run('the white-page split: cards at their real size, side by side, framed 
   return cases.length + ' pages';
 });
 
+// A phone's screenshot of a document sent in a chat (owner, 2026-12-17: a visa came out as the chat's two bars):
+// the screen's bars at the top and the bottom are no photos — the content between them is the one part; a tall
+// white page with no bars and a dark tall photo are not taken for a screenshot.
+await run('a phone screenshot: the bars are no photos, the content between them is the one part', () => {
+  const S = [1080, 2412], white = [250, 250, 250], { w, h } = PI.photosSize(S[0], S[1]);
+  const doc = [[0, 0, 1, 0.09, 20, 20, 25], [0, 0.88, 1, 1, 120, 120, 120], [0.3, 0.9, 0.9, 0.95, 40, 40, 40],
+    [0.08, 0.3, 0.25, 0.4, 90, 80, 70], [0.3, 0.32, 0.9, 0.335, 60, 60, 60], [0.3, 0.5, 0.8, 0.515, 60, 60, 60]];
+  const got = PI.photosOnPagePixels({ data: picture(S[0], S[1], white, doc, 7).px(w, h), width: w, height: h }, S[0], S[1]);
+  assert.equal(got.length, 1, 'one part: ' + JSON.stringify(got));
+  const [x0, y0, x1, y1] = got[0];
+  assert.ok(x0 === 0 && x1 === S[0] && Math.abs(y0 / S[1] - 0.09) < 0.02 && Math.abs(y1 / S[1] - 0.88) < 0.02, 'between the bars: ' + JSON.stringify(got[0]));
+  // no bars: a tall white page with one photo keeps its photo; a dark tall photo is no white page at all
+  const tall = PI.photosOnPagePixels({ data: picture(S[0], S[1], white, [[0.1, 0.3, 0.9, 0.5, 90, 100, 120]], 8).px(w, h), width: w, height: h }, S[0], S[1]);
+  assert.equal(tall.length, 1, 'tall page: ' + JSON.stringify(tall));
+  assert.ok(Math.abs(tall[0][1] / S[1] - 0.3) < 0.02, 'tall page photo: ' + JSON.stringify(tall));
+  assert.equal(PI.screenBars(new Uint8Array(w * h).fill(1), w, h), null, 'a dark picture');
+  return 'screenshot, tall page, dark picture';
+});
+
 // ── the readers ──
 // The pixels a line's canvas reads back, made from the numbers its drawImage got (both sides draw the same).
 function linePixels(args) {

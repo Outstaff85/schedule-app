@@ -68,11 +68,37 @@ function readingOrder(a: Box, b: Box): number {
   return share > 0.5 * Math.min(a[3] - a[1], b[3] - b[1]) ? a[0] - b[0] : a[1] - b[1];
 }
 
+// A phone's screenshot (owner, 2026-12-17: a visa sent in a chat came out as the chat's two bars): a tall picture
+// (H ≥ SHOT_TALL × W) whose top and / or bottom rows are the screen's bars — rows almost all not white
+// (≥ SHOT_ROW) from its edge, each run SHOT_BAR_MIN..SHOT_BAR_MAX of its height — and whose rest is mostly
+// white (≥ SHOT_WHITE not busy). The bars are never photos: the screen's content between them is the one part,
+// and the edges model finds the documents in it (a face's photo on a visa is no photo of its own).
+// Mirrored in scripts/scan-train/docfind.py screen_bars.
+export const SHOT_TALL = 1.6, SHOT_ROW = 0.9, SHOT_BAR_MIN = 0.02, SHOT_BAR_MAX = 0.18, SHOT_WHITE = 0.4;
+
+/** The screenshot's bars on the small picture: [top, bottom] — the rows the screen's content lies between —
+ *  or null when it is no phone's screenshot with bars. */
+export function screenBars(busy: ArrayLike<number>, w: number, h: number): [number, number] | null {
+  if (h < SHOT_TALL * w) return null;
+  const full = (y: number) => { let n = 0; for (let x = 0; x < w; x++) n += busy[y * w + x]; return n / w >= SHOT_ROW; };
+  let top = 0; while (top < h && full(top)) top++;
+  let bot = h; while (bot > top && full(bot - 1)) bot--;
+  const ok = (n: number) => n >= SHOT_BAR_MIN * h && n <= SHOT_BAR_MAX * h;
+  const t = ok(top) ? top : 0, b = ok(h - bot) ? bot : h;
+  if (t === 0 && b === h) return null;
+  if (top > SHOT_BAR_MAX * h || h - bot > SHOT_BAR_MAX * h) return null;   // a dark picture, not a screen's bar
+  let n = 0; for (let y = t; y < b; y++) for (let x = 0; x < w; x++) n += busy[y * w + x];
+  return 1 - n / ((b - t) * w) >= SHOT_WHITE ? [t, b] : null;
+}
+
 /** px: the W×H picture scaled to photosSize(W, H) → the photos' boxes [x0, y0, x1, y1] in the picture's pixels. */
 export function photosOnPagePixels(px: PixelsLike, W: number, H: number): [number, number, number, number][] {
-  const sc = PHOTOS_SIDE / Math.max(W, H), w = px.width, h = px.height, d = px.data;
-  const busy = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) busy[i] = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) < 225 ? 1 : 0;
+  const sc0 = PHOTOS_SIDE / Math.max(W, H), w0 = px.width, h0 = px.height;
+  const busy0 = new Uint8Array(w0 * h0);
+  for (let i = 0; i < w0 * h0; i++) busy0[i] = Math.min(px.data[i * 4], px.data[i * 4 + 1], px.data[i * 4 + 2]) < 225 ? 1 : 0;
+  const bars = screenBars(busy0, w0, h0);
+  if (bars) return [[0, Math.floor(bars[0] / sc0), W, Math.min(H, Math.ceil(bars[1] / sc0))]];
+  const sc = sc0, w = w0, h = h0, d = px.data, busy = busy0;
   const rowShare = (y: number) => { let n = 0; for (let x = 0; x < w; x++) n += busy[y * w + x]; return n / w; };
   const small: Box[] = [];
   for (let y = 0; y < h; y++) {
