@@ -50,6 +50,7 @@ export interface SWorker extends PayWorker {
   docSex?: string;
   docType?: string;
   docExpiry?: string;
+  healthFund?: string;
   phone?: string;
   address?: string;
   houseNumber?: string;

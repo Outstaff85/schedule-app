@@ -913,9 +913,15 @@ let fsSeen = 0;
       // 4. a new worker from a foreign passport: single unless set (owner, 2026-12-06); from an ID card: left for its ספח
       openWorkerModalFromScan({type: 'passport', given: 'NEW', surname: 'PASS', passportNo: 'ZZ7654321'}); await shows('NEW');
       r.single = (document.getElementById('wMaritalStatus') || {}).dataset?.value === 'marital_single';
+      // and Maccabi unless set (owner, 2026-12-17)
+      r.maccabi = (document.getElementById('wHealthFund') || {}).dataset?.value === 'Maccabi';
       closeModal('workerOverlay');
       openWorkerModalFromScan({type: 'israeli_id', given: 'חדש', surname: 'תז'}); await shows('חדש');
-      r.idEmpty = !(document.getElementById('wMaritalStatus') || {}).dataset?.value;
+      r.idEmpty = !(document.getElementById('wMaritalStatus') || {}).dataset?.value && !(document.getElementById('wHealthFund') || {}).dataset?.value;
+      closeModal('workerOverlay');
+      // an existing foreign worker keeps its health fund as stored (none here: wa4p, rescanned as a passport above)
+      openEditWorker(idx('wa4p')); await shows('HAND');
+      r.keptFund = !(document.getElementById('wHealthFund') || {}).dataset?.value && !rec('wa4p').healthFund;
       closeModal('workerOverlay');
       // 5. a rescan closed with an empty name drops its rescan marker: a later plain edit of that worker, closed
       // with nothing changed, stores nothing (before, the scan then in memory — another worker's — was stored on it)
@@ -951,7 +957,7 @@ let fsSeen = 0;
   // the check's own workers gone from the server again (the later checks count Firm One's workers), the seeded ones kept
   const wa4Left = await untilSrv('/workerIds', v => Array.isArray(v.ids) && !v.ids.some(id => /^wa4/.test(id)) && v.ids.includes('w1'));
   ok(ws4.savesIdle && !!wa4Left, 'worker window: the check\'s workers removed on the server, no save left to write them back ' + JSON.stringify({savesIdle: ws4.savesIdle, ids: wa4Left && wa4Left.ids}));
-  ok(ws4.single && ws4.idEmpty,'worker window: a new worker from a foreign passport is single (רווק) unless set; from an ID card the status is left for its ספח ' + JSON.stringify(ws4));
+  ok(ws4.single && ws4.maccabi && ws4.idEmpty && ws4.keptFund,'worker window: a new worker from a foreign passport is single (רווק) and Maccabi (מכבי) unless set; from an ID card the status and fund are left empty; an existing worker keeps its fund ' + JSON.stringify(ws4));
   // Scan again from the worker modal: typed values stay, empty ones take the scan's
   const rs = await p.evaluate(async () => {
     openEditWorker(0);
@@ -1689,9 +1695,13 @@ let fsSeen = 0;
     const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
     visaCalls.push(body.action);
     if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'YONAS', surname: 'TESFAY', passportNo: '462890479', dob: '01/02/1990', sex: 'M', expiry: '01/02/2031', nationality: 'ERI'}});
-    // the rescan's visa (the second read) is the paper temporary licence: not a work permit, with a birth date
-    if (body.action === 'aiReadVisa') return json({ok: true, parsed: visaCalls.filter(c => c === 'aiReadVisa').length === 2
-      ? {...VISA_READ, visaType: 'Temporary license', category: 'CONDITIONAL RELEASE', dob: '05/06/1991', workAllowed: false} : {...VISA_READ, workAllowed: true}});
+    // the rescan's visa (the second read) is the paper temporary licence: not a work permit, with a birth date; the
+    // fifth another person's visa (a new worker made from a visa alone), with the sex its zone gave
+    const nVisa = visaCalls.filter(c => c === 'aiReadVisa').length;
+    if (body.action === 'aiReadVisa') return json({ok: true, parsed: nVisa === 2
+      ? {...VISA_READ, visaType: 'Temporary license', category: 'CONDITIONAL RELEASE', dob: '05/06/1991', workAllowed: false}
+      : nVisa === 5 ? {...VISA_READ, given: 'NEWVISA', surname: 'ONLY', passportNo: '7777/12345', validUntil: '15/03/2028', dob: '07/08/1992', sex: 'F', workAllowed: true}
+      : {...VISA_READ, workAllowed: true}});
     // Haiku calls every page of the first scan a passport (the visa page set to Visa on its chips), the later scans'
     // visa pages a visa
     if (body.action === 'aiDetectAlign') return json({ok: true, align: {kind: visaCalls.includes('aiReadVisa') ? 'visa' : 'passport', rotate: 0}});
@@ -1746,6 +1756,7 @@ let fsSeen = 0;
     r.kindsA = await scan(startNewScan(), [a, b], 1);
     r.formA = [T.val('wGiven'), T.val('wSurname'), T.val('wDocId'), T.scan('wDocId')].join('|');
     r.packet = (window.__aiPacketOtherPages || []).map(x => x.kind + (x.visa ? ':visa' : '')).join();
+    r.expA = T.val('wDocExpiry');   // the passport's expiry, never the visa's
     await saveWorker({auto: true});
     await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
     const wa = workers.find(x => x.docId === '462890479' && x.docGiven === 'YONAS');
@@ -1759,7 +1770,7 @@ let fsSeen = 0;
     r.cardA = await T.until(() => document.querySelector('#workerCardModal [data-testid="worker-doc"][data-doc="' + da.id + '"]'), 5000);
     closeModal('workerCardOverlay');
     // (b) an existing worker: a visa alone on Rescan — the document added, nothing of the worker changed
-    const before = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType'].map(k => byId(wa.id)[k]));
+    const before = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k]));
     const docsBefore = (byId(wa.id).docs || []).length;
     openEditWorker(ia); await T.until(() => document.querySelector('#workerModal [data-testid="worker-editor"]'), 5000);
     await noKept();
@@ -1769,7 +1780,7 @@ let fsSeen = 0;
     await saveWorker({auto: true});
     await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
     r.savedB = await T.until(() => (byId(wa.id).docs || []).filter(d => d.type === 'visa').length === 2, 20000);
-    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore + 1;
+    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore + 1;
     r.pagesB = (byId(wa.id).scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join();
     const vdocs = (byId(wa.id).docs || []).filter(d => d.type === 'visa');
     r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the first visa a work permit (no field), the second not
@@ -1784,8 +1795,35 @@ let fsSeen = 0;
     r.formC = [T.val('wGiven'), T.val('wDocId'), T.scan('wDocId')].join('|');
     r.toastC = await T.until(() => toasts.some(t => /4628\/90479/.test(t) && /X0000000/.test(t)), 5000);
     closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; window.__aiScanImage = null; window.__aiPacketOtherPages = [];
+    // (e) a new scan of a visa alone whose passport number is a worker's (written otherwise: 4628/90479 = 462890479):
+    // that worker opens (owner, 2026-12-17: a visa is an identity document too)
+    toasts.length = 0;
+    await noKept();
+    r.kindsE = await scan(startNewScan(), [b], 0);
+    r.dupE = toasts.some(t => /Existing worker found/.test(t)) && T.val('wGiven') === 'YONAS' && T.val('wDocId') === '462890479' && window.__aiRescannedWorkerId === wa.id;
+    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; window.__aiScanImage = null; window.__aiPacketOtherPages = [];
+    // (d) a new worker from a visa alone: its names, passport number as printed, birth date, sex; its valid-until date
+    // the document's expiry; a foreign worker: single and Maccabi; the visa its document; the full document sent
+    await noKept();
+    r.kindsD = await scan(startNewScan(), [b], 0);
+    r.formD = [T.val('wGiven'), T.val('wSurname'), T.val('wDocId'), T.val('wDocExpiry'), T.val('wDob'),
+      (document.getElementById('wSex') || {dataset: {}}).dataset.value, (document.getElementById('wHealthFund') || {dataset: {}}).dataset.value].join('|');
+    await saveWorker({auto: true});
+    await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
+    const wd = workers.find(x => x.docGiven === 'NEWVISA');
+    r.savedD = !!wd && await T.until(() => visaDoc(byId(wd.id)), 20000);
+    const dd = wd ? visaDoc(byId(wd.id)) || {} : {};
+    r.recD = wd ? [wd.docType, wd.docId, wd.docExpiry, wd.healthFund, wd.maritalStatus, dd.expiry].join('|') : '';
+    // (f) the passport scanned later: its own expiry replaces the visa's
+    if (wd) {
+      window.__aiRescanWorkerId = wd.id;
+      openWorkerModalFromScan({type: 'passport', given: 'NEWVISA', surname: 'ONLY', passportNo: '777712345', expiry: '01/01/2033'});
+      await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && T.val('wGiven') === 'NEWVISA', 5000);
+      r.expF = T.val('wDocExpiry');
+      closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; window.__aiRescanWorkerId = null;
+    }
     seen.disconnect();
-    await ManagerBridge.deleteWorkers([wa.id, wc.id]);
+    await ManagerBridge.deleteWorkers([wa.id, wc.id, ...(wd ? [wd.id] : [])]);
     return r;
   }, [JPG, JPG2]);
   const vc = n => visaCalls.filter(c => c === n).length;
@@ -1795,6 +1833,11 @@ let fsSeen = 0;
   ok(visa.kindsB === 'visa' && visa.formB === 'YONAS|TESFAY|462890479|' && visa.savedB && visa.sameB && visa.pagesB === 'passport*'
     && visa.toastB && visa.workB === 'false,undefined' && visa.dobB === '01/02/1990',
     'scan visa: alone on Rescan of an existing worker — no "no document", the visa document added, the worker\'s names, number, birth date and pages as they were; a document that is no work permit said in a toast and kept on its document (workAllowed: false) ' + JSON.stringify(visa));
+  ok(visa.expA === '01/02/2031', 'scan visa: with a passport the document\'s expiry is the passport\'s, the visa only its own document ' + JSON.stringify(visa));
+  ok(visa.kindsE === 'visa' && visa.dupE, 'scan visa: a new scan of a visa alone whose passport number is a worker\'s (as letters and digits) opens that worker ' + JSON.stringify(visa));
+  ok(visa.kindsD === 'visa' && visa.formD === 'NEWVISA|ONLY|7777/12345|15/03/2028|07/08/1992|F|Maccabi' && visa.savedD
+    && visa.recD === 'passport|7777/12345|15/03/2028|Maccabi|marital_single|2028-03-15' && visa.expF === '01/01/2033',
+    'scan visa: a new worker from a visa alone — names, passport number as printed, birth date and sex from the visa, its valid-until date the document\'s expiry, Maccabi and single, the visa its document; a passport scanned later puts its own expiry ' + JSON.stringify(visa));
   ok(visa.formC === 'OTHER|X0000000|check' && visa.toastC,
     'scan visa: a visa whose passport number is not the worker\'s — the document number framed "check", a toast, the number kept ' + JSON.stringify(visa));
   // the training (docs/scan.md → Training examples): every visa page's example carries its copy (KEEP_ALL — not one in
@@ -1802,15 +1845,18 @@ let fsSeen = 0;
   // document was saved with — the passport's with its pages, the visa alone's with the visa's only
   const vex = visaFeedback.filter(b => b.action === 'add').flatMap(b => b.examples || []).filter(e => e.doctypeFixed === 'visa');
   const vdoc = visaFeedback.filter(b => b.action === 'document');
-  ok(vex.length === 3 && vex.every(e => !!e.pageImage) && vex.filter(e => e.doctypeModel === 'visa' && e.keep === true && !e.doctypeConfirmed).length === 2,
+  ok(vex.length === 5 && vex.every(e => !!e.pageImage) && vex.filter(e => e.doctypeModel === 'visa' && e.keep === true && !e.doctypeConfirmed).length === 4,
     'scan visa, training: every visa page sends its type with a copy of the page — a changed one, and each of Haiku\'s untouched Visas (keep, not one in five) ' + JSON.stringify(vex.map(e => ({m: e.doctypeModel, keep: e.keep, copy: !!e.pageImage, c: e.doctypeConfirmed}))));
   const d1 = vdoc[0] || {}, d2 = vdoc[1] || {};
-  ok(vdoc.length === 2 && d1.pages.map(x => x.doctype + (x.primary ? '*' : '')).join() === 'passport*,visa' && d1.visa.visaNo === '366-0000000-25'
+  const d3 = vdoc[2] || {};
+  ok(vdoc.length === 3 && (d3.pages || []).map(x => x.doctype + (x.primary ? '*' : '')).join() === 'visa' && (d3.saved || {}).docId === '7777/12345' && (d3.visaSaved || {}).expiry === '2028-03-15',
+    'scan visa, training: a new worker made from a visa alone sends its full document too ' + JSON.stringify(vdoc.map(d => ({pages: (d.pages || []).map(x => x.doctype), saved: d.saved && d.saved.docId}))));
+  ok(vdoc.length >= 2 && d1.pages.map(x => x.doctype + (x.primary ? '*' : '')).join() === 'passport*,visa' && d1.visa.visaNo === '366-0000000-25'
     && d1.visaReads.length === 1 && d1.visaSaved.expiry === '2027-12-30' && !('workAllowed' in d1.visaSaved)
     && d2.pages.map(x => x.doctype + (x.primary ? '*' : '')).join() === 'visa' && d2.visa.workAllowed === false && d2.visaSaved.workAllowed === false
     && JSON.stringify(d2.read) === '{}' && d2.saved.docId === '462890479',
     'scan visa, training: the full document carries the visa pages, the visa\'s read and each page\'s, and its document\'s expiry and workAllowed — with the passport, and for a visa alone ' + JSON.stringify(vdoc.map(d => ({pages: (d.pages || []).map(x => x.doctype), visa: d.visa, saved: d.visaSaved}))));
-  ok(vc('aiReadVisa') === 3 && vc('aiReadDoc') === 1,
+  ok(vc('aiReadVisa') === 5 && vc('aiReadDoc') === 1,
     'scan visa: each visa page read by aiReadVisa, never as an ID card or passport (one full read: the passport) ' + JSON.stringify({aiReadVisa: vc('aiReadVisa'), aiReadDoc: vc('aiReadDoc')}));
   await p.unroute(/cloudfunctions\.net\/scan_feedback$/); await p.unroute(/cloudfunctions\.net\/ai_read$/);
   // A scanned visa that could not be saved marks the worker until a visa document is added.
@@ -4876,10 +4922,11 @@ let fsSeen = 0;
   ctx = await newCtx(); p = await page(ctx);
   const supReplies = [];
   // The supplier function's replies; `supTweak` (when set) rewrites a loadSchedule reply on its way to the page.
-  let supTweak = null;
+  let supTweak = null, supAuth = '';
   await p.route(/cloudfunctions\.net\/supplier$/, async r => {
     if (r.request().method() === 'OPTIONS') return r.fallback();
     const h = r.request().headers(), body = r.request().postData() || '{}';
+    if (h.authorization) supAuth = h.authorization;
     const res = await fetch(FN_URL + '/supplier', {method:'POST', body, headers: h.authorization ? {Authorization: h.authorization} : {}});
     let text = await res.text();
     supReplies.push({action: JSON.parse(body).action, text});
@@ -5004,6 +5051,77 @@ let fsSeen = 0;
       more: !!document.querySelector('[data-testid="supplier-portal"] [data-testid="workers-new-more"]')};
   });
   ok(s_create.scan && s_create.more, 'supplier: New worker scans, its ▾ menu enters a worker by hand ' + JSON.stringify(s_create));
+  // A supplier scans its workers' visas as their passports (owner, 2026-12-17): New worker → a passport and its visa
+  // (the AI mocked, every value made up) → the form from the passport (Maccabi for a foreign worker) → Save: the worker,
+  // its scan pages, and the visa as its visa document (supplierScanVisa, no file link back) — its expiry in the bell.
+  {
+    const dayDmy = n => { const t = new Date(process.env.E2E_NOW || Date.now()); t.setDate(t.getDate() + n); return String(t.getDate()).padStart(2, '0') + '/' + String(t.getMonth() + 1).padStart(2, '0') + '/' + t.getFullYear(); };
+    const until = dayDmy(20), sAi = [];
+    await p.route(/cloudfunctions\.net\/ai_read$/, async r => {
+      if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
+      const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
+      sAi.push(body.action);
+      if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'SUPVISA', surname: 'PERSON', passportNo: '55512345', dob: '03/04/1990', sex: 'M', expiry: '01/02/2031'}});
+      if (body.action === 'aiReadVisa') return json({ok: true, parsed: {type: 'visa', given: 'SUPVISA', surname: 'PERSON', passportNo: '555/12345', validUntil: until, workAllowed: true}});
+      if (body.action === 'aiDetectAlign') return json({ok: true, align: {kind: 'passport', rotate: 0}});
+      if (body.action === 'aiVerifyFields') return json({ok: true, values: {}});
+      return json({ok: true, found: {}});
+    });
+    await p.route(/cloudfunctions\.net\/scan_feedback$/, async r => {
+      if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
+      return r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify({ok: true, doctypeMode: 'off', dirs: {}})});
+    });
+    await p.click('[data-testid="supplier-portal"] [data-testid="workers-new"]');
+    const sv = await p.evaluate(async ([a, b2]) => {
+      const r = {};
+      await T.until(() => window.ManagerScan && document.querySelector('[data-testid="scanner"] [data-testid="scan-status"]'), 15000);
+      const H = await ManagerScan.hooks();
+      const thumbs = () => [...document.querySelectorAll('[data-testid="scan-thumb"]')];
+      await T.tick(500);
+      for (const t of thumbs()) { await T.openThumb(t); await T.until(() => document.querySelector('[data-testid="page-view"]'), 3000);
+        const del = document.querySelector('[data-testid="page-view"] [data-testid="page-delete"]'); if (del) del.click();
+        await T.until(() => !document.querySelector('[data-testid="page-view"]'), 3000); }
+      await H.inject({pics: [a, b2].map(b64 => ({b64}))});
+      await T.until(() => document.querySelectorAll('[data-testid="scan-thumb"][data-kind]').length === 2, 15000);
+      await T.openThumb(thumbs()[1]); await T.until(() => document.querySelector('[data-testid="page-view"]'), 3000);
+      const chip = () => document.querySelector('[data-testid="kind-chip"][data-kind="visa"]') || {dataset: {}};
+      r.chip = !!document.querySelector('[data-testid="kind-chip"][data-kind="visa"]');
+      if (chip().dataset.state !== 'on') chip().click();
+      await T.until(() => chip().dataset.state === 'on', 3000);
+      document.querySelector('[data-testid="page-view"]').click(); await T.until(() => !document.querySelector('[data-testid="page-view"]'), 3000);
+      r.kinds = thumbs().map(e => e.dataset.kind).join();
+      document.querySelector('[data-testid="scan-done"]').click();
+      await T.until(() => !!document.querySelector('[data-testid="worker-form"]'), 20000);
+      const val = f => (document.querySelector('[data-testid="worker-form"] [data-field="' + f + '"]') || {}).value;
+      r.form = [val('docGiven'), val('docSurname'), val('docId'), (document.querySelector('[data-testid="worker-form"] [data-field="healthFund"]') || {dataset: {}}).dataset.value].join('|');
+      return r;
+    }, [JPG, JPG2]);
+    const nVisa = () => supReplies.filter(x => x.action === 'supplierScanVisa').length;
+    await p.click('[data-testid="worker-save"]');
+    for (let i = 0; i < 100 && !nVisa(); i++) await sleep(150);
+    sv.saved = supReplies.filter(x => x.action === 'supplierScanVisa').map(x => x.text).join();
+    sv.pages = supReplies.filter(x => x.action === 'supplierScanPage').length;
+    sv.add = JSON.parse((supReplies.filter(x => x.action === 'supplierAddWorker').pop() || {text: '{}'}).text);
+    const sid = (sv.add.worker || {}).id || '';
+    await p.reload(); await waitFor(p, supReady, 15000);
+    const sw = (sched().workers || []).find(w => w.id === sid) || {};
+    sv.docs = JSON.stringify(sw.docs || []); sv.fund = sw.healthFund; sv.type = sw.docType;
+    // the bell: the visa expiring (its expiry the valid-until date), as dates only
+    await waitFor(p, () => !!document.querySelector('[data-testid=shell-bell]'), 5000);
+    await p.click('[data-testid=shell-bell]');
+    await waitFor(p, () => [...document.querySelectorAll('#bellPanel .og-ni')].some(x => /SUPVISA/.test(x.textContent)), 5000);
+    sv.bell = await p.evaluate(() => [...document.querySelectorAll('#bellPanel .og-ni')].map(x => x.textContent.replace(/\s+/g, ' ')).filter(t => /SUPVISA/.test(t)));
+    await p.keyboard.press('Escape');
+    const isoUntil = until.split('/').reverse().join('-');
+    ok(sv.chip && sv.kinds === 'passport,visa' && sv.form === 'SUPVISA|PERSON|55512345|Maccabi' && /^\{"ok": ?true\}$/.test(sv.saved) && sv.pages === 1
+      && sw.docs && sw.docs.length === 1 && sw.docs[0].type === 'visa' && sw.docs[0].expiry === isoUntil && Object.keys(sw.docs[0]).sort().join() === 'expiry,type,uploadedAt'
+      && sv.fund === 'Maccabi' && sv.type === 'passport' && sAi.includes('aiReadVisa') && sv.bell.some(t => /Visa/.test(t)),
+      'supplier scans a visa: the Visa kind shown, the visa read, the passport its form (Maccabi), the visa its worker\'s visa document (dates only to the supplier), in its bell ' + JSON.stringify(sv));
+    // the worker made here goes (straight to the function, outside the page's counts)
+    if (sid) await fetch(FN_URL + '/supplier', {method: 'POST', body: JSON.stringify({action: 'supplierDeleteWorker', workerId: sid}), headers: {Authorization: supAuth}});
+    await p.unroute(/cloudfunctions\.net\/ai_read$/); await p.unroute(/cloudfunctions\.net\/scan_feedback$/);
+    await p.reload(); await waitFor(p, supReady, 15000); await tabTo('Workers');
+  }
   const addWorker = async n => {
     await p.click('[data-testid="workers-new-more"]'); await p.click('[data-testid="workers-new-hand"]'); await p.waitForSelector('[data-testid="worker-form"]');
     await p.fill('[data-field="docGiven"]', n); await p.fill('[data-field="docSurname"]', 'Temp'); await p.click('[data-testid="worker-save"]');

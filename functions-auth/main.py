@@ -280,7 +280,7 @@ def _anthropic_post(url, payload, headers):
 # Requests run in threads: no per-request state in globals, shared objects
 # are created once under a lock (_db). Copy this for a new such function.
 # What a supplier may ask of ai_read: the actions of a new worker's scan (src/scan-process/, src/scan/doctype.ts).
-SUPPLIER_AI = ("aiReadDoc", "aiReadSefach", "aiDetectAlign", "aiVerifyField", "aiVerifyFields")
+SUPPLIER_AI = ("aiReadDoc", "aiReadSefach", "aiReadVisa", "aiDetectAlign", "aiVerifyField", "aiVerifyFields")
 
 
 @https_fn.on_request(cors=_CORS, timeout_sec=300, memory=options.MemoryOption.MB_512, cpu=1, concurrency=20,
@@ -288,7 +288,7 @@ SUPPLIER_AI = ("aiReadDoc", "aiReadSefach", "aiDetectAlign", "aiVerifyField", "a
 def ai_read(req: https_fn.Request) -> https_fn.Response:
     """AI document reading for the manager app (ai.py). Manager logins; a
     supplier with its Workers tab only for a new worker's scan (SUPPLIER_AI:
-    the document reads, the scanner's page type, the zoomed re-reads) — never
+    the document reads — a visa's too —, the scanner's page type, the zoomed re-reads) — never
     the hours import or a stored worker's field search."""
     if req.method != "POST":
         return _json({"error": "POST only"}, 405)

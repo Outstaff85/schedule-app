@@ -86,7 +86,9 @@ export function formOf(w: WorkerRecord): WorkerForm {
   return {
     docGiven: given, docSurname: surname, docId: workerDocId(w), docExpiry: w.docExpiry || '', docSex: w.docSex || '',
     // a new worker from a foreign passport is single unless set (owner, 2026-12-06); an Israeli ID's comes from its ספח
-    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''), healthFund: w.healthFund || '', docDob: w.docDob || '', phone: w.phone || '', email: String(w.email || ''), jobType: String(w.jobType || ''),
+    maritalStatus: w.maritalStatus || (!w.id && w.docType === 'passport' ? 'marital_single' : ''),
+    // a new foreign worker (a passport, or a visa alone): Maccabi unless set (owner, 2026-12-17); an existing worker as stored
+    healthFund: w.healthFund || (!w.id && w.docType === 'passport' ? 'Maccabi' : ''), docDob: w.docDob || '', phone: w.phone || '', email: String(w.email || ''), jobType: String(w.jobType || ''),
     address: workerAddress(w), houseNumber: w.houseNumber || '', city: w.city || '',
     supplierId: w.supplierId || '', hrId: w.hrId || '',
     startDate: w.startDate || w.workStartDate || localYMD(new Date()),
@@ -108,9 +110,11 @@ export function normDocId(v: string, docType?: string): string {
   const d = normDigits(s);
   return /^\d{8}$/.test(d) ? d.padStart(9, '0') : d;
 }
-/** The key two document numbers are matched by (any type): no spaces or dashes, capitals, no leading zeros. */
+/** The key two document numbers are matched by (any type): letters and digits only (no spaces, dashes or slashes —
+ * a passport number from a visa is kept as printed, "4628/90479"; as functions-auth/core.py _doc_key), capitals, no
+ * leading zeros. */
 export function docIdKey(v: string): string {
-  const s = String(v || '').replace(/[\s-]/g, '').toUpperCase();
+  const s = String(v || '').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
   return /^\d+$/.test(s) ? s.replace(/^0+/, '') : s;
 }
 
@@ -172,7 +176,7 @@ export function sameFields(fields: Partial<WorkerRecord>, prev: WorkerRecord): b
 }
 
 /** The form's own defaults (a new worker's), which a merge into a duplicate never copies. */
-const DEFAULTED = ['startDate', 'workStartDate', 'expiryEnabled', 'expiryMonths', 'expiryWarnMonths', 'incomeType', 'otherIncomeType', 'maritalStatus'];
+const DEFAULTED = ['startDate', 'workStartDate', 'expiryEnabled', 'expiryMonths', 'expiryWarnMonths', 'incomeType', 'otherIncomeType', 'maritalStatus', 'healthFund'];
 
 /** A new worker matching an existing one: only values the user entered overwrite — not empty ones, nor the
  * form's defaults (start date, contract warning, income types…), nor the document type unless a scan
@@ -181,9 +185,11 @@ export function mergeIntoDuplicate(fields: Partial<WorkerRecord>, dupClientIds: 
   const out: Partial<WorkerRecord> = {};
   const blank = (v: unknown) => v === '' || v == null || (Array.isArray(v) && !v.length);
   const defaults = commonFields(formOf({} as WorkerRecord), { status: 'active', colorIdx: 0, children: [], clientIds: [], docType: 'israeli_id', roster: null, prevSchedule: null });
-  // a foreign passport's single (formOf's default for a new worker) is a default too: it never overwrites a status set
+  // a foreign passport's single and Maccabi (formOf's defaults for a new worker) are defaults too: they never
+  // overwrite a status or a health fund set
   const isDefault = (k: string) => DEFAULTED.includes(k) && (norm(fields[k]) === norm(defaults[k])
-    || (k === 'maritalStatus' && fields[k] === 'marital_single' && fields.docType === 'passport'));
+    || (k === 'maritalStatus' && fields[k] === 'marital_single' && fields.docType === 'passport')
+    || (k === 'healthFund' && fields[k] === 'Maccabi' && fields.docType === 'passport'));
   Object.keys(fields).forEach(k => {
     if (blank(fields[k]) || ['schedule', 'status', 'colorIdx'].includes(k) || isDefault(k)) return;
     if (k === 'docType' && !o.scanned) return;

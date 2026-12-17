@@ -63,8 +63,9 @@ export async function openNewScan(sameSession?: boolean){
 // stored Form 101 replaced); otherwise a new worker. The pages stay in
 // window.__aiScanImage / __aiPacketOtherPages for the save's Form 101.
 // visa: the scan's visa (docs/scan.md → Visas) — with no ID card or passport (p null) the scan is the visa alone:
-// a rescan opens that worker unchanged but for the visa's names where theirs are empty; a new scan finds the worker
-// by the visa's passport number, else opens a new one from the visa. Its passport number is checked against the
+// a rescan opens that worker unchanged but for the visa's names, birth date, sex and expiry where theirs are empty; a
+// new scan finds the worker by the visa's passport number (letters and digits), else opens a new one from the visa
+// (a visa is an identity document too — owner, 2026-12-17). Its passport number is checked against the
 // worker's (visaWorkerFields): a different one frames the document number "check", with a toast; a document that
 // says it is not a work permit (workAllowed false) is said in the toast too. The visa itself
 // is saved as the worker's document on the save (form101.ts saveScanVisa).
@@ -74,14 +75,18 @@ export function openWorkerModalFromScan(p?: any,reads?: any[],visa?: any){
   let rescanId=window.__aiRescanWorkerId;
   window.__aiRescanWorkerId=null;
   const vKey=visa?passKey(visa.passportNo):'';
+  // a passport's number is matched as letters and digits (a worker made from a visa keeps it as the visa prints it,
+  // "4628/90479"; the passport's zone gives "462890479")
+  const pKey=ocrFields.docType==='passport'?passKey(ocrFields.docId):'';
   if(!rescanId&&(ocrFields.docId||vKey)){
-    const dup=ocrFields.docId?workers.find((w?: any)=>workerDocId(w)===ocrFields.docId)
+    const dup=ocrFields.docId?workers.find((w?: any)=>workerDocId(w)===ocrFields.docId||(!!pKey&&w.docType==='passport'&&passKey(workerDocId(w))===pKey))
       :workers.find((w?: any)=>w.docType==='passport'&&passKey(workerDocId(w))===vKey);
     if(dup){ rescanId=dup.id; showToast(tr('Existing worker found ({0}) — updating their record',{0:dup.name||ocrFields.docId||vKey}),4000); }
   }
   const open=(base: any)=>{
     const cur={...base,...ocrFields};
-    const v=visaWorkerFields(cur,visa||null);
+    // a visa alone (no ID card or passport): its valid-until date is the document's expiry where the worker has none
+    const v=visaWorkerFields(cur,visa||null,!p);
     // the window's own number (the draft of a rescan started from it) is the one the visa is checked against: kept
     // out of the draft, so its "check" frame stays (a draft value drops a field's frame)
     const draft: any=window.__wDraft;

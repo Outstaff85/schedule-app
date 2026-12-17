@@ -98,7 +98,8 @@ await run('a read nothing cancelled stores its pages', async () => {
 });
 
 // A visa (docs/scan.md → Visas): its pages go to the save marked with the scan's visa, never into the reads the
-// record was made of; a scan of a visa alone is no failure (the manager's) — the supplier's, which keeps no visa, is.
+// record was made of; a scan of a visa alone is no failure (the manager's, the HR's and the supplier's alike — owner,
+// 2026-12-17); a visa page that gave nothing, alone, is.
 const visaPage = (b64, read) => ({ ...page(b64, 'visa', false), read });
 const VISA = { type: 'visa', given: 'SAMPLE', passportNo: '1234/56789', validUntil: '31/12/2027' };
 await run('a visa alone: no record, the visa, its pages kept for the save only', async () => {
@@ -118,10 +119,10 @@ await run('a visa alone: no record, the visa, its pages kept for the save only',
     '[["visa"],{},[],{},"1234/56789",{"expiry":"2027-12-31"}]');
 });
 
-await run('a supplier\'s scan (visa: false): a visa alone is no document', async () => {
+await run('a visa page alone that gave no field is no document', async () => {
   const { ctx, S, answer } = fresh();
   S.resetScan();
-  const p = S.readScan(input, () => {}, { visa: false });
+  const p = S.readScan(input, () => {});
   await Promise.resolve();
   answer()({ record: null, pages: [visaPage('V-1', null)], visa: null });
   assert.equal(await p, null);

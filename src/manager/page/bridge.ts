@@ -516,7 +516,8 @@ provideBridge({
     const r=await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'checkWorkerDoc',...gsAuth(),docId,...(workerId?{workerId}:{})})})).json();
     return !!(r&&r.exists);
   },
-  liveScan:()=>!!window.__aiScanImage,
+  // a scan of a visa alone is a scan too (no primary page; owner, 2026-12-17: a new worker may be made from it)
+  liveScan:()=>!!window.__aiScanImage||(Array.isArray(window.__aiPacketOtherPages)&&window.__aiPacketOtherPages.some((p?: any)=>p&&p.visa)),
   rescannedId:()=>window.__aiRescannedWorkerId||null,
   setRescanned:(id?: any)=>{ window.__aiRescannedWorkerId=id; },
   sendScanDocument(workerId?: any,saved?: any){ const d=scanDocument(saved||{}); if(!d) return;

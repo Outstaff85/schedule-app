@@ -419,6 +419,42 @@ const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'P
   ok(hb.base && hb.inStep && hm && hs.server === '0520000777' && hs.local === '0520000777',
     'hr: a live change moves the save base too — a later merged save keeps the owner\'s newer edit ' + JSON.stringify({hb, hm, hs}));
   ok(hv.name === 'Dana Levi' && hv.punches.length === 2 && hv.punches.every(w => w === 'w2'), 'hr: sees only its workers\' punches ' + JSON.stringify(hv));
+  // A scanned visa for its own worker (owner, 2026-12-17: an HR scans its workers' visas as the manager does): a visa
+  // alone on Rescan of its worker → saved as that worker's visa document (the file stamped with the HR, the document
+  // in the worker's docs, its expiry the visa's valid-until date). A visa whose passport number is a worker it does
+  // not have: no worker opens, and the save is refused (the server's whole-firm check) — nothing written. The AI and
+  // the training collection answered here (every value made up).
+  await h.route(/cloudfunctions\.net\/(ai_read|scan_feedback)$/, r => r.request().method() === 'OPTIONS'
+    ? r.fulfill({status: 204, headers: {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST'}})
+    : r.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify({ok: true, found: {}, values: {}})}));
+  const hvisa = await h.evaluate(async jpg => {
+    const r = {}, b = await loadFirestoreBackend();
+    const isOpen = () => document.getElementById('workerOverlay').classList.contains('open');
+    const scanVisa = async (rescanId, visa) => {
+      window.__aiRescanWorkerId = rescanId; window.__aiScanImage = null;
+      window.__aiPacketOtherPages = [{b64: jpg, mediaType: 'image/jpeg', kind: 'visa', visa}];
+      openWorkerModalFromScan(null, [], visa);
+      await T.until(() => isOpen() && document.getElementById('wGiven').value === visa.given, 5000);
+    };
+    // its own worker: the visa its document
+    await scanVisa('w2', {type: 'visa', given: 'Dana', surname: 'Levi', validUntil: '31/12/2030', workAllowed: true});
+    await saveWorker({auto: true});
+    await T.until(() => !isOpen(), 15000);
+    r.own = await T.poll(async () => ((await b.loadSchedule(fsTenantId(), false)).workers.find(w => w.id === 'w2').docs || []).some(d => d.type === 'visa' && d.expiry === '2030-12-31' && /\/workers\/w2\/docs\//.test(d.fileId)), 20000);
+    r.name = workers.find(w => w.id === 'w2').name;
+    // a worker it does not have (w1's number): not opened, not saved
+    const before = workers.length;
+    await scanVisa(null, {type: 'visa', given: 'Other', surname: 'Person', passportNo: '000000018', validUntil: '31/12/2030'});
+    r.notOpened = !workers.some(w => w.id === 'w1') && document.getElementById('wDocId').value === '000000018';
+    await saveWorker({auto: true});
+    await T.tick(1500);
+    r.refused = workers.length === before && !workers.some(w => w.docGiven === 'Other');
+    closeModal('workerOverlay'); window.__aiRescanWorkerId = null; window.__aiRescannedWorkerId = null; window.__aiPacketOtherPages = [];
+    return r;
+  }, '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDpKKKKAP/Z');
+  ok(hvisa.own && hvisa.name === 'Dana Levi', 'hr: a visa scanned for its own worker is saved as that worker\'s visa document ' + JSON.stringify(hvisa));
+  ok(hvisa.notOpened && hvisa.refused, 'hr: a visa of a worker it does not have opens no worker and is not saved ' + JSON.stringify(hvisa));
+  await h.unroute(/cloudfunctions\.net\/(ai_read|scan_feedback)$/);
   const add = await h.evaluate(async () => {
     window.autoUploadWithRetry = async () => {};
     const r = {};

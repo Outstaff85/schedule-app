@@ -275,8 +275,19 @@ await run('visa: into the worker window — names only where empty, the passport
   // another number: the document number framed "check", the worker's number kept
   r = plain(SP.visaWorkerFields({ docType: 'passport', docId: 'X0000000', __scanCheck: ['docDob'] }, { passportNo: '4628/90479' }));
   assert.deepEqual(r, { fields: { __scanCheck: ['docDob', 'docId'] }, mismatch: { visa: '4628/90479', worker: 'X0000000' }, notWorkPermit: false });
-  // no number yet: the visa's, as a passport; an Israeli ID's number is never compared
-  assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '' }, { passportNo: '4628/90479' })), { fields: { docId: '462890479', docType: 'passport' }, mismatch: null, notWorkPermit: false });
+  // no number yet: the visa's as printed, as a passport; an Israeli ID's number is never compared
+  assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '' }, { passportNo: '4628/90479' })), { fields: { docId: '4628/90479', docType: 'passport' }, mismatch: null, notWorkPermit: false });
+  // a new worker from a visa alone (owner, 2026-12-17): its names, number as printed, birth date, the zone's sex and
+  // its valid-until date as the document's expiry
+  assert.deepEqual(plain(SP.visaWorkerFields({}, { given: 'SAMPLE', surname: 'OTHERNAME', passportNo: 'ab 12/34', dob: '05/06/1991', sex: 'f', validUntil: '30/12/2027' }, true)),
+    { fields: { docGiven: 'SAMPLE', docSurname: 'OTHERNAME', docDob: '05/06/1991', docExpiry: '30/12/2027', docSex: 'F', docId: 'AB12/34', docType: 'passport' }, mismatch: null, notWorkPermit: false });
+  // the expiry: a visa alone on a worker with one keeps it; a visa beside a passport never gives it
+  assert.deepEqual(plain(SP.visaWorkerFields({ docExpiry: '01/02/2031' }, { validUntil: '30/12/2027' }, true)).fields, {});
+  assert.deepEqual(plain(SP.visaWorkerFields({}, { validUntil: '30/12/2027' }, false)).fields, {});
+  assert.deepEqual(plain(SP.visaWorkerFields({}, { validUntil: '31/02/2027' }, true)).fields, {});
+  // the sex only where the worker has none, and only M / F
+  assert.deepEqual(plain(SP.visaWorkerFields({ docSex: 'M' }, { sex: 'F' })).fields, {});
+  assert.deepEqual(plain(SP.visaWorkerFields({}, { sex: 'X' })).fields, {});
   assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '123456782' }, { passportNo: '4628/90479' })), { fields: {}, mismatch: null, notWorkPermit: false });
   // the paper temporary licence: its birth date only where the worker has none; "not a work permit" said
   assert.deepEqual(plain(SP.visaWorkerFields({ docDob: '' }, { dob: '1/2/1990', workAllowed: false })), { fields: { docDob: '01/02/1990' }, mismatch: null, notWorkPermit: true });
