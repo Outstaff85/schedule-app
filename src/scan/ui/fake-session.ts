@@ -25,7 +25,7 @@ export const FAKE_PAGES: { kind: Doctype; conf: number | null }[] = [
 /** The document's corners on the drawn photo (shares). */
 const DOC: Quad = [[0.22, 0.2], [0.79, 0.24], [0.76, 0.8], [0.19, 0.75]];
 const PHOTO_W = 1200, PHOTO_H = 900;
-const STRIPE: Record<Doctype, string> = { id_front: '--accent', id_back: '--green', sefach: '--amber', passport: '--red', contract: '--uline-1', other: '--ink-2' };
+const STRIPE: Record<Doctype, string> = { id_front: '--accent', id_back: '--green', sefach: '--amber', passport: '--red', visa: '--cyan-text', contract: '--uline-1', other: '--ink-2' };
 
 type Listeners = { [K in keyof SessionEvents]: Set<SessionEvents[K]> };
 

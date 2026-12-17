@@ -11,6 +11,7 @@
 	var AI_ACTIONS = [
 		"aiReadDoc",
 		"aiReadSefach",
+		"aiReadVisa",
 		"aiDetectAlign",
 		"aiVerifyField",
 		"aiVerifyFields",

@@ -21,8 +21,12 @@ SOURCES = ("model", "phone", "more", "photo", "whole", "page")
 # "page": a page as the phone cut it (the scanner lab's page in the scan window) — only its document type
 # teaches; it carries no corners (sent as the whole page) and never counts toward the edges retraining.
 WHOLE = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-DOCTYPES = ("id_front", "id_back", "sefach", "passport", "contract", "other")
-DOCTYPES_TRAINED = DOCTYPES[:5]  # the types the document type model must have enough of ("other" is rare by design)
+# every page kind the scanner gives (src/scan/engine/doctypes.ts PAGE_KINDS): the document type model's six and the
+# visa, which only Haiku or a person gives until the model learns it (docs/scan.md → Visas; stage 2)
+DOCTYPES = ("id_front", "id_back", "sefach", "passport", "contract", "other", "visa")
+# the types the document type model must have enough of ("other" is rare by design; the visa is not one of its
+# classes yet — its copies are kept and counted, never awaited)
+DOCTYPES_TRAINED = ("id_front", "id_back", "sefach", "passport", "contract")
 # The names an example had before H0 (docs/hf-plan.md): a phone with the old app, or a queued example, still sends them.
 OLD_NAMES = {"cornersModel": "edgesModel", "cornersFixed": "edgesFixed", "kindModel": "doctypeModel", "kindFixed": "doctypeFixed", "kindBy": "doctypeBy"}
 # Where an example was made: the site's scan window, or the scanner lab's own page (which names its own model version).
@@ -260,6 +264,9 @@ def check_document(p):
     fields = he_shadow(p.get("heShadow"))
     if fields is not None:
         doc["heShadow"] = fields
+    visa = visa_shadow(p.get("visaShadow"))
+    if visa is not None:
+        doc["visaShadow"] = visa
     return doc, None
 
 
@@ -277,6 +284,23 @@ def mrz_shadow(v):
         return None
     out = {"lines": [str(x)[:60] for x in v["lines"][:2] if isinstance(x, str)], "allChecks": v.get("allChecks") is True}
     for k in _MRZ_KEYS:
+        if isinstance(v.get(k), str) and v[k].strip():
+            out[k] = v[k].strip()[:60]
+    return out
+
+
+# A visa sticker's zone (MRV, docs/scan.md → Visas): what the zone reader read on the scan's visa page, kept beside
+# the AI's read with the full document — only in shadow, never used for the worker (nothing is counted yet).
+_VISA_KEYS = ("visaNo", "validUntil", "docDob", "docSex", "docSurname", "docGiven", "nationality")
+
+
+def visa_shadow(v):
+    """The zone reader's answer on a visa page as sent (src/scan-process/session.ts scanDocument), cleaned like a
+    passport's (mrz_shadow): its lines and the values it took from them; None when there is none."""
+    if not isinstance(v, dict) or not isinstance(v.get("lines"), list):
+        return None
+    out = {"lines": [str(x)[:60] for x in v["lines"][:2] if isinstance(x, str)], "allChecks": v.get("allChecks") is True}
+    for k in _VISA_KEYS:
         if isinstance(v.get(k), str) and v[k].strip():
             out[k] = v[k].strip()[:60]
     return out
@@ -381,6 +405,7 @@ def document_record(doc, tenant_id, now, doc_id, page_paths):
             "read": doc["read"], "reads": doc["reads"], "scanned": doc["scanned"], "saved": doc["saved"], "corrected": doc["corrected"],
             **({"mrzShadow": doc["mrzShadow"]} if "mrzShadow" in doc else {}),
             **({"heShadow": doc["heShadow"]} if "heShadow" in doc else {}),
+            **({"visaShadow": doc["visaShadow"]} if "visaShadow" in doc else {}),
             **({"listed": doc["listed"]} if "listed" in doc else {})}
 
 

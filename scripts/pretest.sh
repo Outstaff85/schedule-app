@@ -75,7 +75,7 @@ s_web() {
   for f in tests/e2e/*.js; do node --check "$f"; done
   npm_once . ci; npm run build; node tests/build/check.js
   for t in tests/payroll/compare tests/accounting/compare tests/scan/compare tests/scan/corners tests/scan/engine tests/scan/runtime \
-           tests/scan/session tests/scan/files tests/scan/phone_parity tests/scan/mrz-sex tests/scan/turn tests/scan/quad-edit \
+           tests/scan/session tests/scan/files tests/scan/phone_parity tests/scan/mrz-sex tests/scan/mrz-visa tests/scan/turn tests/scan/quad-edit \
            tests/scan/back tests/scan/scan-read; do node "$t.test.mjs"; done
 }
 s_rules() {

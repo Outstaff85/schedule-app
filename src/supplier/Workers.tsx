@@ -145,15 +145,16 @@ async function scanWorker(): Promise<Scan | null> {
   let found: Awaited<ReturnType<typeof readScan>> = null;
   const pages = await openScanner({ read: async (list, progress) => {
     found = await readScan(list.map(p => ({ b64: p.b64, mediaType: p.mediaType, kind: p.kind || null, upright: p.turn >= 0 || !!p.kind,
-      ...(p.mrz ? { mrz: p.mrz } : {}), ...(p.he ? { he: p.he } : {}) })), progress);
+      ...(p.mrz ? { mrz: p.mrz } : {}), ...(p.he ? { he: p.he } : {}) })), progress, { visa: false });   // a supplier keeps no visa document
     return found ? null : tr('No ID card or passport was found in the pages — add a photo of one');
   } });
-  if (!pages || !found) { resetScan(); return null; }   // closed without Done: a read still in work stores nothing
+  if (!pages || !found || !(found as { record: unknown }).record) { resetScan(); return null; }   // closed without Done: a read still in work stores nothing
   const read = found as NonNullable<Awaited<ReturnType<typeof readScan>>>;
-  const snapped = await snapAddress(workerFields(read.record, read.reads));   // the city and street in the official list's spelling
+  const snapped = await snapAddress(workerFields(read.record!, read.reads));   // the city and street in the official list's spelling
   const f = { ...snapped.fields, __scanCheck: [...new Set([...(Array.isArray(snapped.fields.__scanCheck) ? snapped.fields.__scanCheck : []), ...snapped.check])] };
   const front = window.__aiScanImage;
-  const others = (window.__aiPacketOtherPages || []) as { b64: string; mediaType: string; kind?: string | null }[];
+  // a visa page is not one of the scan's pages (the manager keeps it as the worker's visa document; a supplier none)
+  const others = ((window.__aiPacketOtherPages || []) as { b64: string; mediaType: string; kind?: string | null }[]).filter(p => p.kind !== 'visa');
   return {
     fields: f, check: Array.isArray(f.__scanCheck) ? f.__scanCheck : [],
     pages: [front, ...others].filter(Boolean).map(p => ({ b64: p.b64, mediaType: p.mediaType || 'image/jpeg', kind: p.kind || null })),

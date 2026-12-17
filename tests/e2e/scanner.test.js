@@ -435,8 +435,8 @@ const READS = {
       full: Math.round(v.getBoundingClientRect().height) === 844, inView: ['page-fix', 'page-delete', 'page-keep'].every(t => box('[data-testid="' + t + '"]').bottom <= 844)};
   });
   await p.screenshot({path: SP + '/scanner-site-page.png'});
-  ok(view.chips === 6 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img && view.full && view.inView,
-    'site, screen 2 at 390×844: a photo\'s type opens the page large — six type chips, the model\'s answer marked 97%, Fix corners, Delete and Looks good in view ' + JSON.stringify(view));
+  ok(view.chips === 7 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img && view.full && view.inView,
+    'site, screen 2 at 390×844: a photo\'s type opens the page large — seven type chips (the visa too), the model\'s answer marked 97%, Fix corners, Delete and Looks good in view ' + JSON.stringify(view));
 
   // Fix corners → a corner dragged → Apply: the page is cut again from the corners set (the attempt's answer)
   const fixed = await p.evaluate(async id => {

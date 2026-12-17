@@ -45,7 +45,7 @@ def python(action, body, reply='{"content":[{"type":"text","text":"{}"}]}', stat
 
 
 def test_prompts_file_has_every_prompt():
-    for k in ("readDoc", "readSefach", "detectAlign", "verifyField", "readHoursTable", "verifyFieldsHead", "verifyFieldsKind"):
+    for k in ("readDoc", "readSefach", "readVisa", "detectAlign", "verifyField", "readHoursTable", "verifyFieldsHead", "verifyFieldsKind"):
         assert k in ai.PROMPTS
 
 
@@ -53,6 +53,7 @@ REQUESTS = [
     ("aiReadDoc", {"image": "AAA", "mediaType": "image/png"}),
     ("aiReadDoc", {"image": "AAA"}),
     ("aiReadSefach", {"image": "BBB", "mediaType": "image/jpeg"}),
+    ("aiReadVisa", {"image": "VVV", "mediaType": "image/jpeg"}),
     ("aiDetectAlign", {"image": "CCC"}),
     ("aiReadHoursTable", {"image": "DDD", "mediaType": "image/webp"}),
     ("aiVerifyField", {"image": "E", "kind": "digits9"}),
@@ -76,7 +77,7 @@ def test_same_request(action, body):
     assert p["result"] == a["result"]
 
 
-@pytest.mark.parametrize("action,body", [("aiReadDoc", {}), ("aiReadSefach", {"image": ""}), ("aiDetectAlign", {}),
+@pytest.mark.parametrize("action,body", [("aiReadDoc", {}), ("aiReadSefach", {"image": ""}), ("aiReadVisa", {}), ("aiDetectAlign", {}),
                                          ("aiVerifyField", {"kind": "date"}), ("aiReadHoursTable", {}),
                                          ("aiVerifyFields", {"jobs": []}), ("aiVerifyFields", {})])
 def test_same_result_without_input(action, body):
@@ -107,7 +108,7 @@ HOURS_REPLIES = [reply('{"entries":[{"date":"01/09/2026","inTime":"08:00","outTi
                  reply("{}"), reply("bad")]
 
 
-@pytest.mark.parametrize("action", ["aiReadDoc", "aiReadSefach", "aiDetectAlign"])
+@pytest.mark.parametrize("action", ["aiReadDoc", "aiReadSefach", "aiReadVisa", "aiDetectAlign"])
 @pytest.mark.parametrize("raw", REPLIES)
 def test_same_result_for_replies(action, raw):
     status = 502 if raw.startswith("<html") else 200
@@ -381,3 +382,61 @@ def test_expiry_too_close_to_the_issue_date_is_marked_for_checking():
     mrz = _read({"type": "passport", "expiry": "x", "issueDate": "01/01/2030",
                  "mrzLine2": "L898902C36UTO7408122F1204159ZE184226B<<<<<10"})
     assert mrz["expiry"] == "15/04/2012" and "datesSwapped" not in mrz and "__uncertain" not in mrz
+
+
+def test_visa_read_request_asks_for_both_kinds_of_visa():
+    # docs/scan.md → Visas: the printed A4 "Visa" page (no machine-readable lines) and a sticker in a passport
+    p = python("aiReadVisa", {"image": "V"})["request"]["payload"]
+    assert p["model"] == MODEL and p["max_tokens"] == 1500
+    text = p["messages"][0]["content"][0]["text"]
+    for key in ('"given"', '"surname"', '"passportNo"', '"nationality"', '"visaNo"', '"visaType"', '"category"', '"issueDate"', '"validFrom"',
+                '"validUntil"', '"mrzLine2"', '"fieldBoxes"', "Pass No.", "Valid Until", "רשות האוכלוסין וההגירה", "starting with V"):
+        assert key in text, key
+    assert p["messages"][0]["content"][1]["source"]["data"] == "V"
+
+
+def test_visa_page_is_not_a_passport_nor_a_contract():
+    # the printed visa page has a portrait: the page kind ("visa") and the full read ({"type":"visa"}) say it is no passport
+    assert '"visa" (an Israeli visa' in ai.PROMPTS["detectAlign"] and "never \"passport\"" in ai.PROMPTS["detectAlign"]
+    assert 'A VISA is NOT a passport' in ai.PROMPTS["readDoc"] and '{"type":"visa"}' in ai.PROMPTS["readDoc"]
+
+
+def test_visa_number_and_valid_until_from_its_zone_only_with_right_check_digits():
+    # a made-up MRV-A line 2: visa number B10123456 (check 5), birth 900215 (check 5), valid until 271231 (check 0)
+    line2 = "B101234565ERI9002155M2712310P1234567<<<<<<<<"
+    box = {"x0": 0, "y0": 0, "x1": 1, "y1": 1}
+    out = _read({"visaNo": "B1O123456", "validUntil": "31/12/2072", "mrzLine2": line2, "fieldBoxes": {"validUntil": box, "visaNo": box, "passportNo": box}}, "aiReadVisa")
+    assert out["type"] == "visa" and out["visaNo"] == "B10123456" and out["visaNoFromMrz"] is True
+    assert out["validUntil"] == "31/12/2027" and out["validUntilFromMrz"] is True and out["fieldBoxes"] == {"passportNo": box}
+    # a wrong check digit leaves the printed value; the printed page (no zone) is left as read
+    bad = _read({"validUntil": "31/12/2072", "mrzLine2": line2[:27] + "8" + line2[28:], "fieldBoxes": {"validUntil": box}}, "aiReadVisa")
+    assert bad["validUntil"] == "31/12/2072" and "validUntilFromMrz" not in bad and bad["fieldBoxes"] == {"validUntil": box}
+    page = {"given": "SAMPLE", "passportNo": "1234/56789", "visaNo": "123-4567890-12", "validUntil": "01/02/2027", "mrzLine2": ""}
+    assert _read(page, "aiReadVisa") == dict(page, type="visa", workAllowed=None)
+
+
+def test_israeli_visa_sticker_zone_checks_the_printed_number_and_takes_no_partial_birth_date():
+    # made up: the printed number 991-2345678-25, the zone's first nine 991234567 (check 8), born 1988 with month and
+    # day unknown (880000, check 0 counted as printed), valid until 31/01/2029 (check 8)
+    line2 = "9912345678ERI8800000M2901318<<<<<<<<<<<<<<<<"
+    box = {"x0": 0, "y0": 0, "x1": 1, "y1": 1}
+    out = _read({"visaNo": "991-2345678-25", "validUntil": "31/01/2029", "dob": "", "mrzLine2": line2, "fieldBoxes": {"visaNo": box, "validUntil": box}}, "aiReadVisa")
+    assert out["visaNo"] == "991-2345678-25" and out["visaNoChecked"] is True and "visaNoFromMrz" not in out
+    assert out["validUntil"] == "31/01/2029" and out["validUntilFromMrz"] is True and out["fieldBoxes"] == {}
+    assert out["dob"] == "" and "dobFromMrz" not in out
+    # a printed number that is not the zone's is left as read; an empty one takes the zone's nine
+    other = _read({"visaNo": "111-2223334-44", "mrzLine2": line2}, "aiReadVisa")
+    assert other["visaNo"] == "111-2223334-44" and "visaNoChecked" not in other
+    assert _read({"visaNo": "", "mrzLine2": line2}, "aiReadVisa")["visaNo"] == "991234567"
+
+
+@pytest.mark.parametrize("said,kept", [(True, True), (False, False), ("false", False), ("TRUE", True), (None, None), ("", None), ("maybe", None), (0, None)])
+def test_visa_work_allowed_is_true_false_or_none(said, kept):
+    # the paper temporary licence that says it is not a work permit: false; a working permit: true; else None
+    assert _read({"workAllowed": said}, "aiReadVisa")["workAllowed"] is kept
+
+
+def test_visa_read_request_covers_the_paper_form_and_work_permit():
+    p = ai.PROMPTS["readVisa"]
+    assert "רישיון זמני לישיבת ביקור" in p and "workAllowed" in p and '"dob"' in p and "תאריך פגישה" in p and "never an appointment date" in p
+    assert "רישיון זמני לישיבת ביקור" in ai.PROMPTS["detectAlign"] and "רישיון זמני לישיבת ביקור" in ai.PROMPTS["readDoc"]

@@ -550,7 +550,7 @@ provideBridge({
   newId:()=>uid(),
   fileForStorage:(f?: any)=>fileForStorage(f),
   uploadWorkerFile:(body?: any,onProgress?: any)=>uploadWorkerFile({...body,...gsAuth()},onProgress),
-  addDocs(wid?: any,docs?: any){ const w=workers.find((x?: any)=>x.id===wid); if(w&&docs.length){ w.docs=[...(w.docs||[]),...docs]; if(docs.some((d?: any)=>d.type==='contract')) delete w.contractUploadFailed; autoSave(); render(); } },
+  addDocs(wid?: any,docs?: any){ const w=workers.find((x?: any)=>x.id===wid); if(w&&docs.length){ w.docs=[...(w.docs||[]),...docs]; if(docs.some((d?: any)=>d.type==='contract')) delete w.contractUploadFailed; if(docs.some((d?: any)=>d.type==='visa')) delete w.visaUploadFailed; autoSave(); render(); } },
   reportError:(msg?: any,where?: any)=>reportError(msg,where,''),
   hoursInfo(id?: any){
     const w=workers.find((x?: any)=>x.id===id); if(!w) return null;

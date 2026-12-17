@@ -14,6 +14,7 @@ import { renderWorkerUploadProgress } from './worker-window';
 import { render } from './render';
 import { renderWorkersPage } from './workers';
 import { imagesToPdf } from '../../scan/pdf';
+import { visaDateIso } from '../../scan-process/visa';
 import { showToast } from '../toast';
 import { bridge } from '../bridge';
 Object.defineProperties(window, {
@@ -46,6 +47,37 @@ async function saveScanContract(w?: any,pages?: any[]){
   }
 }
 
+// The visa pages of a scan (docs/scan.md → Visas), saved to the worker's documents as one PDF of type "visa"
+// whose expiry is the visa's valid-until date (YYYY-MM-DD) — the documents' reminders (WORKER_DOC_WARN_DAYS) then
+// warn before it ends, and a newer visa replaces the older one's warning; one that says it is not a work permit
+// carries workAllowed: false. After the worker is saved, with one retry,
+// like the contract. Nothing of the visa goes into the worker record. A failure is a toast and an Admin → Errors
+// entry and marks the worker (visaUploadFailed: the red "Visa not saved" notice, action Add document) until a visa
+// document is added.
+async function saveScanVisa(w?: any,pages?: any[]){
+  try{
+    const visa=(pages!.find((p?: any)=>p&&p.visa&&typeof p.visa==='object')||{}).visa||{};
+    const pdf=await imagesToPdf(pages!.map((p?: any)=>({b64:p.b64,mediaType:p.mediaType})));
+    const fileName='Visa '+(w.name||'').trim()+'.pdf';
+    const send=()=>uploadWorkerFile({action:'saveWorkerFile',workerId:w.id,fileBase64:pdf,fileName,mimeType:'application/pdf'},()=>{});
+    let r=await send().catch(()=>null);
+    if(!r||!r.ok) r=await send().catch(()=>null);
+    if(!r||!r.ok) throw new Error((r&&r.error)||'network error');
+    const expiry=visaDateIso(visa.validUntil);
+    const doc: any={id:'d'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),type:'visa',name:fileName,fileId:r.id,mediaType:'application/pdf',uploadedAt:new Date().toISOString(),expiry};
+    // a document that says it is not a work permit (the paper temporary licence): kept on the document, not the worker
+    if(visa.workAllowed===false) doc.workAllowed=false;
+    bridge().addDocs(w.id,[doc]); // clears visaUploadFailed
+    showToast(expiry?tr('The visa (valid until {0}) was added to the documents of {1}',{0:String(visa.validUntil),1:w.name||''})
+      :tr('The visa was added to the documents of {0} — its end date was not read, set it by hand',{0:w.name||''}));
+  }catch(e: any){
+    showToast(tr('The visa could not be saved: {0} — add it from Add document',{0:(e&&e.message)||String(e)}),5000);
+    reportError('saveScanVisa: '+((e&&e.message)||e),'saveScanVisa','');
+    const live=workers.find((x?: any)=>x.id===w.id);
+    if(live){ live.visaUploadFailed=true; autoSave(); render(); renderWorkersPage(); }
+  }
+}
+
 // The signature for Form 101 is drawn in the worker window (the shared
 // SignaturePad, src/manager/WorkerEditor.tsx); its save hands the PNG over in
 // window.__wCapturedSigPng before the upload, and aiFillForm101 reads it here.
@@ -65,7 +97,8 @@ async function legacyParts(w?: any){
 // (window.__wCapturedSigPng), read into locals before the first await and cleared at the end; the worker window shows
 // the upload progress. A part the scan did not bring (no extra pages, no signature) is kept as stored. Nothing is
 // built: the Form 101 is built on request from the worker record and these files (documents plan N4). The scan's
-// contract pages go to the worker's documents (saveScanContract). → true when saved (or nothing new to save).
+// contract pages go to the worker's documents (saveScanContract), its visa pages as the worker's visa (saveScanVisa).
+// → true when saved (or nothing new to save).
 async function aiFillForm101(isId?: any,workerId?: any){
   const liveSig=getSignaturePng();
   const liveOthers: any[]=Array.isArray(window.__aiPacketOtherPages)?window.__aiPacketOtherPages:[];
@@ -81,7 +114,9 @@ async function aiFillForm101(isId?: any,workerId?: any){
     liveWorker().docType=isId?'israeli_id':'passport';
     // The contract pages of this scan go to the worker's documents as one PDF (saveScanContract), not to its pages.
     const contractPages=liveOthers.filter((p?: any)=>p&&p.contract);
-    let others=liveOthers.filter((p?: any)=>p&&!p.contract);
+    // The visa pages of this scan: the worker's visa document (saveScanVisa), not their pages.
+    const visaPages=liveOthers.filter((p?: any)=>p&&p.visa);
+    let others=liveOthers.filter((p?: any)=>p&&!p.contract&&!p.visa);
     let front=liveScan?{b64:liveScan.b64,mediaType:liveScan.mediaType,kind:(liveScan as any).kind}:null;
     let sigPng=liveSig;
     let w=liveWorker();
@@ -107,6 +142,7 @@ async function aiFillForm101(isId?: any,workerId?: any){
     // The rescan target is cleared only by the save it was for.
     if(window.__aiRescanWorkerId===rescanId) window.__aiRescanWorkerId=null;
     if(contractPages.length) void saveScanContract(w,contractPages);
+    if(visaPages.length) void saveScanVisa(w||liveWorker(),visaPages);
     return true;
   }catch(err: any){
     console.error(err);

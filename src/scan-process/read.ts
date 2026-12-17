@@ -6,6 +6,9 @@
 //      (the ספח in two halves) start too, in the background.
 //   3. The pages are merged strictly in page order (merge.ts): the first page read as an
 //      ID card or passport is the primary, every later one only fills what it lacks.
+//   A visa page (kind `visa`, or a page the full read calls a visa) is read on its own (readVisa, started as soon
+//   as the page is upright, beside the others) and never merged into the record: its reads make the scan's visa
+//   (visa.ts mergeVisa) — a scan of a visa alone gives the visa with no record (docs/scan.md → Visas).
 // Independent requests start at once and the code waits only where a step needs a result
 // (docs/backend.md → Parallel AI calls); sending them in parallel changes the time, never
 // the number of AI calls. Every read is kept by the page's image (cache): a scan read
@@ -13,6 +16,7 @@
 import type { HeFields } from '../scan/Scanner';
 import { tr } from '@/lib/i18n';
 import { extraReadWanted, initPrimary, isNonIdKind, mergePage } from './merge';
+import { mergeVisa } from './visa';
 import { verifyDigitFields, verifyIdChecksum } from './verify';
 import type { Box, Img, Job, Rec, Verifier } from './types';
 
@@ -27,12 +31,15 @@ export type OutPage = Img & {
   /** a page the AI calls a contract that reads as no ID page: the worker's contract */
   contract: boolean;
 };
-export type ReadResult = { record: Rec | null; pages: OutPage[] };
+/** visa: the visa pages' reads as one (visa.ts mergeVisa), null with no visa page or none read */
+export type ReadResult = { record: Rec | null; pages: OutPage[]; visa: Rec | null };
 export type Deps = {
   readDoc: (img: Img) => Promise<Rec | null>;
   extraPageReader: (kind: string | null) => ((img: Img) => Promise<Rec | null>) | null;
   verifierFor: (img: Img) => Verifier;
   verifyOneFor: (img: Img) => (box: Box, kind: Job['kind']) => Promise<string | null>;
+  /** a visa page's read (aiReadVisa, its zoomed re-reads); none: a visa page is kept unread */
+  readVisa?: (img: Img) => Promise<Rec | null>;
   /** Haiku's kind and turn of a page; the page turned upright. */
   detect: (img: Img) => Promise<{ kind: string | null; img: Img }>;
   /** progress: a text (translated) and a percentage */
@@ -73,7 +80,7 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
   const t0 = Date.now(), total = input.length;
   const tm = { primaryReadMs: 0, verifyMs: 0, extraWaitMs: 0 };
   const progress = deps.progress || (() => {});
-  if (!total) return { record: null, pages: [] };
+  if (!total) return { record: null, pages: [], visa: null };
 
   // 1. a page with no face and no kind: Haiku's turn and kind (all such pages at once)
   let turned = 0;
@@ -95,6 +102,15 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
     tm.verifyMs += Date.now() - vs;
     return v;
   }, v => !!v);
+  // a visa page's own read, started as soon as the page is upright (beside page 1's read and the others)
+  const visaRead = (img: Img): Promise<Rec | null> => (deps.readVisa ? cached(cache, img, 'visa', () => deps.readVisa!(img)) : Promise.resolve(null));
+  const visaReads = new Map<number, Promise<Rec | null>>();
+  prepared.forEach((q, i) => q.then(pg => {
+    if (pg.kind !== 'visa') return;
+    const r = visaRead({ b64: pg.b64, mediaType: pg.mediaType });
+    r.catch(() => {});
+    visaReads.set(i, r);
+  }, () => {}));
   const extraRead = (img: Img, kind: string | null) => {
     const rd = deps.extraPageReader(kind);
     return rd ? cached(cache, img, 'extra:' + (kind === 'id_front' ? 'front' : 'sefach'), () => rd(img)) : Promise.resolve(null);
@@ -109,7 +125,7 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
   const extraReads = new Map<number, Promise<Rec | null>>();
   const prefetchFrom = (start: number, p: Rec) => {
     for (let j = start; j < pages.length; j++) {
-      if (!extraReadWanted(p, pages[j].kind) || extraReads.has(j) || !deps.extraPageReader(pages[j].kind)) continue;
+      if (pages[j].kind === 'visa' || !extraReadWanted(p, pages[j].kind) || extraReads.has(j) || !deps.extraPageReader(pages[j].kind)) continue;
       extraReads.set(j, extraRead(pages[j], pages[j].kind));
     }
   };
@@ -118,10 +134,18 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
   // 3. in page order
   let record: Rec | null = null;
   const out: OutPage[] = [];
+  const visas: (Rec | null)[] = [];
   const readPct = (i: number) => Math.round(40 + 50 * (i + 1) / pages.length);
   for (let i = 0; i < pages.length; i++) {
-    const it: Img = { b64: pages[i].b64, mediaType: pages[i].mediaType }, kind = pages[i].kind;
-    let read: Rec | null = null;
+    const it: Img = { b64: pages[i].b64, mediaType: pages[i].mediaType };
+    let kind = pages[i].kind, read: Rec | null = null;
+    if (kind === 'visa') {
+      progress(tr('Reading the visa… (page {0} of {1})', { 0: i + 1, 1: total }), Math.max(60, readPct(i) - 10));
+      read = await (visaReads.get(i) || visaRead(it)).catch(() => null);
+      visas.push(read);
+      out.push({ ...it, kind, read, primary: false, contract: false });
+      continue;
+    }
     if (!record && !isNonIdKind(kind)) {
       progress(tr('Reading the document… (page {0} of {1})', { 0: i + 1, 1: total }), Math.max(45, readPct(i) - 30));
       try {
@@ -129,6 +153,14 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
         // a page the scanner took for an ID card or passport that the AI read as something else: said in Admin → Errors
         // (the answer's type and fields' names only — no value)
         if (!isDoc(p) && (kind === 'passport' || kind === 'id_front')) warnNotDoc(kind, p);
+        // the full read says it is a visa (the printed visa page has a portrait: taken for a passport): read as one
+        if (p && p.type === 'visa' && deps.readVisa) {
+          kind = 'visa';
+          read = await visaRead(it).catch(() => null);
+          visas.push(read);
+          out.push({ ...it, kind, read, primary: false, contract: false });
+          continue;
+        }
         if (isDoc(p)) {
           prefetchFrom(i + 1, p);
           if (p.fieldBoxes) progress(tr('Checking the digits again… (page {0} of {1})', { 0: i + 1, 1: total }), Math.max(55, readPct(i) - 20));
@@ -151,7 +183,8 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
     out.push({ ...it, kind, read, primary: false, contract: kind === 'contract' && !idLike });
   }
   progress(tr('All pages read'), 100);
-  deps.timing?.(Date.now() - t0, { pages: total, kinds: pages.map(x => x.kind || '?'), ...tm,
-    docType: (record && record.type) || '', ...(record ? {} : { aborted: 'no-document' }) });
-  return { record, pages: out };
+  const visa = mergeVisa(visas);
+  deps.timing?.(Date.now() - t0, { pages: total, kinds: out.map(x => x.kind || '?'), ...tm,
+    docType: (record && record.type) || '', ...(visa ? { visa: true } : {}), ...(record || visa ? {} : { aborted: 'no-document' }) });
+  return { record, pages: out, visa };
 }

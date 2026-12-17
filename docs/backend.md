@@ -78,7 +78,7 @@ It returns:
 - `logBatch` / `logError` / `logTiming` → `errors` / `timings` documents (max 60 per batch, fields clipped); before the Firebase sign-in → `{ok:false, skipped:true}`.
 - Any other action before the sign-in → the session-expired error.
 - Users and firms (`listTenants, setTenantActive, deleteTenant, createUser, updateTenant, loadTenantProfile, listUsers, createTenantUser, updateUser, resetUserPassword, deleteUser, checkWorkerDoc, updateMyName, updateMyLanguage, updateMyTheme, listTemplates, saveTemplate, deleteTemplate`) → `users_admin` with the ID token.
-- The AI actions (`aiReadDoc, aiReadSefach, aiDetectAlign, aiVerifyField, aiVerifyFields, aiReadHoursTable, aiFindField`) → `ai_read`.
+- The AI actions (`aiReadDoc, aiReadSefach, aiReadVisa, aiDetectAlign, aiVerifyField, aiVerifyFields, aiReadHoursTable, aiFindField`) → `ai_read`.
 - `loadWorkerPages` / `loadWorkerAssets` / `deleteWorkerDoc` → `users_admin` for `tenants/…` ids. Any other id: delete answers `{ok:true}` (nothing of ours to delete), a load answers "File not found".
 - `resetLogs` — super-admin only: deletes every `errors` and `timings` document (all firms, all periods; batches of 400) → `{ok, errors, timings}` (the counts).
 - `loadErrors` / `loadTimings` — super-admin only, newest first. With `from` / `to` (ISO times; the panes' period picker) only that period, up to 2000 errors / 5000 timings; without them the newest 100 / 500.
@@ -168,6 +168,7 @@ The seven AI actions: the Anthropic request for each, the reply handling and the
 | Action | Model | `max_tokens` | Returns |
 |---|---|---|---|
 | `aiReadDoc` | `ANTHROPIC_MODEL` | 8000 | passport or Israeli ID fields, `fieldBoxes`, `children`, `spouse`; `latinSurname` / `latinGiven` and `mrzName` for the name cross-check; `mrzLine2` (passports only — an Israeli ID card has no MRZ): `_expiry_from_mrz` takes the passport number, the birth date and the expiry from it, each only when its own ICAO check digit is right (`passportNoFromMrz`, `dobFromMrz`, `expiryFromMrz`), and drops that field's box (no zoomed re-read), so a misread printed number or the issue date printed next to the expiry can't be taken; `issueDate` (any document): without an MRZ expiry, `_check_dates` swaps an expiry on or before the issue date back (`datesSwapped`, the expiry box dropped) and marks an expiry less than a year after the issue date for checking (`__uncertain`); an Israeli passport comes back as `israeli_id` (Hebrew names, `idNo`, `passportNo`); system prompt cached |
+| `aiReadVisa` | `ANTHROPIC_MODEL` | 1500 | a visa page — the printed A4 "Visa" page or a sticker in a passport (prompt `readVisa`, cached): `type:'visa'`, the holder's Latin names, `passportNo` as printed, `nationality`, `visaNo`, `visaType`, `category`, `issueDate`, `validFrom`, `validUntil`, `dob`, `workAllowed` (kept only as true / false / null), `mrzLine2`, `fieldBoxes`; a sticker's zone line 2 checked (`_visa_from_mrz`, the same check digit as a passport's): a printed visa number that begins with the zone's nine kept (`visaNoChecked`), a short or missing one replaced by them; `validUntil` and a full `dob` from the zone when their check digits are right. Not in `SUPPLIER_AI` ([scan.md](scan.md) → Visas) |
 | `aiReadSefach` | `ANTHROPIC_MODEL` | 3000 | an extra Israeli page: address, house number, city, marital status, sex, spouse, children, idNo and the holder's given / surname (cross-checks), `fieldBoxes` of address / house number / city; `part` `holder` / `family` (prompt `readSefachPart`) asks for only the holder's fields or only spouse + children — the same cached prompt, a different closing line |
 | `aiDetectAlign` | `ANTHROPIC_ALIGN_MODEL` | 400 | `{kind, rotate (0/90/180/270)}` — no corners since S1 (the corner model gives them, docs/scan-plan.md) |
 | `aiVerifyField` | `ANTHROPIC_MODEL` | 50 | one zoomed field (`digits9`, `date`, `passportNo`); empty when unreadable |
@@ -190,7 +191,7 @@ How a feature that sends several AI requests is built, on both ends. Follow it f
 | Where | Sent in parallel |
 |---|---|
 | the scan window (`src/scan/`) | `aiDetectAlign` for every page the lab's page posts |
-| the scan process (`readPages`, `src/scan-process/read.ts`) | `aiDetectAlign` for every page with no face and no kind; page 1's `aiReadDoc` as soon as it is upright; the following pages' `aiReadSefach` (two halves each, `prefetchFrom`) while page 1's digits are re-checked; the zoom batches (`aiVerifyFields`), one per page |
+| the scan process (`readPages`, `src/scan-process/read.ts`) | `aiDetectAlign` for every page with no face and no kind; every visa page's `aiReadVisa` as soon as it is upright; page 1's `aiReadDoc` as soon as it is upright; the following pages' `aiReadSefach` (two halves each, `prefetchFrom`) while page 1's digits are re-checked; the zoom batches (`aiVerifyFields`), one per page |
 | `findScanFields` (`src/manager/page/worker-window.ts`) | one `aiVerifyFields` zoom batch per page after the one `aiFindField` |
 | hours import | `aiReadHoursTable` per page of every file |
 | uploads | `fileToUploadPages` / `fileForStorage` and `uploadWorkerFile` per file |

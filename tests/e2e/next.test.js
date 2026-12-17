@@ -533,7 +533,7 @@ async function scanner(browser) {
     return { chips: v.querySelectorAll('[data-testid=kind-chip]').length, on: on && on.dataset.kind, model: model && model.textContent,
       modelOn: !!v.querySelector('[data-testid=kind-chip][data-kind=id_front] [data-testid=kind-model]'), fix: !!v.querySelector('[data-testid=page-fix]'), del: !!v.querySelector('[data-testid=page-delete]'), keep: !!v.querySelector('[data-testid=page-keep]'), img: !!v.querySelector('img[data-testid=page-view-img]') };
   }, cam);
-  ok(view && view.chips === 6 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img, 'scanner: a photo\'s type opens the page large — six type chips, the model\'s answer marked 97%, Fix corners, Delete, Looks good ' + JSON.stringify(view));
+  ok(view && view.chips === 7 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img, 'scanner: a photo\'s type opens the page large — seven type chips (the visa too), the model\'s answer marked 97%, Fix corners, Delete, Looks good ' + JSON.stringify(view));
   await p.screenshot({ path: path.join(OUT, 'scanner-page.png') });
   await press(cam + ' [data-testid=kind-chip][data-kind=sefach]');
   const picked = async () => await p.locator(cam + ' [data-testid=kind-chip][data-kind=sefach]').getAttribute('data-state') === 'on' && /Appendix/.test(await p.locator(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-kind]').innerText());

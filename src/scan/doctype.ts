@@ -1,20 +1,21 @@
 // The document type (docs/scan.md → The scan window → Page kinds): as soon as the server has
 // cut a page, Haiku (aiDetectAlign — kind and turn, no corners) says what it is — the
-// ID card's front or back, the ספח, a passport, a contract, anything else — and how far
+// ID card's front or back, the ספח, a passport, a visa, a contract, anything else — and how far
 // a page with no face on it must turn; a page set upright by its face keeps that turn.
 import { API_URL } from '@/manager/data/api';
 import { gsAuth } from '@/manager/data/session';
 
-// The one list of the kinds, in the document type model's output order: src/scan/engine/doctypes.ts.
-export { DOCTYPES, DOCTYPE_LABELS, type Doctype } from './engine/doctypes';
-import { DOCTYPES, type Doctype } from './engine/doctypes';
+// The one list of the kinds (the model's in its output order, DOCTYPES; every page kind, PAGE_KINDS — a visa
+// too, which only Haiku or a person gives): src/scan/engine/doctypes.ts.
+export { DOCTYPES, DOCTYPE_LABELS, PAGE_KINDS, type Doctype } from './engine/doctypes';
+import { PAGE_KINDS, type Doctype } from './engine/doctypes';
 
 export async function detectDoctype(b64: string, mediaType: string): Promise<{ kind: Doctype | null; rotate: number }> {
   try {
     const resp = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'aiDetectAlign', ...gsAuth(), image: b64, mediaType }) });
     const json = await resp.json();
     const a = json && json.ok && json.align;
-    const kind = a && (DOCTYPES as readonly string[]).includes(a.kind) ? (a.kind as Doctype) : null;
+    const kind = a && (PAGE_KINDS as readonly string[]).includes(a.kind) ? (a.kind as Doctype) : null;
     const rotate = a && [90, 180, 270].includes(a.rotate) ? a.rotate : 0;
     return { kind, rotate };
   } catch {

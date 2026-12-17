@@ -1,6 +1,6 @@
 """AI document reading (the ai_read function).
 
-The actions aiReadDoc, aiReadSefach, aiDetectAlign, aiVerifyField,
+The actions aiReadDoc, aiReadSefach, aiReadVisa, aiDetectAlign, aiVerifyField,
 aiVerifyFields, aiReadHoursTable and aiFindField: the Anthropic request for each, and the
 reply handling and result shape the app's scan code expects. The prompt
 texts are in ai_prompts.json — edit them there. tests/auth/test_ai.py checks
@@ -23,7 +23,7 @@ ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 DEFAULT_MODEL = "claude-sonnet-5"
 DEFAULT_ALIGN_MODEL = "claude-haiku-4-5-20251001"
 
-ACTIONS = ("aiReadDoc", "aiReadSefach", "aiDetectAlign", "aiVerifyField", "aiVerifyFields", "aiReadHoursTable", "aiFindField")
+ACTIONS = ("aiReadDoc", "aiReadSefach", "aiReadVisa", "aiDetectAlign", "aiVerifyField", "aiVerifyFields", "aiReadHoursTable", "aiFindField")
 
 # aiFindField: at most this many page photos per request.
 FIND_MAX_PAGES = 4
@@ -87,6 +87,13 @@ def build_request(action, body, model, align_model):
             {"type": "text", "text": PROMPTS["readSefach"], "cache_control": {"type": "ephemeral"}},
             _image(body),
             {"type": "text", "text": part or "Read this and return the JSON object only."}]}]}, cached
+    if action == "aiReadVisa":
+        # A visa page (the printed A4 "Visa" page or a sticker in a passport): its holder, numbers and dates;
+        # a short answer.
+        return {"model": model, "max_tokens": 1500, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": PROMPTS["readVisa"], "cache_control": {"type": "ephemeral"}},
+            _image(body),
+            {"type": "text", "text": "Read this visa and return the JSON object only."}]}]}, cached
     if action == "aiDetectAlign":
         return {"model": align_model, "max_tokens": 400, "messages": [{"role": "user", "content": [
             {"type": "text", "text": PROMPTS["detectAlign"]}, _image(body),
@@ -244,6 +251,44 @@ def _expiry_from_mrz(parsed):
     return parsed
 
 
+def _visa_from_mrz(parsed):
+    """A visa read made sure of: "workAllowed" only true, false or None (the document says neither), and from a
+    sticker's machine-readable line 2 (ICAO 9303 part 7, MRV: characters 1-9 the visa's number, 10 its check digit;
+    14-19 the birth date, 20 its check digit; 22-27 the valid-until date, 28 its check digit), each part taken only
+    when its check digit is right — the same rule as a passport's (_expiry_from_mrz). The zone's number is the visa's
+    first nine characters (an Israeli visa prints 12 digits, 123-4567890-12; never the passport's): a printed number
+    that begins with it is kept as printed (visaNoChecked), a short one the zone's own nine replace, a longer one that
+    does not begin with it is left as read. A birth date with its month and day unknown (00) gives nothing. The
+    printed A4 page and the paper form have no such line. Always type "visa"."""
+    if not isinstance(parsed, dict):
+        return parsed
+    parsed["type"] = "visa"
+    work = parsed.get("workAllowed")
+    if isinstance(work, str):
+        work = {"true": True, "false": False}.get(work.strip().lower())
+    parsed["workAllowed"] = work if isinstance(work, bool) else None
+    line = re.sub(r"\s", "", str(parsed.get("mrzLine2") or "")).upper()
+    if len(line) < 28:
+        return parsed
+    number = _mrz_part(line, 0, 9)
+    if number and number.strip("<") and "<" not in number.strip("<"):
+        number = number.strip("<")
+        printed = re.sub(r"[^A-Z0-9]", "", str(parsed.get("visaNo") or "").upper())
+        if len(printed) > len(number) and printed.startswith(number):
+            parsed["visaNoChecked"] = True
+            if isinstance(parsed.get("fieldBoxes"), dict):
+                parsed["fieldBoxes"].pop("visaNo", None)
+        elif len(printed) <= len(number):
+            _from_mrz(parsed, "visaNo", number)
+    dob = _mrz_date(_mrz_part(line, 13, 19), lambda yy: 19 if yy > datetime.date.today().year % 100 else 20)
+    if dob:
+        _from_mrz(parsed, "dob", dob)
+    until = _mrz_date(_mrz_part(line, 21, 27), lambda yy: 20)
+    if until:
+        _from_mrz(parsed, "validUntil", until)
+    return parsed
+
+
 def _ddmmyyyy(v):
     m = re.fullmatch(r"\s*(\d{1,2})[/.](\d{1,2})[/.](\d{4})\s*", str(v or ""))
     if not m:
@@ -328,6 +373,8 @@ def parse_reply(action, status, raw):
         return {"ok": True, "entries": entries if isinstance(entries, list) else []}
     if action == "aiReadDoc":
         parsed = _check_dates(_expiry_from_mrz(parsed))
+    if action == "aiReadVisa":
+        parsed = _visa_from_mrz(parsed)
     return {"ok": True, "parsed": parsed}
 
 

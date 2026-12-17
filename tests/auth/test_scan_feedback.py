@@ -196,6 +196,27 @@ def test_the_passport_zone_readers_shadow_is_kept_and_counted_against_the_ai():
     assert "mrzShadow" not in d and feedback.mrz_counts(d) == {}
 
 
+def test_a_visa_page_is_a_page_kind_and_its_zone_shadow_is_kept():
+    # docs/scan.md → Visas: a page typed visa (by Haiku, or picked) is an example like any other; the document type
+    # model is not waited for on visas (not one of its classes yet)
+    e, why = feedback.check({"source": "page", "doctypeModel": "passport", "doctypeFixed": "visa", "pageImage": JPG, "doctypeConfirmed": True})
+    assert why is None and e["doctypeFixed"] == "visa" and e["doctypeConfirmed"] and e["pageImage"]
+    assert "visa" in feedback.DOCTYPES and "visa" not in feedback.DOCTYPES_TRAINED
+    assert feedback.doctype_counts({"doctypesSince": {"visa": 3}})["visa"] == 3
+    full = {k: feedback.DOCTYPE_AT for k in feedback.DOCTYPES_TRAINED}
+    assert feedback.doctypes_due({"doctypesSince": full})   # no visa copies: still due
+    # a visa page in a full document keeps its kind; the visa zone reader's answer is kept beside it, cleaned
+    zone = {"lines": ["V<ISRTESFAY<<SAMPLE" + "<" * 25, "x" * 80, "third"], "visa": True, "visaNo": "B10123456", "validUntil": "31/12/2027",
+            "docGiven": "SAMPLE", "allChecks": True, "docId": "no"}
+    d, _ = feedback.check_document(doc(pages=[{"b64": DOC_JPG, "doctype": "passport", "primary": True}, {"b64": DOC_JPG, "doctype": "visa"}], visaShadow=zone))
+    assert d["pages"][1]["doctype"] == "visa"
+    v = d["visaShadow"]
+    assert len(v["lines"]) == 2 and len(v["lines"][1]) == 60 and v["visaNo"] == "B10123456" and v["validUntil"] == "31/12/2027" and "docId" not in v
+    assert feedback.document_record(d, "t1", "now", "x", ["p1", "p2"])["visaShadow"] == v
+    d, _ = feedback.check_document(doc(visaShadow="nope"))
+    assert "visaShadow" not in d
+
+
 def test_the_hebrew_field_readers_shadow_is_kept_and_counted_against_the_ai():
     he = {"layout": "new", "idOk": True, "docSurname": "כהן", "docGiven": "דוד", "docId": "123456782",
           "docDob": "01/02/1990", "docExpiry": "", "bogus": "no"}

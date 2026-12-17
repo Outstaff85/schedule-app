@@ -27,7 +27,7 @@ import { Plate } from '@/components/shared/plate';
 import { Spinner } from '@/components/ui/spinner';
 import { Window } from '@/components/shared/window';
 import { loadFirestoreBackend } from '@/manager/data/api';
-import { DOCTYPES, detectDoctype, pageCopy, type Doctype } from './doctype';
+import { PAGE_KINDS, detectDoctype, pageCopy, type Doctype } from './doctype';
 import { attemptFolders, doctypeMode, scanAttempts, scanSessionId, sendFeedback, type DoctypeMode, type Example } from './server';
 import { loadBatches, saveBatches } from './store';
 import { engineStatusText } from './status-text';
@@ -120,7 +120,7 @@ function engineLine(s: ScanSession, st: EngineStatus): string {
   return engineStatusText(st, false);
 }
 
-const isDoctype = (k: unknown): k is Doctype => (DOCTYPES as readonly unknown[]).includes(k);
+const isDoctype = (k: unknown): k is Doctype => (PAGE_KINDS as readonly unknown[]).includes(k);
 const batchOf = (p: ShotPage): { key: string; source: Batch['source'] } =>
   (p.record.shot > 0 ? { key: 's' + p.record.batch, source: 'camera' } : { key: 'f' + p.record.batch, source: 'file' });
 
