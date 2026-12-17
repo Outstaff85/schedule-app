@@ -88,6 +88,18 @@ await run('localStorage holds one period per kind; the per-period keys of earlie
   return keys.join(', ');
 });
 
+await run('going back to a held period with nothing new makes it the stored one again (the last period loaded is kept)', () => {
+  M.dropLogs();
+  M.foldLog('errors', '30d', FROM, null, [err('a', '2026-12-01T10:00:00.000Z')], null);
+  M.foldLog('errors', 'm:2026-11', '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', [err('b', '2026-11-03T10:00:00.000Z')], null);
+  assert.equal(realParse(ls.getItem(KEY)).period, 'm:2026-11');
+  const held = M.heldLog('errors', '30d');
+  const back = M.foldLog('errors', '30d', FROM, null, [err('a', '2026-12-01T10:00:00.000Z')], M.logReadSince('errors', '30d', false));
+  assert.equal(back, held, 'nothing new: the same set');
+  const stored = realParse(ls.getItem(KEY));
+  assert.equal(stored.period, '30d'); assert.deepEqual(stored.rows.map(r => r.id), ['a']);
+});
+
 await run('the stored period is parsed once, then handed out from memory (the same array)', () => {
   M.dropLogs();
   ls.setItem(KEY, JSON.stringify({ period: '30d', complete: true, rows: [err('a', '2026-12-01T10:00:00.000Z')] }));

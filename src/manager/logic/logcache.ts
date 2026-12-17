@@ -71,6 +71,15 @@ export function heldLog(kind: LogKind, period: string): LogSet | null {
 export function keepLog(kind: LogKind, period: string, rows: LogRow[], complete: boolean): LogSet {
   const set: LogSet = { period, rows, complete };
   mem.set(memKey(kind, period), set);
+  storeLog(kind, set);
+  return set;
+}
+/** The period of each kind last written to localStorage in this visit (unknown at first: written then). */
+const storedPeriod = new Map<LogKind, string>();
+/** Writes a set as the kind's one stored period (cut to LOG_STORE_MAX). */
+function storeLog(kind: LogKind, set: LogSet): void {
+  const { period, rows, complete } = set;
+  storedPeriod.set(kind, period);
   const cut = rows.length > LOG_STORE_MAX;
   try {
     // the per-period keys of earlier versions (adminCache_errors:<period>) go
@@ -78,7 +87,6 @@ export function keepLog(kind: LogKind, period: string, rows: LogRow[], complete:
   } catch { /* none */ }
   try { localStorage.setItem(storeKey(kind), JSON.stringify({ period, complete: complete && !cut, rows: cut ? rows.slice(0, LOG_STORE_MAX) : rows })); }
   catch { try { localStorage.removeItem(storeKey(kind)); } catch { /* none */ } }
-  return set;
 }
 /** What to ask the server for a period: `since` (incremental) when a complete set is held, else the whole period. */
 export function logReadSince(kind: LogKind, period: string, full: boolean): string | null {
@@ -98,12 +106,17 @@ export function foldLog(kind: LogKind, period: string, from: string, to: string 
   if (!since || fresh.length >= max) return keepLog(kind, period, mergeLogRows([], fresh, from, to, max), true);
   const rows = mergeLogRows(h!.rows, fresh, from, to, max);
   // nothing new and nothing slid out: the same array (React and the snapshot keep their memo)
-  if (rows.length === h!.rows.length && rows.every((r, i) => r === h!.rows[i])) return h!;
+  // (the stored period still becomes this one: the last period loaded is the one kept on the device)
+  if (rows.length === h!.rows.length && rows.every((r, i) => r === h!.rows[i])) {
+    if (storedPeriod.get(kind) !== period) storeLog(kind, h!);
+    return h!;
+  }
   return keepLog(kind, period, rows, h!.complete);
 }
 /** Every kept period dropped (Reset, sign-out): memory and localStorage, the earlier versions' keys too. */
 export function dropLogs(): void {
   mem.clear();
+  storedPeriod.clear();
   try {
     Object.keys(localStorage).filter(k => k.startsWith(ADMIN_CACHE_PREFIX + 'errors') || k.startsWith(ADMIN_CACHE_PREFIX + 'timings') || k.startsWith(ADMIN_CACHE_PREFIX + 'log_'))
       .forEach(k => localStorage.removeItem(k));

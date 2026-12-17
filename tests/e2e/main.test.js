@@ -3730,7 +3730,7 @@ let fsSeen = 0;
     // the worker card's Export hours → PDF: the same, the window opened before the month's punches are read
     await p.evaluate(async () => {
       ManagerBridge.ensurePeriod = window.__keepEnsure; window.__opens = 0;
-      openHoursExportModal('w1');
+      ManagerBridge.openHoursExport('w1');
       await T.until(() => document.querySelector('[data-testid=hours-export-pdf]'), 5000);
     });
     popP = p.waitForEvent('popup', {timeout: 10000}).catch(() => null);
@@ -5629,7 +5629,7 @@ let fsSeen = 0;
     const m1 = back(1), m2 = back(2), delays = {[m1]: 1200, [m2]: 4000};
     const slowLoad = async r => { let b = {}; try { b = JSON.parse(r.request().postData() || '{}'); } catch (e) {}
       if (b.action === 'load' && delays[b.month]) await sleep(delays[b.month]);
-      return r.continue().catch(() => {}); };
+      return r.fallback().catch(() => {}); };
     await p.route(/cloudfunctions\.net\/hours$/, slowLoad);
     const prev = '[data-testid="hours-review"] button[aria-label="Previous month"]';
     const hrvState = () => p.evaluate(() => { const h = document.querySelector('[data-testid="hours-review"]');
