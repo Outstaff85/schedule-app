@@ -4663,14 +4663,15 @@ let fsSeen = 0;
     await setTenantsActive([t3], true);
     const on = (__firmsCache.find(t => t.tenantId === t3) || {}).active !== false;
     // a delete out of time answers {ok, left} (its files still there, its records kept) and is sent again while `left`
-    // goes down; one that stops going down is left (a toast), the firm still listed
+    // goes down; one that stops going down is left (a toast), the firm still listed. Only the page's calls (API_URL) are
+    // counted: the data layer's own request to users_admin goes through window.fetch too
     const f = window.fetch, sent = [];
     const answer = left => new Response(JSON.stringify({ok: true, left, removed: {files: 1}}), {headers: {'Content-Type': 'application/json'}});
-    window.fetch = (u, o) => { if (o && /deleteTenant/.test(o.body)) { sent.push(1); if (sent.length <= 2) return Promise.resolve(answer(5)); } return f(u, o); };
+    window.fetch = (u, o) => { if (String(u).startsWith('api://') && o && /deleteTenant/.test(o.body)) { sent.push(1); if (sent.length <= 2) return Promise.resolve(answer(5)); } return f(u, o); };
     try { await deleteTenantsNow([t3]); } finally { window.fetch = f; }
     const stuck = sent.length === 2 && __firmsCache.some(t => t.tenantId === t3) && !!row(t3);
     sent.length = 0;
-    window.fetch = (u, o) => { if (o && /deleteTenant/.test(o.body)) { sent.push(1); if (sent.length <= 2) return Promise.resolve(answer(sent.length === 1 ? 7 : 3)); } return f(u, o); };
+    window.fetch = (u, o) => { if (String(u).startsWith('api://') && o && /deleteTenant/.test(o.body)) { sent.push(1); if (sent.length <= 2) return Promise.resolve(answer(sent.length === 1 ? 7 : 3)); } return f(u, o); };
     try { await deleteTenantsNow([t3]); } finally { window.fetch = f; }
     return {off, on, stuck, rounds: sent.length, gone: !__firmsCache.some(t => t.tenantId === t3) && !row(t3)};
   });
