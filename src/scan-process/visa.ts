@@ -66,7 +66,8 @@ export function visaDateIso(v: unknown): string {
  *  on a scan of the visa alone (`alone`: no ID card or passport read) and only where the worker has none (owner,
  *  2026-12-17) — a passport's own expiry is never replaced, and a passport scanned later puts its own; it is the
  *  visa document's expiry anyway. A passport number that differs from the worker's passport (compared as letters and digits)
- *  frames the document number "check" (__scanCheck) — `mismatch` says both. An Israeli ID's number is never compared
+ *  replaces it — a newer visa may name a new passport (owner, 2026-12-17) — and frames the document number "check"
+ *  (__scanCheck); `mismatch` says both. An Israeli ID's number is never compared
  *  (a visa carries a passport's). `notWorkPermit`: the document says it is not a work permit (workAllowed false; the
  *  paper temporary licence) — the window says so. */
 export function visaWorkerFields(current: Rec, visa: Rec | null, alone = false): { fields: Rec; mismatch: { visa: string; worker: string } | null; notWorkPermit: boolean } {
@@ -82,7 +83,9 @@ export function visaWorkerFields(current: Rec, visa: Rec | null, alone = false):
   let mismatch: { visa: string; worker: string } | null = null;
   if (vp && !wp) { fields.docId = text(visa.passportNo).replace(/\s/g, '').toUpperCase(); fields.docType = 'passport'; }
   else if (vp && wp && current.docType === 'passport' && vp !== wp) {
+    // a newer visa may name a new passport: its number replaces the worker's, framed "check" (owner, 2026-12-17)
     mismatch = { visa: text(visa.passportNo), worker: text(current.docId) };
+    fields.docId = text(visa.passportNo).replace(/\s/g, '').toUpperCase();
     fields.__scanCheck = [...new Set([...(Array.isArray(current.__scanCheck) ? current.__scanCheck : []), 'docId'])];
   }
   return { fields, mismatch, notWorkPermit: visa.workAllowed === false };

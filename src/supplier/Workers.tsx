@@ -168,7 +168,7 @@ async function scanWorker(): Promise<Scan | null> {
   const v = visaWorkerFields(base, read.visa, !read.record);
   const f: Record<string, unknown> = { ...base, ...v.fields };
   const notes: string[] = [];
-  if (v.mismatch) notes.push(tr("The visa's passport number ({0}) is not the worker's passport ({1}) — check it", { 0: v.mismatch.visa, 1: v.mismatch.worker }));
+  if (v.mismatch) notes.push(tr("The visa's passport number ({0}) replaced the worker's ({1}) — check it", { 0: v.mismatch.visa, 1: v.mismatch.worker }));
   if (v.notWorkPermit) notes.push(tr('This document is not a work permit'));
   if (notes.length) toast.warning(notes.join(' · '), { duration: 6000 });
   const front = window.__aiScanImage;

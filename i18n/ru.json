@@ -2041,7 +2041,7 @@
   "The visa was added to the documents of {0} — its end date was not read, set it by hand": "Виза добавлена в документы работника {0} — дата окончания не прочитана, укажите её вручную",
   "The visa could not be saved: {0} — add it from Add document": "Не удалось сохранить визу: {0} — добавьте её через «Добавить документ»",
   "No ID card, passport or visa was found in the pages — add a photo of one": "На страницах не найдено удостоверение личности, паспорт или виза — добавьте фото одного из них",
-  "The visa's passport number ({0}) is not the worker's passport ({1}) — check it": "Номер паспорта в визе ({0}) не совпадает с паспортом работника ({1}) — проверьте",
+  "The visa's passport number ({0}) replaced the worker's ({1}) — check it": "Номер паспорта из визы ({0}) заменил номер работника ({1}) — проверьте",
   "Visa not saved": "Виза не сохранена",
   "The scanned visa could not be saved — add it from Add document": "Отсканированную визу не удалось сохранить — добавьте её через «Добавить документ»",
   "Reading the visa… (page {0} of {1})": "Чтение визы… (стр. {0} из {1})",

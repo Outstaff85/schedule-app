@@ -283,9 +283,9 @@ await run('visa: into the worker window — names only where empty, the passport
   // the same number written with a slash: no mark; empty names filled, a name kept
   let r = plain(SP.visaWorkerFields({ docType: 'passport', docId: '462890479', docGiven: 'YONAS', docSurname: '' }, { given: 'SAMPLE', surname: 'TESFAY', passportNo: '4628/90479' }));
   assert.deepEqual(r, { fields: { docSurname: 'TESFAY' }, mismatch: null, notWorkPermit: false });
-  // another number: the document number framed "check", the worker's number kept
+  // another number: the visa's replaces the worker's (a newer visa may name a new passport — owner, 2026-12-17), framed "check"
   r = plain(SP.visaWorkerFields({ docType: 'passport', docId: 'X0000000', __scanCheck: ['docDob'] }, { passportNo: '4628/90479' }));
-  assert.deepEqual(r, { fields: { __scanCheck: ['docDob', 'docId'] }, mismatch: { visa: '4628/90479', worker: 'X0000000' }, notWorkPermit: false });
+  assert.deepEqual(r, { fields: { docId: '4628/90479', __scanCheck: ['docDob', 'docId'] }, mismatch: { visa: '4628/90479', worker: 'X0000000' }, notWorkPermit: false });
   // no number yet: the visa's as printed, as a passport; an Israeli ID's number is never compared
   assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '' }, { passportNo: '4628/90479' })), { fields: { docId: '4628/90479', docType: 'passport' }, mismatch: null, notWorkPermit: false });
   // a new worker from a visa alone (owner, 2026-12-17): its names, number as printed, birth date, the zone's sex and

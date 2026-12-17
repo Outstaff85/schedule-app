@@ -2041,7 +2041,7 @@
   "The visa was added to the documents of {0} — its end date was not read, set it by hand": "הוויזה נוספה למסמכים של {0} — תאריך התפוגה שלה לא נקרא, הזינו אותו ידנית",
   "The visa could not be saved: {0} — add it from Add document": "לא ניתן לשמור את הוויזה: {0} — הוסיפו אותה דרך הוספת מסמך",
   "No ID card, passport or visa was found in the pages — add a photo of one": "לא נמצאו תעודת זהות, דרכון או ויזה בעמודים — הוסיפו צילום של אחד מהם",
-  "The visa's passport number ({0}) is not the worker's passport ({1}) — check it": "מספר הדרכון בוויזה ({0}) אינו הדרכון של העובד ({1}) — בדקו אותו",
+  "The visa's passport number ({0}) replaced the worker's ({1}) — check it": "מספר הדרכון בוויזה ({0}) החליף את של העובד ({1}) — בדקו אותו",
   "Visa not saved": "הוויזה לא נשמרה",
   "The scanned visa could not be saved — add it from Add document": "לא ניתן היה לשמור את הוויזה הסרוקה — הוסיפו אותה דרך הוספת מסמך",
   "Reading the visa… (page {0} of {1})": "קורא את הוויזה… (עמוד {0} מתוך {1})",
