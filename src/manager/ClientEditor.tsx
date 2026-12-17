@@ -186,7 +186,7 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
     : [c.object, c.address].filter(Boolean).join(' · ');
 
   return (
-    <div data-testid="client-editor" data-edit={editId || ''} className="grid gap-2">
+    <div data-testid="client-editor" data-edit={editId || ''} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
       <EditorHead color={c.color || 'var(--neutral)'} name={c.name || (editing ? tr('Edit client') : tr('New client'))}
         sub={<>{sub}{info.waiting ? <> <Badge variant="warn" data-testid="client-waiting-n">{tr('{0} waiting', { 0: info.waiting })}</Badge></> : null}</>}
         menu={editing ? [

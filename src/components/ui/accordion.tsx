@@ -25,11 +25,11 @@ function AccordionItem({ className, color, style, ...props }: React.ComponentPro
 
 function AccordionTrigger({ className, children, icon, summary, badge, ...props }: React.ComponentProps<typeof AccordionPrimitive.Trigger> & { icon?: React.ReactNode; summary?: React.ReactNode; badge?: React.ReactNode }) {
   return (
-    <AccordionPrimitive.Header className="flex">
+    <AccordionPrimitive.Header className="flex min-w-0">
       <AccordionPrimitive.Trigger
         data-slot="accordion-trigger"
         className={cn(
-          'group relative flex flex-1 cursor-pointer items-center gap-2.5 py-3 pl-4 pr-3 text-left outline-none transition-colors hover:bg-[rgba(var(--tint),.06)] focus-visible:outline-2 focus-visible:outline-[var(--uline-2)]',
+          'group relative flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-3 pl-4 pr-3 text-left outline-none transition-colors hover:bg-[rgba(var(--tint),.06)] focus-visible:outline-2 focus-visible:outline-[var(--uline-2)]',
           "data-[state=open]:after:absolute data-[state=open]:after:left-4 data-[state=open]:after:right-3 data-[state=open]:after:bottom-0 data-[state=open]:after:h-0.5 data-[state=open]:after:rounded-sm data-[state=open]:after:bg-[image:var(--uline)] data-[state=open]:after:bg-[length:300%_100%] data-[state=open]:after:opacity-70 data-[state=open]:after:content-[''] data-[state=open]:after:animate-[og-flow_2.4s_linear_infinite]",
           className,
         )}
