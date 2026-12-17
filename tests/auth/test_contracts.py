@@ -267,15 +267,54 @@ class Coll:
         return Doc(self.db, self.path + (id,))
 
     def stream(self):
-        return [Snap(p[-1], d) for p, d in list(self.db.data.items()) if p[:-1] == self.path]
+        return Query(self.db, self.path).stream()
+
+    def where(self, filter=None):
+        return Query(self.db, self.path).where(filter=filter)
 
     def add(self, d):
         self.db.data[self.path + (str(len(self.db.data)),)] = dict(d)
 
 
+def _field(d, path):
+    """A field by its dotted path (a field inside a map), as Firestore reads it: (found, value)."""
+    cur = d
+    for k in path.split("."):
+        if not isinstance(cur, dict) or k not in cur:
+            return False, None
+        cur = cur[k]
+    return True, cur
+
+
+_OPS = {"==": lambda a, b: type(a) is type(b) and a == b, "<": lambda a, b: type(a) is type(b) and a < b}
+
+
+class Query:
+    """A collection's query: the FieldFilters it was given (== and <, as Firestore runs them: a value of another type,
+    or a missing field, never matches), its rows in document-id order, as Firestore returns an equality query. Every
+    stream is written down in db.streams as (collection path, ((field, op, value), ...), rows read), so a test sees
+    what a read asked the store for and how many documents it read."""
+    def __init__(self, db, path, filters=()):
+        self.db, self.path, self.filters = db, path, tuple(filters)
+
+    def where(self, filter=None):
+        return Query(self.db, self.path, self.filters + ((filter.field_path, filter.op_string, filter.value),))
+
+    def stream(self):
+        rows = []
+        for p, d in sorted(list(self.db.data.items()), key=lambda kv: kv[0][-1]):
+            if p[:-1] != self.path:
+                continue
+            if all(f[0] and _OPS[op](v, val) for name, op, val in self.filters for f in [_field(d, name)] for v in [f[1]]):
+                rows.append(Snap(p[-1], d))
+        self.db.streams.append(("/".join(self.path), self.filters, len(rows)))
+        return rows
+
+
 class Db:
     def __init__(self):
         self.data = {}
+        self.streams = []  # every collection read: (path, filters, rows read) — Query.stream
 
     def collection(self, name):
         return Coll(self, (name,))

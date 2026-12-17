@@ -2055,5 +2055,6 @@
   "ID cards (front)": "תעודות זהות (חזית)",
   "ID cards (back)": "תעודות זהות (גב)",
   "Appendices (ספח)": "ספחים",
-  "{0} in all · {1} since the last training": "{0} בסך הכול · {1} מאז האימון האחרון"
+  "{0} in all · {1} since the last training": "{0} בסך הכול · {1} מאז האימון האחרון",
+  "Not every file of the firm could be deleted yet — delete it again": "לא כל הקבצים של החברה נמחקו עדיין — מחקו אותה שוב"
 }

@@ -396,9 +396,12 @@ def _worker(db, tenant, wid):
 
 
 def _current(db, tenant, wid):
-    """The worker's latest request that is not replaced or withdrawn: (id, dict) or (None, None)."""
+    """The worker's latest request that is not replaced or withdrawn: (id, dict) or (None, None). Only this worker's
+    requests are read (a query on workerId, its automatic single-field index), never the whole firm's."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
     best = (None, None)
-    for d in db.collection("tenants").document(tenant).collection("signRequests").stream():
+    col = db.collection("tenants").document(tenant).collection("signRequests")
+    for d in col.where(filter=FieldFilter("workerId", "==", wid)).stream():
         x = d.to_dict() or {}
         if x.get("workerId") != wid or x.get("status") in ("replaced", "withdrawn"):
             continue

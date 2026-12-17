@@ -1059,3 +1059,20 @@ def test_form101_is_dated_the_day_the_worker_was_added():
     assert signing.form101_date({"dateFixed": True, "signDate": "01/02/2026"}, w, "01/02/2026") == "01/02/2026"
     assert signing.form101_date({}, {}, "08/12/2026") == "08/12/2026"
     assert signing.created_il({"createdAt": "not a time"}) == ""
+
+
+def test_the_current_request_is_read_by_the_worker_alone_and_picked_as_before():
+    """perf review C18a: _current queries workerId, never the whole firm's signRequests; the same request wins."""
+    db = Db()
+    col = db.collection("tenants").document("t1").collection("signRequests")
+    for rid, x in {"r1": {"workerId": "w1", "status": "signed", "sentAt": "2026-01-01"},
+                   "r2": {"workerId": "w1", "status": "sent", "sentAt": "2026-03-01"},
+                   "r3": {"workerId": "w1", "status": "replaced", "sentAt": "2026-09-01"},
+                   "r4": {"workerId": "w2", "status": "sent", "sentAt": "2026-12-01"},
+                   "r5": {"workerId": "w1", "status": "withdrawn", "sentAt": "2026-10-01"}}.items():
+        col.document(rid).set(x)
+    db.collection("tenants").document("t2").collection("signRequests").document("r9").set({"workerId": "w1", "status": "sent", "sentAt": "2027-01-01"})
+    rid, req = signing._current(db, "t1", "w1")
+    assert rid == "r2" and req["sentAt"] == "2026-03-01"
+    assert signing._current(db, "t1", "w3") == (None, None)
+    assert db.streams[0] == ("tenants/t1/signRequests", (("workerId", "==", "w1"),), 4)

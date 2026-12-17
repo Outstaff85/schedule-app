@@ -38,6 +38,8 @@
 // whose hrId is its uid and their punches (firestore.rules), so every read of
 // workers, punches and pending hours adds that filter for it (hrOnly()).
 
+import { readAll } from './read-all';
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // The Firebase SDK comes from the CDN as plain ES modules, untyped here.
 type Mod = any;
@@ -389,19 +391,24 @@ export async function initFirestoreBackend() {
     const c = await myClaims();
     const admin = c.role === 'tenant_admin' || c.role === 'superadmin';
     const payOk = admin || (Array.isArray(c.rt) && c.rt.includes('editPay'));
-    if (!admin) {
-      for (const op of ops) {
-        if (op[0] !== 'set' || (op[1].parent.id !== 'clients' && op[1].parent.id !== 'suppliers')) continue;
-        if (op[1].parent.id === 'clients' && payOk) continue;
-        const cur = await F.getDoc(op[1]);
-        const stored: Rec = cur.exists() ? cur.data() : {};
-        asStored(op[2], stored, op[1].parent.id === 'clients' ? CLIENT_PAY : ['commission']);
-      }
-    }
-    for (const op of ops) {
-      if (op[0] !== 'set' || op[1].parent.id !== 'workers') continue;
+    // The stored copies are read together (at most READ_PARALLEL at a time), not one after another; what is
+    // done with each one below is the same as before and in the same order.
+    type SetOp = ['set', any, Rec];
+    const firmOps = admin ? [] : ops.filter((op): op is SetOp => op[0] === 'set' && (op[1].parent.id === 'suppliers' || (op[1].parent.id === 'clients' && !payOk)));
+    const workerOps = ops.filter((op): op is SetOp => op[0] === 'set' && op[1].parent.id === 'workers');
+    const [firmSnaps, workerSnaps] = await Promise.all([
+      readAll<SetOp, any>(firmOps, op => F.getDoc(op[1])),
       // a new worker an own-workers HR adds cannot be read before it exists (firestore.rules): nothing stored to keep
-      const cur = await F.getDoc(op[1]).catch(() => null);
+      readAll<SetOp, any>(workerOps, op => F.getDoc(op[1]).catch(() => null)),
+    ]);
+    firmOps.forEach((op, i) => {
+      const cur = firmSnaps[i];
+      const stored: Rec = cur.exists() ? cur.data() : {};
+      asStored(op[2], stored, op[1].parent.id === 'clients' ? CLIENT_PAY : ['commission']);
+    });
+    for (let i = 0; i < workerOps.length; i++) {
+      const op = workerOps[i];
+      const cur = workerSnaps[i];
       if (!cur || !cur.exists()) continue;
       const stored: Rec = cur.data(), body = op[2];
       if (!payOk) asStored(body, stored, WORKER_PAY);

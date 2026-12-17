@@ -841,3 +841,82 @@ def test_a_worker_on_the_old_sidecar_moves_with_its_copy_before_the_staged_one_g
     assert _req(db)["status"] == "done" and staged not in bucket.store  # the staged copy dropped only after …
     assert moved["scanPages"] == [] and bucket.store[moved["assetsFileId"]] == raw  # … the new worker got its own
     assert moved["assetsFileId"] == f"tenants/t2/workers/{moved['id']}/assets/w1_assets.json"
+
+
+# --- The requests are read by queries, never every firm's (perf review C18b) ------------------------------------------
+
+def _old_current_rows(rows, tenant, wid):
+    """The requests the old full scan of transferRequests gave current() to look at, in document-id order."""
+    return [rid for rid, x in sorted(rows.items()) if x.get("fromTenant") == tenant and x.get("fromWorker") == wid]
+
+
+def _mixed_moves():
+    db = GDb()
+    rows = {
+        "a1": {"fromTenant": "t1", "fromWorker": "w1", "toTenant": "t2", "status": "asked", "askedAt": "2099-01-01", "expiresAt": "2099-01-15T00:00:00.000Z"},
+        "a2": {"fromTenant": "t1", "fromWorker": "w1", "toTenant": "t3", "status": "asked", "askedAt": "2099-02-01", "expiresAt": "2099-02-15T00:00:00.000Z"},
+        "a3": {"fromTenant": "t1", "fromWorker": "w1", "toTenant": "t2", "status": "declined", "askedAt": "2099-03-01"},
+        "b1": {"fromTenant": "t1", "fromWorker": "w2", "toTenant": "t2", "status": "asked", "askedAt": "2099-04-01", "expiresAt": "2099-04-15T00:00:00.000Z"},
+        "c1": {"fromTenant": "t9", "fromWorker": "w1", "toTenant": "t2", "status": "asked", "askedAt": "2099-05-01", "expiresAt": "2099-05-15T00:00:00.000Z"},
+        "e1": {"fromTenant": "t1", "fromWorker": "w1", "toTenant": "t2", "status": "asked", "askedAt": "2000-01-01", "expiresAt": "2000-01-15T00:00:00.000Z"},
+        "e2": {"fromTenant": "t5", "fromWorker": "w5", "toTenant": "t2", "status": "asked", "askedAt": "2000-01-01"},  # no expiresAt
+        "s1": {"fromTenant": "t5", "fromWorker": "w6", "toTenant": "t2", "status": "signing", "askedAt": "2000-01-01", "expiresAt": "2000-01-15T00:00:00.000Z"},
+    }
+    for rid, x in rows.items():
+        db.collection("transferRequests").document(rid).set(x)
+    return db, rows
+
+
+def _moves_reads(db):
+    return [s for s in db.streams if s[0] == "transferRequests"]
+
+
+def test_current_reads_only_the_worker_s_own_requests_and_picks_as_before():
+    db, rows = _mixed_moves()
+    assert _old_current_rows(rows, "t1", "w1") == ["a1", "a2", "a3", "e1"]
+    rid, req = transfer.current(db, "t1", "w1")
+    # the latest open one of this worker in this firm: never another worker's (b1) or another firm's (c1), later as they are
+    assert rid == "a2" and req["toTenant"] == "t3"
+    assert db.data[("transferRequests", "e1")]["status"] == "expired"  # its own old one still ended on the way
+    assert db.data[("transferRequests", "e2")]["status"] == "asked"  # another worker's is left to the sweep
+    reads = _moves_reads(db)
+    assert reads == [("transferRequests", (("fromTenant", "==", "t1"), ("fromWorker", "==", "w1")), 4)]
+
+
+def test_the_sweep_reads_only_asked_requests_and_ends_the_same_ones():
+    db, rows = _mixed_moves()
+    now = "2050-01-01T00:00:00.000Z"
+    old = sorted(rid for rid, x in rows.items() if x.get("status") == "asked" and str(x.get("expiresAt") or "") < now)
+    assert old == ["e1", "e2"]  # one with no expiresAt is ended, as the full scan ended it
+    assert transfer.sweep_expired(db, None, now) == old
+    assert {rid for rid in rows if db.data[("transferRequests", rid)]["status"] == "expired"} == set(old)
+    assert db.data[("transferRequests", "s1")]["status"] == "signing"
+    assert _moves_reads(db) == [("transferRequests", (("status", "==", "asked"),), 6)]
+
+
+def test_the_ask_reads_the_firm_s_open_requests_once_whatever_it_finds():
+    db, bucket = _setup()
+    # the same person in a third firm: two hits, still one read of this firm's open requests (and the sweep's)
+    db.collection("tenants").document("t3").set({"companyName": "Third"})
+    db.collection("tenants").document("t3").collection("workers").document("w7").set({"name": "Avi", "docKeys": ["123456782"], "status": "active"})
+    for r in ({"fromTenant": "t1", "fromWorker": "w1", "toTenant": "t2", "status": "asked"},   # replaced by the new ask
+              {"fromTenant": "t1", "fromWorker": "w1", "toTenant": "t4", "status": "asked"},   # another firm's ask stays
+              {"fromTenant": "t1", "fromWorker": "w9", "toTenant": "t2", "status": "asked"}):  # another worker's stays
+        db.collection("transferRequests").document("old-" + r["toTenant"] + r["fromWorker"]).set(dict(r, expiresAt="2999-01-01T00:00:00.000Z"))
+    db.streams.clear()
+    assert signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "123456782"}, build101)["ok"]
+    st = {rid: db.data[("transferRequests", rid)]["status"] for rid in ("old-t2w1", "old-t4w1", "old-t2w9")}
+    assert st == {"old-t2w1": "replaced", "old-t4w1": "asked", "old-t2w9": "asked"}
+    new = {(x["fromTenant"], x["fromWorker"]) for p, x in db.data.items() if p[0] == "transferRequests" and not p[1].startswith("old-")}
+    assert new == {("t1", "w1"), ("t3", "w7")}
+    assert [s[1] for s in _moves_reads(db)] == [(("status", "==", "asked"),),
+                                                (("toTenant", "==", "t2"), ("status", "==", "asked"))]
+
+
+def test_signed_on_reads_only_the_moves_into_the_firm():
+    db, _ = _mixed_moves()
+    db.data[("transferRequests", "s1")].update({"frozen": {"templateId": "tp1"}})
+    db.collection("transferRequests").document("x1").set({"toTenant": "t8", "status": "done", "frozen": {"templateId": "tp9"}})
+    assert contracts.signed_on(db, "t2", "tp1") is True
+    assert contracts.signed_on(db, "t2", "tp9") is False  # another firm's move on a template of that id is not this firm's
+    assert all(s[1] == (("toTenant", "==", "t2"),) for s in _moves_reads(db))

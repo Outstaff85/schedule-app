@@ -3,6 +3,19 @@
 // (npm run build fails while this file is stale). Defines the global
 // initFirestoreBackend(), the browser data layer (docs/backend.md → Browser data layer).
 (function() {
+	async function readAll(items, fn, limit = 20) {
+		const out = new Array(items.length);
+		let next = 0;
+		const run = async () => {
+			while (next < items.length) {
+				const i = next++;
+				out[i] = await fn(items[i]);
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, run));
+		return out;
+	}
+	//#endregion
 	//#region src/lib/firestore-backend.ts
 	var FB_CDN = "https://www.gstatic.com/firebasejs/12.19.0/";
 	var LOGIN_FN_URL = "https://europe-west3-schedule-odinson.cloudfunctions.net/login";
@@ -385,16 +398,17 @@
 			const c = await myClaims();
 			const admin = c.role === "tenant_admin" || c.role === "superadmin";
 			const payOk = admin || Array.isArray(c.rt) && c.rt.includes("editPay");
-			if (!admin) for (const op of ops) {
-				if (op[0] !== "set" || op[1].parent.id !== "clients" && op[1].parent.id !== "suppliers") continue;
-				if (op[1].parent.id === "clients" && payOk) continue;
-				const cur = await F.getDoc(op[1]);
+			const firmOps = admin ? [] : ops.filter((op) => op[0] === "set" && (op[1].parent.id === "suppliers" || op[1].parent.id === "clients" && !payOk));
+			const workerOps = ops.filter((op) => op[0] === "set" && op[1].parent.id === "workers");
+			const [firmSnaps, workerSnaps] = await Promise.all([readAll(firmOps, (op) => F.getDoc(op[1])), readAll(workerOps, (op) => F.getDoc(op[1]).catch(() => null))]);
+			firmOps.forEach((op, i) => {
+				const cur = firmSnaps[i];
 				const stored = cur.exists() ? cur.data() : {};
 				asStored(op[2], stored, op[1].parent.id === "clients" ? CLIENT_PAY : ["commission"]);
-			}
-			for (const op of ops) {
-				if (op[0] !== "set" || op[1].parent.id !== "workers") continue;
-				const cur = await F.getDoc(op[1]).catch(() => null);
+			});
+			for (let i = 0; i < workerOps.length; i++) {
+				const op = workerOps[i];
+				const cur = workerSnaps[i];
 				if (!cur || !cur.exists()) continue;
 				const stored = cur.data(), body = op[2];
 				if (!payOk) asStored(body, stored, WORKER_PAY);

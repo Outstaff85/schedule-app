@@ -1029,7 +1029,8 @@ def signed_on(db, tenant, template_id):
             # also a signing withdrawn once stuck with its contract built: that contract was signed on this file
             if x.get("templateId") == template_id and (x.get("status") in ("signing", "signed") or "contract" in (x.get("parts") or {})):
                 return True
-    for r in db.collection("transferRequests").stream():
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    for r in db.collection("transferRequests").where(filter=FieldFilter("toTenant", "==", tenant)).stream():  # this firm's moves in
         x = r.to_dict() or {}
         if (x.get("toTenant") == tenant and x.get("status") in ("signing", "done")
                 and (x.get("frozen") or {}).get("templateId") == template_id):

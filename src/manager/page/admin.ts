@@ -77,12 +77,26 @@ export async function setTenantsActive(ids?: any, active?: any){
 }
 // Deletes firms — irreversible: the profile, logins, schedule, punch history
 // and every worker file in Storage. Runs when the Undo time is up (the React list).
+// The server deletes a firm's files first, in parallel batches, and its records
+// only once no file is left; a call that runs out of time answers {ok, left}
+// (the files still there) with the records kept, and is sent again while
+// `left` goes down (DELETE_TENANT_ROUNDS at most).
+export const DELETE_TENANT_ROUNDS = 30;
 export async function deleteTenantsNow(ids?: any){
   let ok=0;
   const name=ids.length===1?((__firmsCache.find((t?: any)=>t.tenantId===ids[0])||{}).companyName||''):'';
   for(const tenantId of ids){
-    try{ const json=await (await fetch(API_URL, { method:'POST', body: JSON.stringify({ action:'deleteTenant', ...gsAuth(), tenantId }) })).json();
-      if(json && !json.error) ok++; else showToast((json&&json.error)||tr('Error')); }catch(e: any){ showToast(tr('No network')); }
+    try{
+      let json: any = null, before = Infinity;
+      for(let round=0; round<DELETE_TENANT_ROUNDS; round++){
+        json=await (await fetch(API_URL, { method:'POST', body: JSON.stringify({ action:'deleteTenant', ...gsAuth(), tenantId }) })).json();
+        const left = json && !json.error ? Number(json.left) || 0 : 0;
+        if(!left || left >= before) break;
+        before = left;
+      }
+      if(json && !json.error && !(Number(json.left) > 0)) ok++;
+      else showToast((json&&json.error)||tr('Not every file of the firm could be deleted yet — delete it again'));
+    }catch(e: any){ showToast(tr('No network')); }
   }
   if(ok) showToast(ok===1 && ids.length===1 ? tr('Firm «{0}» deleted',{0:name}) : tr('{0} firms deleted',{0:ok}));
   await loadFirms();

@@ -339,3 +339,25 @@ def test_a_moved_worker_archived_after_its_staged_pages_went_takes_the_copies():
     assert _delete(db, b, CTR, worker, (move,)) == {"ok": True}
     note = json.loads(b.store[BASE + "Contracts/2026-11-03 Hourly - Avi m1abcd.json"])
     assert note["files"][-1]["from"] == [copy]
+
+
+def test_the_signings_are_read_by_queries_and_come_out_as_before():
+    """perf review C18a: one worker's signings by workerId and the moves into the firm by toTenant (and newWorkerId) —
+    never every firm's transferRequests; the firm's archive still reads its whole list of signings."""
+    db = Db()
+    col = db.collection("tenants").document(T).collection("signRequests")
+    col.document("s1").set({"workerId": "w1", "status": "signed"})
+    col.document("s2").set({"workerId": "w2", "status": "signed"})
+    moves = db.collection("transferRequests")
+    moves.document("m1").set({"toTenant": T, "newWorkerId": "w1", "status": "done"})
+    moves.document("m2").set({"toTenant": T, "newWorkerId": "w3", "status": "done"})
+    moves.document("m3").set({"toTenant": "t9", "newWorkerId": "w1", "status": "done"})  # another firm's worker w1
+    moves.document("m4").set({"toTenant": T, "status": "asked"})  # not signed yet: no new worker
+    one = signed_archive._signings(db, T, "w1")
+    assert {k: [x["_id"] for x in v] for k, v in one.items()} == {"w1": ["s1", "m1"]}
+    assert db.streams == [(f"tenants/{T}/signRequests", (("workerId", "==", "w1"),), 1),
+                          ("transferRequests", (("toTenant", "==", T), ("newWorkerId", "==", "w1")), 1)]
+    db.streams.clear()
+    firm = signed_archive._signings(db, T)
+    assert {k: [x["_id"] for x in v] for k, v in firm.items()} == {"w1": ["s1", "m1"], "w2": ["s2"], "w3": ["m2"]}
+    assert db.streams == [(f"tenants/{T}/signRequests", (), 2), ("transferRequests", (("toTenant", "==", T),), 3)]

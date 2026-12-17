@@ -315,3 +315,78 @@ def test_reading_pages_or_the_sidecar_needs_the_workers_right_and_its_own_kind()
     b.store[f"tenants/{T1}/workers/w1/docs/1-x.json"] = b"{}"
     for other in (PDF, f"tenants/{T1}/workers/w1/docs/1-x.json", f"tenants/{T1}/workers/w1/assets/deep/x.json"):
         assert files.run(b, ADMIN, {"action": "loadWorkerAssets", "fileId": other}) == {"error": files.E_NOT_FIRM}
+
+
+class HeldBlob(Blob):
+    temporary_hold = True
+
+
+class SlowBucket(Bucket):
+    """A firm with n files (one of them held), whose deletes count how many run at once."""
+
+    def __init__(self, n):
+        super().__init__()
+        import threading
+        self.store = {f"tenants/{T1}/workers/w{i}/p.jpg": b"x" for i in range(n)}
+        self.store[OTHER] = b"o"
+        self.store[f"tenants/{T1}/workers/held/p.jpg"] = b"h"
+        self.lock, self.now, self.most = threading.Lock(), 0, 0
+
+    def list_blobs(self, prefix=""):
+        bucket = self
+
+        class Counted(Blob):
+            def delete(self):
+                import time
+                with bucket.lock:
+                    bucket.now += 1
+                    bucket.most = max(bucket.most, bucket.now)
+                time.sleep(0.002)
+                with bucket.lock:
+                    bucket.now -= 1
+                Blob.delete(self)
+        return [(HeldBlob if "/held/" in p else Counted)(self.store, p) for p in list(self.store) if p.startswith(prefix)]
+
+
+def test_delete_tenant_files_in_parallel_batches_and_held_kept():
+    """A firm delete (users_admin deleteTenant): the files go in parallel batches, a held file is never deleted."""
+    b = SlowBucket(250)
+    out = files.delete_tenant_files_until(b, T1)
+    assert out == {"deleted": 250, "left": 0, "held": 1}
+    assert sorted(b.store) == sorted([OTHER, f"tenants/{T1}/workers/held/p.jpg"])
+    assert 1 < b.most <= files.DELETE_THREADS
+
+
+def test_delete_tenant_files_stops_at_the_deadline_and_resumes():
+    """Past the deadline no new batch starts: the rest comes back as `left`, and the next call goes on from there."""
+    b = SlowBucket(250)
+    ticks = iter(range(10 ** 6))
+    clock = lambda: next(ticks)  # noqa: E731 — one tick per batch check
+    out = files.delete_tenant_files_until(b, T1, deadline=1, clock=clock)  # the first two batches only
+    assert out["deleted"] == 2 * files.DELETE_BATCH and out["left"] == 250 - out["deleted"] and out["held"] == 1
+    assert len([p for p in b.store if p.startswith(f"tenants/{T1}/")]) == out["left"] + 1
+    again = files.delete_tenant_files_until(b, T1, deadline=10 ** 7, clock=clock)
+    assert again == {"deleted": out["left"], "left": 0, "held": 1}
+
+
+def test_delete_tenant_files_gone_or_held_meanwhile_is_not_an_error():
+    class Gone(Exception):
+        code = 404
+
+    class Held(Exception):
+        code = 403
+
+    class Bad(Exception):
+        code = 500
+
+    def blob(exc):
+        x = Blob({}, "p")
+        x.delete = lambda: (_ for _ in ()).throw(exc)
+        return x
+    assert files._drop(blob(Gone("No such object"))) == 0
+    assert files._drop(blob(Held("Object is under active Temporary hold"))) == 0
+    import pytest
+    with pytest.raises(Bad):
+        files._drop(blob(Bad("boom")))
+    with pytest.raises(Held):
+        files._drop(blob(Held("Forbidden: no permission")))

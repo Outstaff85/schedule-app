@@ -35,12 +35,15 @@ JSON); deleting needs Workers and Edit workers.
 An HR login limited to its own workers (claim own) reaches only the files of
 workers whose hrId is its uid (worker_hr(workerId) -> hrId, from main.py).
 
-delete_tenant_files(bucket, tenant_id) removes every file of a firm; main.py
-calls it after users_admin deleteTenant.
+delete_tenant_files_until(bucket, tenant_id, deadline) removes a firm's files in
+parallel batches until a deadline and says how many are left; main.py calls it in
+users_admin deleteTenant before the firm's records go (the caller repeats the call
+while files are left). delete_tenant_files(bucket, tenant_id) removes them all.
 """
 
 import base64
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 try:
@@ -217,12 +220,63 @@ def run(bucket, caller, body, worker_hr=None, signed_lookup=None, keep=None):
             "extraPages": data.get("extraPages") if isinstance(data.get("extraPages"), list) else []}
 
 
-def delete_tenant_files(bucket, tenant_id):
-    """Deletes every object under tenants/<tenant_id>/ and returns how many."""
-    if not tenant_id or "/" in str(tenant_id):
-        return 0
-    n = 0
-    for blob in bucket.list_blobs(prefix="tenants/" + str(tenant_id) + "/"):
+DELETE_BATCH = 100     # files listed, then deleted together
+DELETE_THREADS = 16    # deletes in flight at once
+
+
+def _held(blob):
+    """A file under a GCS hold (a temporary or event-based hold): GCS refuses its delete, and it is left alone."""
+    return bool(getattr(blob, "temporary_hold", None)) or bool(getattr(blob, "event_based_hold", None))
+
+
+def _drop(blob):
+    """Deletes one file -> 1, or 0 when it is already gone or held (a hold set after the listing)."""
+    try:
         blob.delete()
-        n += 1
-    return n
+        return 1
+    except Exception as e:  # noqa: BLE001 — google.api_core's NotFound / Forbidden, without importing it here
+        code = getattr(e, "code", None)
+        if code == 404 or type(e).__name__ == "NotFound":
+            return 0
+        if code == 403 and "hold" in str(e).lower():
+            return 0
+        raise
+
+
+def delete_tenant_files_until(bucket, tenant_id, deadline=None, clock=time.monotonic):
+    """Deletes the files under tenants/<tenant_id>/ in batches of DELETE_BATCH, DELETE_THREADS at a time, and starts no
+    new batch once clock() passes deadline (None: no limit) -> {"deleted", "left", "held"}: left counts the files still
+    there (the caller calls again while it is not 0), held the files under a hold, which are never deleted. A delete that
+    fails otherwise raises (the firm's records are then kept, so the delete can be tried again)."""
+    out = {"deleted": 0, "left": 0, "held": 0}
+    if not tenant_id or "/" in str(tenant_id):
+        return out
+    late = (lambda: clock() > deadline) if deadline is not None else (lambda: False)
+    page, stopped = [], False
+    with ThreadPoolExecutor(max_workers=DELETE_THREADS) as pool:
+        for blob in bucket.list_blobs(prefix="tenants/" + str(tenant_id) + "/"):
+            if _held(blob):
+                out["held"] += 1
+                continue
+            if stopped:
+                out["left"] += 1
+                continue
+            page.append(blob)
+            if len(page) >= DELETE_BATCH:
+                if late():
+                    stopped = True
+                    out["left"] += len(page)
+                else:
+                    out["deleted"] += sum(pool.map(_drop, page))
+                page = []
+        if page:
+            if stopped or late():
+                out["left"] += len(page)
+            else:
+                out["deleted"] += sum(pool.map(_drop, page))
+    return out
+
+
+def delete_tenant_files(bucket, tenant_id):
+    """Deletes every object under tenants/<tenant_id>/ (but a held one) and returns how many."""
+    return delete_tenant_files_until(bucket, tenant_id)["deleted"]
