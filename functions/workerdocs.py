@@ -382,8 +382,15 @@ def summary_rows(db, tenant, w):
         ("תאריך תחילת עבודה", _dmy(w.get("startDate") or w.get("workStartDate"))),
         ("לקוח / אתר", names("clients", w.get("clientIds") or [])),
         ("ספק", names("suppliers", [w["supplierId"]]) if w.get("supplierId") else ""),
+        ("ויזה בתוקף עד", _visa_until(w)),
         ("תאריך החתימה", w.get("signDate") or ""),
     ]
+
+
+def _visa_until(w):
+    """The current visa's valid-until date (its document's expiry), DD/MM/YYYY; '' when the worker has no visa."""
+    ends = [str(d.get("expiry") or "") for d in _current_visa(w) if d.get("expiry")]
+    return _dmy(max(ends)) if ends else ""
 
 
 def _pdf_or_page(out, data, writer, caption):
@@ -423,6 +430,18 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                     attached |= _visa_frozen_with(stored, requests)
                 except Exception:
                     dropped += 1
+            if stored_101:
+                # A Form 101 signed before its signing froze the visa (or a newer visa since): the worker's current visa
+                # is attached right after it, its own pages captioned Visa — the signed file itself never changes
+                # (owner, 2026-12-17: the downloaded Form 101 carries the visa, no new signature needed).
+                visa = [p for p in _visa_of(w, reader) if p["fileId"] not in attached]
+                if visa:
+                    one = pymupdf.open()
+                    for p in visa:
+                        dropped += idsheet.add_visa(one, p["data"], writer, idsheet.lang_of(lang))
+                    if one.page_count:
+                        sections.append(("ויזה", "visa", one))
+                        attached |= {p["fileId"] for p in visa}
         elif _signed(w):
             dropped += 1  # signed, but its signed copy is not found: never a preview in its place
         else:
