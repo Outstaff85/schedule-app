@@ -1779,8 +1779,9 @@ let fsSeen = 0;
     r.toastB = await T.until(() => toasts.some(t => /This document is not a work permit/.test(t)), 5000);
     await saveWorker({auto: true});
     await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
-    r.savedB = await T.until(() => (byId(wa.id).docs || []).filter(d => d.type === 'visa').length === 2, 20000);
-    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore + 1;
+    // the licence replaces the first visa (owner, 2026-12-17): one visa left, the new one
+    r.savedB = await T.until(() => { const v = (byId(wa.id).docs || []).filter(d => d.type === 'visa'); return v.length === 1 && v[0].workAllowed === false; }, 20000);
+    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore;
     r.pagesB = (byId(wa.id).scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join();
     const vdocs = (byId(wa.id).docs || []).filter(d => d.type === 'visa');
     r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the licence replaced the first visa (owner, 2026-12-17): one left, not a work permit
@@ -2025,6 +2026,7 @@ let fsSeen = 0;
       docRow: [...document.querySelectorAll('#workerCardModal [data-testid="worker-doc"]')].map(x => x.innerText).join('|').includes('Contract date ' + want),
       notices: workerNotices(w).filter(n => n.icon === 'ti-file-certificate' || n.icon === 'ti-id-badge-2').length};
     const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return localYMD(d); };
+    window.__ctReal = (w.docs || []).filter(d => d.type === 'contract');  // the contract added above: the adds below replace it
     const add = (id, at, more) => ManagerBridge.addDocs(w.id, [{id, type: 'contract', name: 'c.pdf', fileId: 'f', url: 'u', mediaType: 'application/pdf', uploadedAt: at, ...more}]);
     // an old entry with an expiry (before contracts lost theirs): the term counts from its upload, it is no document reminder
     add('cold', new Date(Date.now() + 1000).toISOString(), {expiry: day(-5)});
@@ -2047,7 +2049,7 @@ let fsSeen = 0;
   // The worker window's contract-expiry section says where the term counts from.
   const ct3 = await p.evaluate(async () => {
     const w = workers[1];
-    w.docs = (w.docs || []).filter(d => !['cold', 'c350', 'c400', 'csig'].includes(d.id)); w.expiryEnabled = true;
+    w.docs = [...(w.docs || []).filter(d => d.type !== 'contract'), ...window.__ctReal]; w.expiryEnabled = true;
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); openEditWorker(1);
     await T.until(() => !!document.querySelector('#workerModal [data-testid="editor-expiry-btn"]'), 5000);
     const btn = document.querySelector('#workerModal [data-testid="editor-expiry-btn"]');
