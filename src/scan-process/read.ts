@@ -32,6 +32,10 @@ export type OutPage = Img & {
   contract: boolean;
 };
 /** visa: the visa pages' reads as one (visa.ts mergeVisa), null with no visa page or none read */
+/** A full read that is a visa: so typed, or a "passport" with a slashed number and no zone (see readPages). */
+export const visaLike = (p: Rec | null | undefined): boolean => !!p && (p.type === 'visa'
+  || (p.type === 'passport' && /\//.test(String(p.passportNo ?? '')) && !String(p.mrzLine2 ?? '').trim()));
+
 export type ReadResult = { record: Rec | null; pages: OutPage[]; visa: Rec | null };
 export type Deps = {
   readDoc: (img: Img) => Promise<Rec | null>;
@@ -153,8 +157,11 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
         // a page the scanner took for an ID card or passport that the AI read as something else: said in Admin → Errors
         // (the answer's type and fields' names only — no value)
         if (!isDoc(p) && (kind === 'passport' || kind === 'id_front')) warnNotDoc(kind, p);
-        // the full read says it is a visa (the printed visa page has a portrait: taken for a passport): read as one
-        if (p && p.type === 'visa' && deps.readVisa) {
+        // the full read says it is a visa (the printed visa page has a portrait: taken for a passport), or reads it as a
+        // passport the visa's way — its Pass No. with a slash ("4628/90479", which no passport number has) and no
+        // machine-readable zone, which every passport's photo page has (owner, 2026-12-17: a rescanned printed visa
+        // came back a passport, its number short of a digit, written over the worker's): read as a visa
+        if (visaLike(p) && deps.readVisa) {
           kind = 'visa';
           read = await visaRead(it).catch(() => null);
           visas.push(read);

@@ -1,5 +1,5 @@
 // The scan process for tests/scan/compare.test.mjs: bundled with Vite into one IIFE.
-export { readPages } from '../../src/scan-process/read';
+export { readPages, visaLike } from '../../src/scan-process/read';
 export { workerFields } from '../../src/scan-process/worker';
 export { isValidIsraeliId, normDate, normDigits } from '../../src/scan-process/ids';
 export { pickName, mrzNames } from '../../src/scan-process/names';

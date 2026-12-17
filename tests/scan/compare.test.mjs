@@ -267,6 +267,17 @@ await run('visa: a page taken for a passport that the full read calls a visa is 
   assert.equal(res.visa.passportNo, '1234/56789');
   assert.equal(count(calls).aiReadVisa, 1);
 });
+await run('visa: a printed visa the full read calls a passport — a slashed number, no zone — is read as a visa', async () => {
+  const asPassport = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '628/90479', expiry: '02/05/2027' };
+  const { res, calls } = await visaRun([{ b64: 'V', kind: 'passport', visa: VISA_READ }], () => asPassport);
+  assert.equal(res.record, null, 'no passport record: the worker\'s number is not written over');
+  assert.equal(res.pages.map(p => p.kind).join(), 'visa');
+  assert.equal(count(calls).aiReadVisa, 1);
+  // a real passport — its zone read, or a number with no slash — stays a passport
+  assert.equal(SP.visaLike({ type: 'passport', passportNo: '628/90479', mrzLine2: 'X1234567<8ERI9001017M2705021<<<<<<<<<<<<<<04' }), false);
+  assert.equal(SP.visaLike({ type: 'passport', passportNo: 'EP1234567' }), false);
+  assert.equal(SP.visaLike({ type: 'visa' }), true);
+});
 await run('visa: into the worker window — names only where empty, the passport number compared as letters and digits', () => {
   const plain = v => JSON.parse(JSON.stringify(v));
   // the same number written with a slash: no mark; empty names filled, a name kept
