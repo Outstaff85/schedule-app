@@ -237,6 +237,8 @@ await run('an ID card with a ספח: the contract and other pages are not read a
   assert.ok(calls.some(c => c.endsWith(':S')), 'the ספח read');
   assert.ok(!calls.some(c => c.endsWith(':O')), 'the other page after the ספח not read: ' + calls.join());
   // the contract before the ספח: read in its turn (the core still missing then), never ahead of it
+  assert.ok(calls.some(c => c.endsWith(':C')), 'the contract before the ספח read in its turn: ' + calls.join());
+  // the contract after the ספח: the core is filled by then, so it is not read
   const a = await appendixRun([{ b64: 'I', kind: 'id_front' }, { b64: 'S', kind: 'sefach', read: SEFACH_READ }, { b64: 'C', kind: 'contract' }]);
   assert.ok(!a.calls.some(c => c.endsWith(':C')), 'the contract after the ספח not read: ' + a.calls.join());
   const b = await appendixRun([{ b64: 'I', kind: 'id_front' }, { b64: 'C', kind: 'contract' }]);
