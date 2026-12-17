@@ -5133,6 +5133,8 @@ let fsSeen = 0;
   const nb = await p.evaluate(id => !!document.querySelector(`[data-worker-id="${id}"] [data-testid="new-badge"]`), wt1);
   // the three saves' "Saved" toasts stand at the bottom centre, over the Undo snack's button: they go first (their
   // own few seconds), so the snack's 5 s are not spent behind them
+  // (the pointer off the toasts: a toast under it waits — sonner pauses its time while hovered)
+  await p.mouse.move(2, 2);
   const toastsGone = await p.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), null, {timeout: 15000}).then(() => true, () => false);
   await p.click(plateOf(wt1) + ' button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
   const spl = {menu: await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim()).join()), nb, toastsGone,
