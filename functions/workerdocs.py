@@ -8,14 +8,19 @@ the `worker_docs` function's actions (the old `signing.bundle` of a device that 
              those values — without its own pages when `scans` is picked too, so the photos appear once;
           3. the contract, the signed one first (pay rule below);
           4. the scans: one A4 sheet with the ID card (front and back) or the passport and the ספח, then each other
-             page (idsheet.py) — left out when the stored signed Form 101 is in the bundle (it holds them already);
-          5. the other documents (`docs[]`: visa, work permit, other, an older contract).
-  form101 {workerId, form101}  — the preview alone, with its pages.
+             page, then the worker's current visa (its document's pages, captioned Visa; idsheet.py) — left out when
+             the stored signed Form 101 is in the bundle (it holds them already);
+          5. the other documents (`docs[]`: visa, work permit, other, an older contract) — but a visa file already
+             attached above (to the preview, the scans, or the stored signed Form 101 that froze it) is not repeated.
+  form101 {workerId, form101}  — the preview alone, with its pages and the worker's current visa.
   file    {workerId, fileId}  — one stored file of the worker, as it is (N2b, docs/documents-plan.md → N2): its Form 101
           (`docFileId`) or one of its documents (`docs[].fileId`) — never a path the record does not name.
   signed  {workerId, requestId, which}  — a signed request's stored part (which = form101 / contract), as it is.
 A contract (a `docs[]` contract entry, a request's contract part) follows the pay rule below. Every Open / Download
 of a worker's file goes through these: the app keeps no token link (`url`, `docUrl`) any more.
+The pages attached to a preview: the ID sheet, each other scanned page, then the worker's current visa — of its `docs[]`
+entries of type visa only the latest upload (signing.current_visa, as the app's currentDocs), each page of the
+document on an A4 of its own captioned Visa in the sheet's language; none when the worker has no visa.
 Both take `lang`, the language picked in the app: it sets the words of the attached sheet (idsheet.py) and nothing else;
 the summary page, the two form pages and the other documents' captions stay Hebrew. None sent: English.
 
@@ -172,6 +177,14 @@ def _pages_of(w, reader):
     return []
 
 
+def _visa_of(w, reader):
+    """The worker's current visa (signing.current_visa) as attached pages [{kind: visa, data, fileId}]: only a file under
+    the worker's folder (the reader's rule) that is there."""
+    files = [str(d.get("fileId")) for d in _current_visa(w)]
+    got = reader.read(files) if files else {}
+    return [{"kind": "visa", "data": got[f], "fileId": f} for f in files if got.get(f)]
+
+
 def _clean_form101(p):
     """The values the app sent, without what the server decides itself: no signature, no pages, no signing date, no builder."""
     if not isinstance(p, dict):
@@ -242,7 +255,7 @@ def _mark_preview(pdf_bytes):
 
 
 def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=None):
-    """→ (pymupdf document of the preview, dropped count): the sent values, the stored pages (with_pages) and a scan's
+    """→ (pymupdf document of the preview, dropped count): the sent values, the stored pages and the current visa (with_pages) and a scan's
     signature when allowed, built by build101 (builders/form101_b1.py build_form101_pdf, not strict: a signature it
     could not place is counted) and marked as a preview."""
     import pymupdf
@@ -255,13 +268,27 @@ def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=No
     doc = _mark_preview(data)
     dropped = report.get("dropped", 0)
     if with_pages:
-        pages = _pages_of(w, reader)
+        pages = _pages_of(w, reader) + _visa_of(w, reader)
         if pages:
             tail = pymupdf.open()
             _l, _k, lost = idsheet.add_scans(tail, pages, w.get("docType") == "passport", FONT, lang)
             dropped += lost
             doc.insert_pdf(tail)
     return doc, dropped
+
+
+def _current_visa(w):
+    """The worker's current visa entries (signing.current_visa)."""
+    from signing import current_visa
+    return current_visa(w)
+
+
+def _visa_frozen_with(path, requests):
+    """The visa files a stored signed Form 101 holds: those its signing froze (`frozen.visa`, builder b5 on)."""
+    for r in requests:
+        if ((r.get("parts") or {}).get("form101") or {}).get("path") == path:
+            return {str(x.get("fileId")) for x in ((r.get("frozen") or {}).get("visa") or []) if isinstance(x, dict)}
+    return set()
 
 
 def _signed_form101_path(w, requests):
@@ -382,6 +409,7 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     withheld = []
     dropped = 0
     stored_101 = False
+    attached = set()  # the visa files already in the bundle: never repeated among the other documents
 
     if include.get("form101"):
         stored = _signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)
@@ -392,6 +420,7 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                     sections.append(("טופס 101" + (" (חתום)" if _signed(w) else ""), "form101-signed" if _signed(w) else "form101-stored",
                                      pymupdf.open(stream=data, filetype="pdf")))
                     stored_101 = True
+                    attached |= _visa_frozen_with(stored, requests)
                 except Exception:
                     dropped += 1
         elif _signed(w):
@@ -401,6 +430,8 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                 raise Refused(400, E_NO_FORM101)
             doc, d = _form101_preview(w, payload, requests, reader, build101, with_pages=not include.get("scans"), lang=lang)
             dropped += d
+            if not include.get("scans"):
+                attached |= {str(x.get("fileId")) for x in _current_visa(w)}
             sections.append(("טופס 101 (טיוטה)", "form101-preview", doc))
 
     docs = [d for d in (w.get("docs") if isinstance(w.get("docs"), list) else []) if isinstance(d, dict)]
@@ -425,7 +456,8 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                     sections.append(("חוזה" + (" (חתום)" if d.get("signed") else ""), "contract", one))
 
     if include.get("scans") and not stored_101:
-        pages = _pages_of(w, reader)
+        pages = _pages_of(w, reader) + _visa_of(w, reader)
+        attached |= {str(x.get("fileId")) for x in _current_visa(w)}
         if pages:
             one = pymupdf.open()
             labels, keys, d = idsheet.add_scans(one, pages, w.get("docType") == "passport", FONT, lang)
@@ -434,7 +466,7 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                 sections.append((" · ".join(labels), ",".join(keys), one))
 
     if include.get("docs"):
-        rest = [d for d in docs if d.get("type") != "contract"] + [d for d in contracts_[1:] if allowed(d)]
+        rest = [d for d in docs if d.get("type") != "contract" and str(d.get("fileId") or "") not in attached] + [d for d in contracts_[1:] if allowed(d)]
         got = reader.read([d.get("fileId") for d in rest])
         for d in rest:
             data = got.get(str(d.get("fileId") or ""))

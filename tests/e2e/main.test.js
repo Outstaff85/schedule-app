@@ -2524,7 +2524,9 @@ let fsSeen = 0;
   const sgCtr = await (await fetch(FN_URL + '/signedPdf/' + sgR2.id + '/contract', {method: 'POST'})).json();
   ok(sg.locked && sgR2.status === 'signed' && sgR2.signedAt && sgR2.signDate && sgF101.text.includes(sgR2.signDate) && sgF101.images >= 1 && sgCtr.text.includes(sgR2.signDate) && sgCtr.images === 1 && !/\{\{/.test(sgCtr.text.replace(/tpyo/, '')) && sg.opens === 2 && !wpg.errs.length,
     'signing: the signature opens only after both documents; one signature and the same date in both signed PDFs; afterwards the page keeps them to read ' + JSON.stringify({sg, status: sgR2.status, signDate: sgR2.signDate, sgF101: {i: sgF101.images, p: sgF101.pages}, sgCtr: {i: sgCtr.images, p: sgCtr.pages}, errs: wpg.errs}));
-  ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === 'b4' && sgR2.parts.form101.builder === 'b4',
+  // the current builder version, read from the code (a new version needs no edit here)
+  const BUILDER_NOW = /BUILDER_VERSION = "(b\d+)"/.exec(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'functions', 'builders', '__init__.py'), 'utf8'))[1];
+  ok(sgR2.frozen && sgR2.frozen.lang === 'en' && sgR2.frozen.builder === BUILDER_NOW && sgR2.parts.form101.builder === BUILDER_NOW,
     "signing: the attached sheet's language is the signing page's, frozen at the signature, with the builder version " + JSON.stringify({lang: (sgR2.frozen || {}).lang, builder: (sgR2.frozen || {}).builder}));
   await wpg.close();
   // The manager app takes the signed documents onto the worker; Form 101 is never built again. It only reads the record
