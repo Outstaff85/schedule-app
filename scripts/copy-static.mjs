@@ -16,3 +16,8 @@ for (const f of files) {
   fs.copyFileSync(path.join(root, f), to);
 }
 console.log(`copy-static: ${files.length} files of the old pages copied into dist/`);
+// The live build's hashed files (dist/assets/, Vite): the service worker keeps only these in its cache of them
+// (service-worker.js prune; docs/app-core.md → PWA). A file name, not a path: everything in /assets/ is flat.
+const assets = fs.readdirSync(path.join(dist, 'assets')).filter(f => fs.statSync(path.join(dist, 'assets', f)).isFile()).sort();
+fs.writeFileSync(path.join(dist, 'asset-list.json'), JSON.stringify(assets) + '\n');
+console.log(`copy-static: asset-list.json lists ${assets.length} files of dist/assets/`);

@@ -131,6 +131,30 @@ function walk(dir, base = '') {
   }
   const fb = JSON.parse(fs.readFileSync(path.join(ROOT, 'firebase.json'), 'utf8'));
   if (fb.hosting.public !== 'dist') errs.push(`firebase.json: hosting.public is "${fb.hosting.public}", must be "dist"`);
+  // The hashed files (docs/app-core.md → PWA): every name in dist/assets/ carries its content's hash, so Hosting marks
+  // them immutable for a year and the service worker serves them cache-first; asset-list.json lists exactly them (the
+  // service worker prunes its cache of them to that list); no other rule gives them no-cache.
+  const assetFiles = fs.readdirSync(path.join(DIST, 'assets')).sort();
+  for (const f of assetFiles) if (!/-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/.test(f)) errs.push(`dist/assets/${f}: not a hashed name — it may not be served immutable`);
+  const listFile = path.join(DIST, 'asset-list.json');
+  const list = fs.existsSync(listFile) ? JSON.parse(fs.readFileSync(listFile, 'utf8')) : null;
+  if (!list || JSON.stringify(list) !== JSON.stringify(assetFiles)) errs.push('dist/asset-list.json does not list exactly dist/assets/ (scripts/copy-static.mjs)');
+  const rule = src => (fb.hosting.headers || []).find(h => h.source === src);
+  const cc = r => ((r && r.headers || []).find(h => h.key === 'Cache-Control') || {}).value || '';
+  if (cc(rule('/assets/**')) !== 'public, max-age=31536000, immutable') errs.push('firebase.json: /assets/** must be "public, max-age=31536000, immutable"');
+  // Hosting's globs: ** any folders, * within one name
+  const globRe = g => new RegExp('^' + ('/' + g.replace(/^\//, '')).replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\/\*\*\//g, '/(?:.*/)?').replace(/\*\*/g, '.*').replace(/(^|[^.])\*/g, '$1[^/]*') + '$');
+  for (const h of fb.hosting.headers || []) {
+    if (h.source === '/assets/**' || !/no-cache/.test(cc(h))) continue;
+    const hit = assetFiles.find(f => globRe(h.source).test('/assets/' + f));
+    if (hit) errs.push(`firebase.json: the no-cache rule "${h.source}" also matches the hashed /assets/${hit}`);
+  }
+  if (!globRe('/**/*.js').test('/assets/a-12345678.js') || globRe('/*.js').test('/assets/a-12345678.js') || !globRe('/*.js').test('/payroll.js'))
+    errs.push('tests/build/check.js: the glob check itself is wrong');
+  if (cc(rule('/*.js')) !== 'no-cache, must-revalidate') errs.push('firebase.json: the root scripts (/*.js: payroll.js, firestore-backend.js) must stay no-cache, must-revalidate');
+  const sw = fs.readFileSync(path.join(ROOT, 'service-worker.js'), 'utf8');
+  if (!/const ASSETS = 'schedule-mgr-assets'/.test(sw) || !/\^\\\/assets\\\//.test(sw)) errs.push('service-worker.js: the hashed /assets/ files are not served from their own cache (ASSETS)');
   console.log(`${old.length} files of the old pages, ${built.length} files in dist/, ${errs.length} problems`);
   errs.forEach(e => console.log('  ' + e));
   process.exit(errs.length ? 1 : 0);

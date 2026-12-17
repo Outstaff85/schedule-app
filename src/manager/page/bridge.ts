@@ -27,12 +27,12 @@ import { genToken } from '../data/ids';
 import { fileForStorage, fileToUploadPages } from '../logic/uploads';
 import { reportError } from '../data/telemetry';
 import { bellAct, bellItems, loadFirmMessages, markAllNotifRead, openNotif, renderGreeting, saveFirmMessage, toggleBell, waTemplate } from './header';
-import { editFromWorkerCard, openHoursExportModal, openHoursImportModal, openNotices, openWorkerCard, openWorkerDocUpload, parseHoursExcelFile, parseHoursImagePage, renderClientsPage, renderHrPage, renderSuppliersPage, renderWorkersPage, rescanFromWorkerCard, setWorkersStatus, todayPunchLog, workerBarColor, workerNotices, workerSiteName, workerToday } from './workers';
+import { editFromWorkerCard, openHoursExportModal, openHoursImportModal, openNotices, openWorkerCard, openWorkerDocUpload, parseHoursExcelFile, parseHoursImagePage, renderClientsPage, renderHrPage, renderSuppliersPage, renderWorkersPage, rescanFromWorkerCard, setWorkersStatus, workerBarColor, workerNotices, workerSiteName, workerToday } from './workers';
 import { portalInfo, switchTab } from './nav';
 import { buildPunchLink, copyWorkerLink, deleteWorkerNow, findScanFields, openAddWorker, openEditWorker, regenerateWorkerToken, rescanFromWorkerModal, setWorkerStatus, supplierMonthPayable, workerHasScanPages, workerScanLive } from './worker-window';
 import { render } from './render';
 import { setLanguage } from './language';
-import { closeEditorUnsaved, commitClient, deleteClientsNow, openAddClient, openEditClient, openMapPicker, punchFromClientModal, workersMonthHours } from './clients';
+import { closeEditorUnsaved, commitClient, deleteClientsNow, openAddClient, openEditClient, openMapPicker, punchFromClientModal, workerMonthHours, workersMonthHours } from './clients';
 import { addManualPunch, commitSupplier, deleteSuppliersNow, openAddSupplier, openEditSupplier, openManualPunch } from './suppliers';
 import { __adminPane, __firmWin, __firmsCache, __firmsErr, __logPeriod, __usersErr, adminTeam, deleteTenantsNow, deleteUsersNow, firmSaved, firmsRows, hrNameOf, hrUsers, loadFirms, loadLogPane, logPaneSnapshot, openCreateFirmForm, openCreateUserForm, openEditFirmForm, openEditUserForm, openMyFirmForm, prefetchAdminUsers, resetLogs, setTenantsActive, switchAdminPane, userSaved } from './admin';
 import { closeModal } from './windows';
@@ -579,10 +579,12 @@ provideBridge({
 });
 // The head of the worker card, the notices sheet and the worker window: the
 // plate's colour, site, today's punch, the month's hours and the notices with
-// their actions (by rights).
+// their actions (by rights). Only this worker's punches are read: it runs on every refreshWindows() while one of
+// these windows is open, so it never pairs the whole firm's month (workersMonthHours) to show one worker.
 function workerHeadOf(w?: any){
-  const t=workerToday(w,todayPunchLog()), ns=workerNotices(w,t);
-  return {name:w.name||'', color:workerBarColor(w,ns), site:workerSiteName(w), today:{k:t.k as ''|'in'|'none'|'out'|'vac', time:t.time||''}, monthHours:workersMonthHours()[w.id]||0,
+  const own=getPunchLog().filter((e?: any)=>String(e.workerId)===String(w.id)), day=new Date().toDateString();
+  const t=workerToday(w,own.filter((e?: any)=>new Date(e.ts).toDateString()===day)), ns=workerNotices(w,t);
+  return {name:w.name||'', color:workerBarColor(w,ns), site:workerSiteName(w), today:{k:t.k as ''|'in'|'none'|'out'|'vac', time:t.time||''}, monthHours:workerMonthHours(w.id,own)||0,
     notices:ns.map((n?: any)=>({lvl:n.lvl, word:n.word, title:n.title, icon:n.icon||'', detail:n.detail||'',
       acts:(n.acts||(n.act?[n.act]:[])).map((a?: any)=>({label:a.label, icon:a.icon||'', wa:!!a.wa, run:a.fn}))}))};
 }

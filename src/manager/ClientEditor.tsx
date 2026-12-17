@@ -108,11 +108,13 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
   const editing = editId !== null;
   // the Contract section green once the client has a contract — signed, or uploaded for this client only (owner, 2026-12-09)
   const [hasContract, setHasContract] = React.useState(false);
-  const checkContract = React.useCallback(() => {
+  // read once when the window opens; checked again (onChanged) by the section's shared read, which a change made there
+  // (an upload, a signing) has made fresh (forgetClientContract) — one read of the three calls per open, not three
+  const checkContract = React.useCallback((fresh = false) => {
     if (!editId) { setHasContract(false); return; }
-    clientContractFile(editId).then(f => setHasContract(!!f), () => {});
+    clientContractFile(editId, fresh).then(f => setHasContract(!!f), () => {});
   }, [editId]);
-  React.useEffect(() => { checkContract(); }, [checkContract, props.seq]);
+  React.useEffect(() => { checkContract(true); }, [checkContract, props.seq]);
   const [f, setF] = React.useState<ClientForm>(() => clientFormOf(c));
   const [bill, setBill] = React.useState<Bill>(() => billOf(c));
   const [badLink, setBadLink] = React.useState(false);
@@ -331,7 +333,7 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
           <AccordionContent forceMount hidden={!open.includes('contract')}>
             <ClientContractSection clientId={editId} record={() => clientRecordOf(live.current.f, live.current.bill, c.color || '')}
               contractTemplateId={f.contractTemplateId} setTemplate={id => set('contractTemplateId', id)} takeOn={takeOn} api={api}
-              opened={open.includes('contract')} onChanged={checkContract} />
+              opened={open.includes('contract')} onChanged={() => checkContract()} />
           </AccordionContent>
         </AccordionItem>
 

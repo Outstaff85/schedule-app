@@ -1,4 +1,3 @@
-firebase-functions
-firebase-admin
-requests
-Pillow
+# The full resolved set with its hashes (made from requirements.in; docs/backend.md → The lock file). The deploy's
+# build reads this file: pip on the Cloud Functions image, and the deploy workflow's venv.
+-r requirements.lock

@@ -415,6 +415,23 @@ let fsSeen = 0;
   ok(tn.recent && /Avi Cohen/.test(tn.onsite) && hoursOf(tn.avi) >= 4 && hoursOf(tn.avi) < 4.2
     && (tn.danaOn ? /Dana Levi/.test(tn.onsite) && Math.abs(hoursOf(tn.dana) - tn.danaH) < 0.2 : !/Dana Levi/.test(tn.onsite)),
     'today: a shift open 4h shows 4h (a forgotten IN before it adds nothing), a night shift from before midnight is on shift with its hours while under 16h ' + JSON.stringify(tn));
+  // The worker card's head (workerHeadOf) pairs only that worker's punches: its month hours and today's punch are the
+  // Workers list's figures (workersMonthHours over the whole firm), with punches of several workers this month and today.
+  const head = await p.evaluate(() => {
+    const base = getPunchLog().slice(), now = new Date(), d1 = new Date(now.getFullYear(), now.getMonth(), 1, 8, 0);
+    const p = (id, wid, type, ts) => ({id, workerId: wid, workerName: wid, type, ts: ts.toISOString(), time: String(ts.getHours()).padStart(2, '0') + ':' + String(ts.getMinutes()).padStart(2, '0'), site: '', clientId: 'c1'});
+    const at = (d, h) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, 0);
+    try { savePunchLog(base.concat([p('h-a1', 'w1', 'in', at(d1, 8)), p('h-a2', 'w1', 'out', at(d1, 13)), p('h-d1', 'w2', 'in', at(d1, 9)), p('h-d2', 'w2', 'out', at(d1, 12)),
+      p('h-a3', 'w1', 'in', new Date(now.getTime() - 2 * 36e5))])); } catch (e) {}
+    const list = ManagerBridge.workers().workers, r = {};
+    for (const w of list) { const c = ManagerBridge.card(w.id), n = ManagerBridge.notices(w.id);
+      r[w.id] = {list: [w.monthHours, w.today.k, w.today.time || ''], card: c && [c.monthHours, c.today.k, c.today.time], notices: n && [n.monthHours, n.today.k, n.today.time]}; }
+    try { savePunchLog(base); } catch (e) {}
+    return r;
+  });
+  ok(Object.keys(head).length > 1 && head.w1 && head.w1.list[0] > 0 && head.w1.list[1] === 'in'
+    && Object.values(head).every(x => JSON.stringify(x.card) === JSON.stringify(x.list) && JSON.stringify(x.notices) === JSON.stringify(x.list)),
+    'worker card / notices head: one worker\'s month hours and today\'s punch, the same as the Workers list\'s ' + JSON.stringify(head));
   // Template 3 on a phone: Today (figures, colored lines), Workers, Accounting — screenshots for review.
   await p.setViewportSize({width: 390, height: 844});
   // the phone's frame drawn: the bottom bar instead of the side menu, Today's tiles
@@ -3146,6 +3163,31 @@ let fsSeen = 0;
     return r;
   });
   ok(ccStaff.status && !ccStaff.send && !ccStaff.here && !ccStaff.seal, 'client contracts: a login without the right sees the status, no Send to sign, Sign here or seal ' + JSON.stringify(ccStaff));
+  // One open of the client window sends each contract call once (ClientContract.tsx clientContractData): the window's Contract
+  // colour, the section opened and the colour checked again on the signed contracts found share one read of the three
+  const ccCalls = {};
+  const ccCount = req => {
+    if (req.method() !== 'POST' || !/cloudfunctions\.net\/(sign_documents|contract_templates)$/.test(req.url())) return;
+    let a = ''; try { a = JSON.parse(req.postData() || '{}').action || ''; } catch (e) {}
+    if (['clientDocs', 'clientList', 'list'].includes(a)) ccCalls[a] = (ccCalls[a] || 0) + 1;
+  };
+  p.on('request', ccCount);
+  const ccOpen = await p.evaluate(async () => {
+    document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id));
+    await T.until(() => !document.querySelector('.overlay.open'), 3000);
+    openEditClient('c1');
+    await T.until(() => document.querySelector('#clientModal [data-sec="contract"]') && document.querySelector('#clientModal [data-sec="contract"]').dataset.has === '1', 20000);
+    document.querySelector('#clientModal [data-sec="contract"] button').click();
+    await T.until(() => document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]').length === 2 && document.querySelector('#clientModal [data-testid="client-contract-send"]'), 20000);
+    await T.tick(1500);  // kept: the colour's second check (a signed contract found) would send its calls in this time
+    const r = {signed: document.querySelectorAll('#clientModal [data-testid="client-contract-signed"]').length, has: document.querySelector('#clientModal [data-sec="contract"]').dataset.has};
+    closeModal('clientOverlay');
+    await T.until(() => !document.getElementById('clientOverlay').classList.contains('open'), 3000);
+    return r;
+  });
+  p.off('request', ccCount);
+  ok(ccOpen.signed === 2 && ccOpen.has === '1' && ccCalls.clientDocs === 1 && ccCalls.clientList === 1 && ccCalls.list === 1,
+    'client contracts: one open of the client window (its Contract section opened, signed contracts in it) sends clientDocs, clientList and the templates list once each ' + JSON.stringify({ccOpen, ccCalls}));
   await p.evaluate(() => { switchTab('admin'); switchAdminPane('contracts'); });
   await p.evaluate(() => { window.open = window.__origOpen; window.__opened = undefined; switchAdminPane(null); switchTab('schedule'); });
   // Admin pane: users through the dispatcher

@@ -10,7 +10,9 @@ on the bucket, which this way never has to be made by hand.
   loadWorkerPages   {fileIds: [<storage path>, …]} -> {ok, pages: [{fileId, b64, mediaType}], missing: [<path>]}
                     the worker's scanned pages (pages/, one JPEG each) and signature
                     (signature/, a PNG) — docs/contracts.md → Scanned pages; at most
-                    MAX_PAGES at once, each path checked like any file
+                    MAX_PAGES at once, each path checked like any file; read in parallel
+                    (PAGE_READERS at a time, the order kept), a missing one found by its
+                    read (NotFound), with no exists() call before it
   loadWorkerAssets  {fileId: <storage path>} -> {ok, scanB64, scanMediaType, sigPng, extraPages}
                     the old sidecar (one JSON with the pictures inside), read until the
                     worker's sidecar is split into pages (scripts/migrate/scan_pages.py)
@@ -39,9 +41,17 @@ calls it after users_admin deleteTenant.
 
 import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
+
+try:
+    from google.api_core.exceptions import NotFound
+except ImportError:  # pragma: no cover — google-cloud-storage always brings it; a stand-in for a bare test run
+    class NotFound(Exception):
+        pass
 
 ACTIONS = ("loadWorkerAssets", "loadWorkerPages", "deleteWorkerDoc")
 MAX_PAGES = 20
+PAGE_READERS = 8   # loadWorkerPages: the pages read at once (in parallel, the order kept)
 MANAGER_ROLES = ("superadmin", "tenant_admin", "staff", "hr")
 
 E_NOT_FIRM = "The file doesn't belong to this firm"
@@ -129,12 +139,18 @@ def run(bucket, caller, body, worker_hr=None, signed_lookup=None, keep=None):
     if caller.get("role") not in MANAGER_ROLES:
         return {"error": "Not available for this role"}
 
+    hr_of = {}  # worker_hr read once per worker in this call (a worker's pages and signature share it)
+
     def allowed(path):
         if not _path_ok(path, caller.get("tenantId")):
             return False
         if caller.get("role") == "hr" and caller.get("own"):
             wid = path.split("/")[3] if len(path.split("/")) > 3 else ""
-            if not worker_hr or not wid or worker_hr(wid) != caller.get("uid"):
+            if not worker_hr or not wid:
+                return False
+            if wid not in hr_of:
+                hr_of[wid] = worker_hr(wid)
+            if hr_of[wid] != caller.get("uid"):
                 return False
         return True
 
@@ -149,14 +165,21 @@ def run(bucket, caller, body, worker_hr=None, signed_lookup=None, keep=None):
         ids = [str(x or "") for x in ids]
         if not all(_page_path_ok(p) and allowed(p) for p in ids):
             return {"error": E_NOT_FIRM}
+
+        def read(p):
+            try:
+                return bucket.blob(p).download_as_bytes()
+            except NotFound:
+                return None
+
+        with ThreadPoolExecutor(max_workers=min(PAGE_READERS, len(ids))) as pool:
+            got = list(pool.map(read, ids))   # in the order asked
         pages, missing = [], []
-        for p in ids:
-            blob = bucket.blob(p)
-            if not blob.exists():
+        for p, data in zip(ids, got):
+            if data is None:
                 missing.append(p)
                 continue
-            pages.append({"fileId": p, "b64": base64.b64encode(blob.download_as_bytes()).decode("ascii"),
-                          "mediaType": _media_type(p)})
+            pages.append({"fileId": p, "b64": base64.b64encode(data).decode("ascii"), "mediaType": _media_type(p)})
         return {"ok": True, "pages": pages, "missing": missing}
 
     path = str(body.get("fileId") or "")

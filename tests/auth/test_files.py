@@ -27,6 +27,8 @@ class Blob:
         return self.path in self.store
 
     def download_as_bytes(self):
+        if self.path not in self.store:
+            raise files.NotFound(self.path)   # as google.cloud.storage does
         return self.store[self.path]
 
     def delete(self):
@@ -171,6 +173,32 @@ def test_load_pages_hr_own_only():
     assert files.run(_pages_bucket(), hr, {"action": "loadWorkerPages", "fileIds": [PAGE]}, lambda wid: "u-hr")["ok"]
     assert files.run(_pages_bucket(), hr, {"action": "loadWorkerPages", "fileIds": [PAGE]},
                      lambda wid: "other") == {"error": files.E_NOT_FIRM}
+
+
+def test_load_pages_in_parallel_no_exists_hr_read_once():
+    # the pages are read at once (two downloads meet at a barrier: a serial read would break it), in the order asked,
+    # without an exists() call each, a missing one found by its read; an own-only HR's worker is looked up once
+    import threading
+    b = _pages_bucket()
+    meet, exists_calls, hr_calls = threading.Barrier(2, timeout=5), [], []
+
+    class Slow(Blob):
+        def exists(self):
+            exists_calls.append(self.path)
+            return super().exists()
+
+        def download_as_bytes(self):
+            if self.path in (PAGE, SEF):
+                meet.wait()
+            return super().download_as_bytes()
+
+    b.blob = lambda path: Slow(b.store, path)
+    gone = f"tenants/{T1}/workers/w1/pages/9-0-passport.jpg"
+    hr = {"uid": "u-hr", "role": "hr", "tenantId": T1, "rights": {"workers"}, "own": True}
+    r = files.run(b, hr, {"action": "loadWorkerPages", "fileIds": [SIG, gone, PAGE, SEF]},
+                  lambda wid: hr_calls.append(wid) or "u-hr")
+    assert r["ok"] and [p["fileId"] for p in r["pages"]] == [SIG, PAGE, SEF] and r["missing"] == [gone]
+    assert exists_calls == [] and hr_calls == ["w1"]
 
 
 # ── Signed files are kept (documents plan S0b; docs/contracts.md → Signed files are kept) ──

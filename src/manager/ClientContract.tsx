@@ -36,12 +36,36 @@ const DEFAULT = '-';
 /** What the client has as its contract (owner, 2026-12-09): its newest signed contract, else the contract uploaded for this
  * client only (its own template), else none — the Contract section's colour and Download contract both go by it. */
 export type ClientContractFile = { kind: 'signed'; line: SignedLine } | { kind: 'own'; template: ContractTemplate } | null;
-export async function clientContractFile(clientId: string): Promise<ClientContractFile> {
-  const [d, r, t] = await Promise.all([
-    clientCall<{ docs: ClientDoc[] }>({ action: 'clientDocs', clientId }).then(x => x.docs || [], () => [] as ClientDoc[]),
-    clientCall<{ requests: ClientSignRequest[] }>({ action: 'clientList', clientId }).then(x => x.requests || [], () => [] as ClientSignRequest[]),
-    listTemplates(undefined, { clientId, kind: 'client' }).then(x => x.templates || [], () => [] as ContractTemplate[]),
-  ]);
+/** A client's contract data: its documents, its signing requests and its contract templates (the client's own and the firm's). */
+export type ClientContractData = { docs: ClientDoc[]; reqs: ClientSignRequest[]; templates: ContractTemplate[] };
+/** How long the client window shares one read of the three (the window's Contract colour, the section opened, the colour
+ * checked again when the section finds a signed contract): one read per open instead of three. */
+export const CLIENT_CONTRACT_REUSE_MS = 30000;
+const contractReads = new Map<string, { at: number; p: Promise<ClientContractData> }>();
+/** The three calls (clientDocs, clientList, the client templates) at once — sent once and shared by every caller for
+ * CLIENT_CONTRACT_REUSE_MS (a call under way too); `fresh` sends them again. A read that failed in part is not kept
+ * (each part that failed reads as empty, as before). */
+export function clientContractData(clientId: string, fresh = false): Promise<ClientContractData> {
+  const hit = contractReads.get(clientId);
+  if (hit && !fresh && Date.now() - hit.at < CLIENT_CONTRACT_REUSE_MS) return hit.p;
+  let bad = false;
+  const fail = <T,>(v: T) => () => { bad = true; return v; };
+  const p = Promise.all([
+    clientCall<{ docs: ClientDoc[] }>({ action: 'clientDocs', clientId }).then(x => x.docs || [], fail([] as ClientDoc[])),
+    clientCall<{ requests: ClientSignRequest[] }>({ action: 'clientList', clientId }).then(x => x.requests || [], fail([] as ClientSignRequest[])),
+    listTemplates(undefined, { clientId, kind: 'client' }).then(x => x.templates || [], fail([] as ContractTemplate[])),
+  ]).then(([docs, reqs, templates]) => {
+    if (bad && contractReads.get(clientId)?.p === p) contractReads.delete(clientId);
+    return { docs, reqs, templates };
+  });
+  contractReads.set(clientId, { at: Date.now(), p });
+  return p;
+}
+/** A change made here (a contract uploaded, signed, sent): the next read goes to the server. */
+export function forgetClientContract(clientId: string): void { contractReads.delete(clientId); }
+/** `fresh` (default): read now; false: the window's shared read when it is recent (clientContractData). */
+export async function clientContractFile(clientId: string, fresh = true): Promise<ClientContractFile> {
+  const { docs: d, reqs: r, templates: t } = await clientContractData(clientId, fresh);
   const line = signedLines(d, r)[0];
   if (line) return { kind: 'signed', line };
   const own = t.filter(x => x.clientId === clientId).sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0];
@@ -106,17 +130,27 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
   const pick = React.useRef<HTMLInputElement>(null);
   const may = canFirmSign();
 
+  // after a change made here (a template uploaded, a contract signed): read again from the server
   const loadTemplates = React.useCallback(() => {
     if (!clientId) return;
+    forgetClientContract(clientId);
     listTemplates(undefined, { clientId, kind: 'client' }).then(r => setList(r.templates), () => setList([]));
   }, [clientId]);
   const loadReqs = React.useCallback(() => {
     if (!clientId) return;
+    forgetClientContract(clientId);
     clientCall<{ requests: ClientSignRequest[] }>({ action: 'clientList', clientId }).then(r => setReqs(r.requests || []), () => setReqs([]));
     clientCall<{ docs: ClientDoc[] }>({ action: 'clientDocs', clientId }).then(r => setDocs(r.docs || []), () => setDocs([]));
   }, [clientId]);
-  React.useEffect(() => { if (opened && list === null) loadTemplates(); }, [opened, list, loadTemplates]);
-  React.useEffect(() => { if (opened && reqs === null) loadReqs(); }, [opened, reqs, loadReqs]);
+  // the section opened: the window's own read of the three when it is recent (clientContractData), else a new one
+  const first = React.useRef(false);
+  React.useEffect(() => {
+    if (!opened || !clientId || first.current || (list !== null && reqs !== null)) return;
+    first.current = true;
+    void clientContractData(clientId).then(d => {
+      setList(cur => cur ?? d.templates); setReqs(cur => cur ?? d.reqs); setDocs(cur => cur ?? d.docs);
+    });
+  }, [opened, clientId, list, reqs]);
   // signed but its PDF not built (the build failed after the signature): built now, once per opening — the server keeps one
   const building = React.useRef(new Set<string>());
   const [failed, setFailed] = React.useState<string[]>([]);
@@ -129,6 +163,7 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
         .then(b => {
           setReqs(cur => (cur || []).map(x => (x.id === r.id ? { ...x, part: b.part, status: b.status } : x)));
           setFailed(cur => cur.filter(x => x !== r.id));
+          forgetClientContract(clientId!);
           clientCall<{ docs: ClientDoc[] }>({ action: 'clientDocs', clientId }).then(d => setDocs(d.docs || []), () => {});
         }, () => setFailed(cur => [...cur, r.id]));
     }
@@ -169,6 +204,7 @@ export function ClientContractSection({ clientId, record, contractTemplateId, se
       const details = detailsOf(rec);
       const r = await clientCall<{ id: string; request: ClientSignRequest; link?: string }>({ action: 'clientSend', clientId, templateId: tpl.id, way,
         values, details, origin: location.origin });
+      forgetClientContract(clientId);
       setReqs(cur => [r.request, ...(cur || []).map(x => (x.status === 'sent' ? { ...x, status: 'replaced' as const } : x))]);
       if (way === 'remote' && r.link) {
         setSent({ link: r.link, wa: clientWhatsapp(rec.contactPhone, String(rec.name || ''), r.link,
