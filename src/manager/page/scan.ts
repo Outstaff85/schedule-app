@@ -82,6 +82,10 @@ export function openWorkerModalFromScan(p?: any,reads?: any[],visa?: any){
   const open=(base: any)=>{
     const cur={...base,...ocrFields};
     const v=visaWorkerFields(cur,visa||null);
+    // the window's own number (the draft of a rescan started from it) is the one the visa is checked against: kept
+    // out of the draft, so its "check" frame stays (a draft value drops a field's frame)
+    const draft: any=window.__wDraft;
+    if(v.mismatch&&draft&&draft.vals&&passKey(draft.vals.docId)===passKey(cur.docId)) delete draft.vals.docId;
     showWorkerModal({...cur,...v.fields});
     applyWorkerDraft(); // a rescan started from the open window
     // the mismatch first (it asks for a check), then a document that is no work permit — each its own toast

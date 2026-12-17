@@ -192,6 +192,7 @@ export async function trainingStats(): Promise<TrainingStats | null> {
     return { due: !!j.due, edgesSince: Number(j.edgesSince ?? j.stats?.edgesSince ?? 0), doctypesDue: !!j.doctypesDue, doctypes: j.doctypes || {}, stats: j.stats || {},
       attemptsSince, attemptsAt, attemptsDue: due != null ? !!due : attemptsAt != null && attemptsSince >= attemptsAt,
       passportsSince, idCardsSince, realNeeded,
+      ...(j.realDocs && typeof j.realDocs === 'object' ? { realDocs: j.realDocs } : {}),
       passportsDue: j.passportsDue != null ? !!j.passportsDue : realNeeded != null && passportsSince >= realNeeded,
       idCardsDue: j.idCardsDue != null ? !!j.idCardsDue : realNeeded != null && idCardsSince >= realNeeded,
       loop: { latest: loopOf(j.loop?.latest), history: (Array.isArray(j.loop?.history) ? j.loop.history : []).map(loopOf).filter(Boolean) as LoopReport[] } };
