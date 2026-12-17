@@ -425,9 +425,12 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
             if data:
                 try:
                     held = _visa_frozen_with(stored, requests)
-                    # a signing that froze the visa holds its pages: the summary's list says so (owner, 2026-12-17)
-                    sections.append(("טופס 101" + (" (חתום)" if _signed(w) else "") + (" + ויזה" if held else ""),
-                                     "form101-signed" if _signed(w) else "form101-stored", pymupdf.open(stream=data, filetype="pdf")))
+                    sections.append(("טופס 101" + (" (חתום)" if _signed(w) else ""), "form101-signed" if _signed(w) else "form101-stored",
+                                     pymupdf.open(stream=data, filetype="pdf")))
+                    if held:
+                        # a signing that froze the visa holds its pages after the form's: the summary's list names it
+                        # on a line of its own (owner, 2026-12-17); nothing more goes into the PDF
+                        sections.append(("ויזה", None, None))
                     stored_101 = True
                     attached |= held
                 except Exception:
@@ -502,13 +505,14 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     out = pymupdf.open()
     summary_page(out, summary_rows(db, tenant, w), [s[0] for s in sections], (w.get("name") or "").strip() or "עובד")
     for _label, _key, doc in sections:
-        out.insert_pdf(doc)
+        if doc is not None:
+            out.insert_pdf(doc)
     data = out.tobytes(garbage=4, deflate=True)
     if len(data) > MAX_BYTES:
         raise Refused(413, E_TOO_BIG)
     firm = db.collection("tenants").document(tenant).get()
     name = file_name(w, ((firm.to_dict() or {}).get("companyName") or "") if firm.exists else "")
-    return {"pdf": data, "name": name, "pages": out.page_count, "parts": ["summary"] + [s[1] for s in sections],
+    return {"pdf": data, "name": name, "pages": out.page_count, "parts": ["summary"] + [s[1] for s in sections if s[1]],
             "labels": [s[0] for s in sections], "dropped": dropped + reader.dropped, "withheld": sorted(set(withheld))}
 
 
