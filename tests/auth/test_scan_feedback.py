@@ -799,6 +799,7 @@ def test_a_suppliers_attempts_go_under_its_firm_and_saved_names_only_its_own_wor
     assert _body(main._scan_attempt_outcome({"dir": base, "outcome": "deleted"}, other, db, None))[0] == 403
     assert len(put) == n + 1
 
+
 def test_model_bucket_found_once_per_instance(functions_main, monkeypatch):
     """C20: the project's bucket is probed (a Storage list) once per instance, not on every call; a failed probe is not
     kept, so the next call tries again."""
