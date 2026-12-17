@@ -23,7 +23,7 @@ In the scan window (docs/scan.md → The scan window):
 - **Corners** — a tap on a page opens its photo with the frame the model found; the user drags a corner and taps Apply. The model's corners and the user's are an example.
 - **Page kind** — each page shows the kind Haiku gave it (ID card, its back, ספח, passport, contract, other); the user can pick another. Haiku's kind and the user's are an example.
 
-On **Done**, every page the server found is sent in the background to the function `scan_feedback` (`src/scan/server.ts`, `sendFeedback`); with no network (or a server error, 5xx) the examples wait in a queue on the phone (IndexedDB `scanFeedback`, `src/scan/feedback-queue.ts`; in memory where there is no IndexedDB) and go the next time the scan window opens; a batch the server refuses (4xx) is dropped (docs/scan.md → Training examples). A page:
+On **Done**, every page the server found is sent in the background to the function `scan_feedback` (`src/scan/server.ts`, `sendFeedback`); with no network (or a server error, 5xx) the examples wait in a queue on the phone (IndexedDB `scanFeedback`, `src/scan/feedback-queue.ts`; in memory where there is no IndexedDB) and go the next time the scan window opens; a batch the server refuses (4xx but 401, 408, 429) is dropped (docs/scan.md → Training examples). A page:
 
 | | sends | kept? |
 |---|---|---|

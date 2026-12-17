@@ -22,7 +22,7 @@ import { Figures, Section } from '@/components/shared/section';
 import { PagedList } from '@/components/shared/paged-list';
 import type { AdminSnapshot, LogPane, ManagerBridge } from './bridge';
 import {
-  aiNote, errorText, kindLabel, sec, shortWhen, steps, stepsText, summaryText, timingsSummary, timingText, type ErrorRow, type TimingRow,
+  aiNote, errorText, kindLabel, logTime, sec, shortWhen, steps, stepsText, summaryText, timingsSummary, timingText, type ErrorRow, type TimingRow,
 } from './adminlogs';
 
 export function LogsPane({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }) {
@@ -67,7 +67,7 @@ function Errors({ rows, label, locale, api }: { rows: ErrorRow[]; label: string;
     <Section label={tr('{0} error{1}{2}', { 0: rows.length, 1: rows.length === 1 ? '' : 's', 2: ' · ' + label })} data-testid="errors-list">
       <PagedList items={rows} render={(r, i) => (
         <Plate key={i} data-testid="error-row" className="mb-1.5" color="var(--bad)" title={<span className="whitespace-normal font-medium">{r.message || ''}</span>}
-          sub={<span className="whitespace-normal"><span className="font-mono">{shortWhen(r.when, locale)}</span>{[r.page, r.source, r.user || r.worker].filter(Boolean).map(x => ' · ' + x).join('')}</span>}
+          sub={<span className="whitespace-normal"><span className="font-mono">{shortWhen(logTime(r), locale)}</span>{[r.page, r.source, r.user || r.worker].filter(Boolean).map(x => ' · ' + x).join('')}</span>}
           right={<Button size="icon-sm" variant="ghost" data-testid="error-copy" title={tr('Copy error')} aria-label={tr('Copy error')} onClick={() => api.copyText(errorText(r))}><IconCopy className="size-4" /></Button>} />
       )} />
     </Section>
@@ -125,7 +125,7 @@ function Timings({ rows, label, firm, locale, api }: { rows: TimingRow[]; label:
           return (
             <Plate key={i} data-testid="timing-row" data-slow={s ? '1' : undefined} className="mb-1.5" color={s ? 'var(--warn)' : 'var(--neutral)'}
               title={<span>{kindLabel(r.kind)}{d.aborted ? <span className="font-normal text-warn"> {String(d.aborted)}</span> : null}</span>}
-              sub={<span className="grid whitespace-normal">{st && <span>{st}</span>}<span><span className="font-mono">{shortWhen(r.when, locale)}</span>{where}</span></span>}
+              sub={<span className="grid whitespace-normal">{st && <span>{st}</span>}<span><span className="font-mono">{shortWhen(logTime(r), locale)}</span>{where}</span></span>}
               right={<span className="flex items-center gap-1">
                 <b className={s ? 'text-sm text-warn' : 'text-sm text-ink'}>{sec(r.totalMs)}</b>
                 <Button size="icon-sm" variant="ghost" data-testid="timing-copy" title={tr('Copy')} aria-label={tr('Copy')} onClick={() => api.copyText(timingText(r, firm))}><IconCopy className="size-4" /></Button>
@@ -177,10 +177,10 @@ function printPane(pane: LogPane, firm: (id?: string) => string, api: ManagerBri
     summary = sum.length ? `<h3>${tr('Summary (median / 90%)')}</h3><table><tr><th ${th}>${tr('What')}</th><th ${th}>${tr('Count')}</th><th ${th}>${tr('Median')}</th><th ${th}>90%</th><th ${th}>${tr('Median by step')}</th></tr>`
       + sum.map(x => `<tr><td ${td}>${esc(x.label)}</td><td ${td}>${x.count}</td><td ${td}>${sec(x.median)}</td><td ${td}>${sec(x.p90)}</td><td ${td}>${esc(stepsText(x.steps))}</td></tr>`).join('') + '</table>' : '';
     body = `<table><tr><th ${th}>${tr('When')}</th><th ${th}>${tr('What')}</th><th ${th}>${tr('Total')}</th><th ${th}>${tr('Steps')}</th><th ${th}>${tr('Firm · user · device')}</th></tr>`
-      + t.map(r => { const d = r.details || {}; return `<tr><td ${td}>${esc(new Date(r.when || '').toLocaleString())}</td><td ${td}>${esc(kindLabel(r.kind))}${d.aborted ? ' (' + esc(String(d.aborted)) + ')' : ''}</td><td ${td}>${sec(r.totalMs)}</td><td ${td}>${esc(stepsText(steps(r.kind, d)))}</td><td ${td}>${esc([firm(r.tenantId), r.user, d.device].filter(Boolean).join(' · '))}</td></tr>`; }).join('') + '</table>';
+      + t.map(r => { const d = r.details || {}; return `<tr><td ${td}>${esc(new Date(logTime(r)).toLocaleString())}</td><td ${td}>${esc(kindLabel(r.kind))}${d.aborted ? ' (' + esc(String(d.aborted)) + ')' : ''}</td><td ${td}>${sec(r.totalMs)}</td><td ${td}>${esc(stepsText(steps(r.kind, d)))}</td><td ${td}>${esc([firm(r.tenantId), r.user, d.device].filter(Boolean).join(' · '))}</td></tr>`; }).join('') + '</table>';
   } else {
     body = `<table><tr><th ${th}>${tr('When')}</th><th ${th}>${tr('Page')}</th><th ${th}>${tr('Source')}</th><th ${th}>${tr('Message')}</th></tr>`
-      + (rows as ErrorRow[]).map(r => `<tr><td ${td}>${esc(r.when ? new Date(r.when).toLocaleString() : '')}</td><td ${td}>${esc(r.page || '')}</td><td ${td}>${esc(r.source || '')}</td><td ${td}>${esc(r.message || '')}</td></tr>`).join('') + '</table>';
+      + (rows as ErrorRow[]).map(r => `<tr><td ${td}>${esc(logTime(r) ? new Date(logTime(r)).toLocaleString() : '')}</td><td ${td}>${esc(r.page || '')}</td><td ${td}>${esc(r.source || '')}</td><td ${td}>${esc(r.message || '')}</td></tr>`).join('') + '</table>';
   }
   const win = window.open('', '_blank');
   if (!win) { api.toast(tr('Allow pop-ups to print')); return; }

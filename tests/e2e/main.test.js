@@ -4997,20 +4997,30 @@ let fsSeen = 0;
     for (let i = 0; i < 40; i++) items.push({type:'timing', kind:'appOpen', totalMs:1000 + i, tenantId:'tenant-one', user:'boss', role:'superadmin', details:{}});
     await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'logBatch', items})});
   });
-  // Telemetry kept on the device at a close and sent again at the next open (docs/app-core.md → Telemetry): the same
-  // ids sent twice (the second batch with a new item beside them) are written once, the new item too, and both
-  // sends answer ok; the item's own time is the row's `when`
+  // Telemetry kept on the device at a close and sent again at the next open (docs/app-core.md → Telemetry;
+  // writeTelemetry in src/lib/firestore-backend.ts): an item's id is its document id, its own time is kept as `at`
+  // and `when` is the time of the writing; the same ids sent twice (the second batch with a new item beside them)
+  // are written once; a resend that would change what a row says is refused by the rules — the batch then goes one
+  // item at a time, so the others still land, and the reply is an error (the app keeps the items to send again)
   const tre = await p.evaluate(async () => {
     const at = new Date(Date.now() - 1000).toISOString(), tag = 'e2e-resend-' + Date.now().toString(36);
-    const a = {id: tag + '-a', at, type:'error', page:'x', role:'manager', message: tag + ' a', source:'e2e'};
-    const b = {id: tag + '-b', at, type:'error', page:'x', role:'manager', message: tag + ' b', source:'e2e'};
-    const send = async items => (await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'logBatch', items})})).json()).ok;
-    const first = await send([a]), second = await send([a, b]);
+    const it = k => ({id: tag + '-' + k, at, type:'error', page:'x', role:'manager', message: tag + ' ' + k, source:'e2e'});
+    const send = async items => await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'logBatch', items})})).json();
+    const first = (await send([it('a')])).ok, second = (await send([it('a'), it('b')])).ok;
+    // straight to the backend (the dispatcher would log its refusal as a console warning, and so an error row)
+    const b = await window.__fsBackendLoad;
+    const changed = await b.handleAction('logBatch', {action:'logBatch', items: [Object.assign(it('a'), {message: tag + ' changed'}), it('c')]}, {})
+      .then(r => r || {}, e => ({error: String((e && (e.code || e.message)) || e)}));
     const rows = ((await (await fetch(API_URL + '?action=loadErrors' + gsAuthQuery())).json()).rows || []).filter(r => String(r.message).startsWith(tag));
-    return {first, second, msgs: rows.map(r => r.message).sort().join(','), when: rows.map(r => r.when === at).join(',')};
+    return {first, second, changedOk: !!changed.ok, changedErr: String(changed.error || ''),
+      msgs: rows.map(r => r.message).sort().join(','), ids: rows.map(r => r.id).sort().join(','),
+      at: rows.every(r => r.at === at), when: rows.every(r => r.when && r.when !== at && r.when > at), tag};
   });
-  ok(tre.first === true && tre.second === true && /^e2e-resend-\w+ a,e2e-resend-\w+ b$/.test(tre.msgs) && tre.when === 'true,true',
-    'telemetry: a resent batch writes each id once (the rules allow only a create) and keeps the item\'s own time ' + JSON.stringify(tre));
+  ok(tre.first === true && tre.second === true && tre.msgs === [tre.tag + ' a', tre.tag + ' b', tre.tag + ' c'].join(',')
+    && tre.ids === [tre.tag + '-a', tre.tag + '-b', tre.tag + '-c'].join(',') && tre.at && tre.when,
+    'telemetry: the item\'s id is the row\'s id, its own time `at`, `when` the writing\'s time; a resent batch writes each id once ' + JSON.stringify(tre));
+  ok(!tre.changedOk && /permission|insufficient/i.test(tre.changedErr),
+    'telemetry: a resend that changes a row is refused and answered as an error, the batch\'s other items written one by one ' + JSON.stringify(tre));
   for (const [w, h] of [[1280, 800], [390, 800]]) {
     await p.setViewportSize({width:w, height:h});
     await p.evaluate(() => { switchTab('admin'); switchAdminPane('errors'); });

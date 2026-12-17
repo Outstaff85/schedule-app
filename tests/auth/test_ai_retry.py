@@ -75,12 +75,43 @@ def test_too_long_retry_after_gives_up(pauses):
     assert _align(post) == {"error": "slow down"} and len(sent) == 1 and pauses == []
 
 
+def _clock_at(monkeypatch, after):
+    """time.monotonic for ai.run: the first try's failure comes `after` seconds in."""
+    clock = [0, after]
+    monkeypatch.setattr(ai, "time", types.SimpleNamespace(monotonic=lambda: clock.pop(0) if clock else after))
+
+
 def test_no_retry_past_the_window(pauses, monkeypatch):
-    # the first try's failure came after 18 s: a 4 s pause (retry-after) would end past RETRY_WINDOW (20 s)
-    clock = [0, 18]
-    monkeypatch.setattr(ai, "time", types.SimpleNamespace(monotonic=lambda: clock.pop(0) if clock else 18))
+    # a scan read's first try failed after 12 s: a 4 s pause would leave no room for a whole try (5 + 75 s) in 95 s
+    _clock_at(monkeypatch, 12)
     post, sent = _replies((529, "{}", {"retry-after": "4"}), GOOD)
     assert "error" in _align(post) and len(sent) == 1 and pauses == []
+
+
+def test_hours_table_has_a_longer_window(pauses, monkeypatch):
+    # the hours table (150 s answers, 280 s budget): the same late failure is still tried again
+    _clock_at(monkeypatch, 12)
+    post, sent = _replies((529, "{}", {"retry-after": "4"}), (200, '{"content":[{"type":"text","text":"{}"}]}'))
+    ai.run("aiReadHoursTable", {"image": "I"}, "KEY", post, "m", "a")
+    assert len(sent) == 2 and pauses == [4]
+
+
+@pytest.mark.parametrize("action", ai.ACTIONS)
+def test_worst_case_fits(action):
+    """A retry started at the last moment the window allows, then a full connect and answer: the call still ends
+    within its budget — under the app's 100 s abort for every scan read, under ai_read's 300 s for all."""
+    worst = ai.retry_window(action) + ai.CONNECT_TIMEOUT + ai.read_timeout(action)
+    assert worst <= ai.CALL_BUDGETS.get(action, ai.CALL_BUDGET) and worst < 300
+    if action != "aiReadHoursTable":
+        assert worst < 100 and ai.read_timeout(action) == 75
+    else:
+        assert ai.read_timeout(action) == 150
+    # the window is what reply_pause / exception_pause hold to
+    w = ai.retry_window(action)
+    assert ai.reply_pause(0, 529, "{}", None, w - 1.5, w) == 1.5
+    assert ai.reply_pause(0, 529, "{}", None, w - 1.4, w) is None
+    assert ai.exception_pause(0, ConnectionResetError(), w - 1.4, w) is None
+    assert ai.retry_window(action) > 0
 
 
 def test_three_tries_at_most(pauses):
@@ -104,23 +135,23 @@ def test_pause_rules():
     assert ai.reply_pause(2, 500, "{}", None, 0) is None                       # the third answer stands
     assert ai.reply_pause(0, 429, "{}", {"retry-after": str(ai.RETRY_AFTER_MAX)}, 0) == ai.RETRY_AFTER_MAX
     assert ai.reply_pause(0, 429, "{}", {"retry-after": str(ai.RETRY_AFTER_MAX + 1)}, 0) is None
-    assert ai.reply_pause(0, 500, "{}", None, ai.RETRY_WINDOW - 1) is None     # 19 + 1.5 > 20
+    assert ai.reply_pause(0, 500, "{}", None, ai.retry_window("aiReadDoc") - 1) is None   # 14 + 1.5 > 15
     assert ai.exception_pause(0, ConnectionResetError(), 0) == 1.5
     assert ai.exception_pause(0, ai.AnswerTimeout(), 0) is None
 
 
 def test_post_timeouts_and_headers(monkeypatch):
-    """main._anthropic_post: (connect, read) timeouts under the app's 100 s, a read timeout raised as
+    """main._anthropic_post: (connect, the action's read) timeouts, a read timeout raised as
     ai.AnswerTimeout, a connect timeout left a connection error, the retry-after header handed on."""
     requests = pytest.importorskip("requests")
     # main.py imports firebase_functions and firebase_admin at load; read the function from its source instead
     src = open(os.path.join(HERE, "..", "..", "functions-auth", "main.py"), encoding="utf-8").read()
-    start = src.index("ANTHROPIC_TIMEOUT = ")
-    end = src.index("\n\n\n", src.index("def _anthropic_post"))
+    start = src.index("def _anthropic_post")
+    end = src.index("\n\n\n", start)
     ns = {"requests": requests, "ai": ai}
     exec(src[start:end], ns)
-    connect, read = ns["ANTHROPIC_TIMEOUT"]
-    assert connect <= 15 and read + ai.RETRY_WINDOW < 100
+    # ai_read passes the action's read timeout
+    assert "_anthropic_post(u, p, h, read)" in src and "read = ai.read_timeout(action)" in src
     calls = []
 
     class Resp:
@@ -130,7 +161,9 @@ def test_post_timeouts_and_headers(monkeypatch):
         calls.append(timeout)
         return Resp()
     monkeypatch.setattr(requests, "post", fake)
-    assert ns["_anthropic_post"]("u", {}, {}) == (429, "{}", {"retry-after": "3"}) and calls == [(connect, read)]
+    assert ns["_anthropic_post"]("u", {}, {}) == (429, "{}", {"retry-after": "3"}) and calls == [(ai.CONNECT_TIMEOUT, 75)]
+    ns["_anthropic_post"]("u", {}, {}, ai.read_timeout("aiReadHoursTable"))
+    assert calls[-1] == (ai.CONNECT_TIMEOUT, 150)
 
     def slow(*a, **k):
         raise requests.exceptions.ReadTimeout("read timed out")

@@ -7,7 +7,8 @@
 const DB = 'scanner', STORE = 'batches', KEY = 'current', KEEP_MS = 3 * 60 * 1000;
 
 /** A run of one request in an object store of an IndexedDB database (version 1, the store made on its first open), the
- *  database closed after it; it rejects when there is no IndexedDB here (a private window, blocked storage). */
+ *  database closed after it: resolved with the request's result once its transaction commits, rejected when it aborts
+ *  (a quota refused at the commit) or there is no IndexedDB here (a private window, blocked storage). */
 export type IdbRun = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) => Promise<T>;
 /** The one IndexedDB wrapper of the scanner's keeps on the phone: the batches here, the page examples' queue
  *  (feedback-queue.ts). keyPath: the rows' own key (none: a key given with each put); idb: the factory (the browser's
@@ -28,10 +29,12 @@ export function idbStore(name: string, store: string, keyPath?: string, idb?: ID
   return async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
     const d = await db();
     try {
+      // settled by the transaction, not the request: a write the quota refuses fails at the commit (abort)
       return await new Promise<T>((resolve, reject) => {
-        const req = fn(d.transaction(store, mode).objectStore(store));
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        const tx = d.transaction(store, mode), req = fn(tx.objectStore(store));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onabort = () => reject(tx.error || req.error || new Error('IndexedDB transaction aborted'));
+        tx.onerror = () => reject(tx.error || req.error);
       });
     } finally { d.close(); }
   };

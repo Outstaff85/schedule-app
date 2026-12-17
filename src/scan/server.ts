@@ -3,7 +3,7 @@
 // attempts told the worker's id, the scanner's settings and its training figures (Admin → Scanner). Finding and cutting the documents is the phone's (the full-screen scanner, src/scan/ui/ and src/scan/engine/ — docs/scan.md → The scan window).
 import { SCAN_FEEDBACK_FN_URL } from '@/manager/logic/functions';
 import { loadFirestoreBackend } from '@/manager/data/api';
-import { drain, feedbackQueue } from './feedback-queue';
+import { busyRetryMs, feedbackQueue, pump } from './feedback-queue';
 
 async function post(url: string, body: unknown) {
   const idToken = await (await loadFirestoreBackend()).idToken();
@@ -15,8 +15,9 @@ async function post(url: string, body: unknown) {
   const json = await resp.json().catch(() => null);
   if (!resp.ok || !json || !json.ok) {
     // the status goes with the error: the page examples' queue drops a batch the server refused (feedback-queue.ts)
-    const e = new Error((json && (json.error || json.reason)) || 'HTTP ' + resp.status) as Error & { status?: number };
+    const e = new Error((json && (json.error || json.reason)) || 'HTTP ' + resp.status) as Error & { status?: number; retryAfter?: number };
     e.status = resp.status;
+    if (json && typeof json.retryAfter === 'number') e.retryAfter = json.retryAfter; // a 429's wait (Retry-After is not exposed through CORS)
     throw e;
   }
   return json;
@@ -95,7 +96,15 @@ export type ScanDocument = {
 };
 export async function sendScanDocument(doc: ScanDocument): Promise<void> {
   attemptsSaved(doc.workerId);
-  try { await post(SCAN_FEEDBACK_FN_URL, { action: 'document', sessionId: scanSessionId(), ...doc }); } catch { /* offline or refused: this one is not collected */ }
+  const body = { action: 'document', sessionId: scanSessionId(), ...doc };
+  for (let tryNo = 1; ; tryNo++) {
+    try { await post(SCAN_FEEDBACK_FN_URL, body); return; } catch (e) {
+      // the server busy (429): tried again a few times in the background; offline or refused: this one is not collected
+      const wait = busyRetryMs(e, tryNo);
+      if (wait === null) return;
+      await new Promise(r => setTimeout(r, wait));
+    }
+  }
 }
 
 /** A page's training example (functions/feedback.py): the scan window's pages are cut by the phone
@@ -110,22 +119,14 @@ export type Example = {
   doctypeConfirmed?: true;
   sessionId?: string; workerId?: string; turnBy?: 'face' | 'haiku' | 'model';
 };
-let sending = false;
-
 /** Adds the scan's examples to the phone's queue (IndexedDB, feedback-queue.ts) and sends the queue in the background,
- * 10 at a time: a batch the server refuses (4xx) is dropped; what cannot be sent now (no network, a server error, not
- * signed in) waits for the next scan. Never throws. */
+ * 10 at a time (pump): a batch the server refuses (4xx but 401, 408, 429) is dropped; what cannot be sent now (no
+ * network, a server error, not signed in) waits for the next scan. Never throws. */
 export async function sendFeedback(examples: Example[] = []): Promise<void> {
   const q = feedbackQueue<Example>();
   if (examples.length) await q.add(examples);
-  if (sending) return;
-  sending = true;
-  try {
-    // no token (not signed in yet): kept — the server would refuse them (401) and they would be dropped
-    if (!(await (await loadFirestoreBackend()).idToken())) return;
-    await drain(q, batch => post(SCAN_FEEDBACK_FN_URL, { action: 'add', examples: batch }));
-  } catch { /* the backend did not load: kept for the next time */ }
-  finally { sending = false; }
+  await pump(q, async () => (await loadFirestoreBackend()).idToken(),
+    batch => post(SCAN_FEEDBACK_FN_URL, { action: 'add', examples: batch }));
 }
 
 /** How the scan window uses the document type model (Admin → Scanner's Off / Shadow / Mixed); shadow

@@ -8,7 +8,8 @@
 //  - a complete set is read incrementally from its newest `when` less the margin; Refresh (full) reads it all;
 //  - an incremental answer is merged by id, newest first, the rows out of a rolling period dropped, and nothing
 //    new keeps the same array; an answer at the read cap replaces the period;
-//  - a full localStorage keeps the rows in memory only; dropLogs (Reset) drops them all.
+//  - a full localStorage keeps the rows in memory only; dropLogs (Reset) drops them all, and an incremental answer
+//    arriving after it is not kept.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -136,6 +137,19 @@ await run('an incremental answer at the read cap replaces the period', () => {
   const fresh = Array.from({ length: M.LOG_READ_MAX.timings }, (_, i) => ({ id: 't' + i, when: '2026-12-02T10:00:00.000Z', kind: 'open', totalMs: i }));
   const set = M.foldLog('timings', '30d', FROM, null, fresh, since);
   assert.equal(set.rows.length, M.LOG_READ_MAX.timings); assert.ok(!set.rows.some(r => r.id === 'x'));
+});
+
+await run('an incremental answer arriving after dropLogs (Reset during the load) is not kept', () => {
+  M.dropLogs();
+  M.foldLog('errors', '30d', FROM, null, [err('a', '2026-12-01T10:00:00.000Z')], null);
+  const since = M.logReadSince('errors', '30d', false);
+  assert.ok(since);
+  M.dropLogs();   // Reset while the read is on its way
+  const set = M.foldLog('errors', '30d', FROM, null, [err('b', '2026-12-02T10:00:00.000Z')], since);
+  assert.equal(set.complete, false);
+  assert.equal(M.heldLog('errors', '30d'), null, 'nothing held');
+  assert.equal(ls.getItem(KEY), null, 'nothing stored');
+  assert.equal(M.logReadSince('errors', '30d', false), null, 'the next read is a full one');
 });
 
 await run('a full localStorage keeps the rows in memory only; dropLogs drops them all', () => {

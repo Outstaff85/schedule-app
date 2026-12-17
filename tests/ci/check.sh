@@ -192,6 +192,13 @@ for name in 'Build functions venv' 'Build functions-auth venv' 'Firebase CLI' "L
   awk -v n="      - name: $name" 'index($0, n) == 1 {f=1; next} f && /^      - /{exit} f' "$DF" | grep -qE '^        timeout-minutes: [0-9]+' \
     || bad "deploy-functions.yml: the step \"$name\" has no timeout-minutes (or is missing)"
 done
+# LibreOffice's step outlasts the script's worst case (3 tries × (update + install) × 8 min); its cache follows the
+# script and the runner's image
+lo="$(awk -v n="      - name: LibreOffice (the Word templates' test)" 'index($0, n) == 1 {f=1; next} f && /^      - /{exit} f' "$DF" | sed -nE 's/^        timeout-minutes: ([0-9]+).*/\1/p')"
+[ -n "$lo" ] && [ "$lo" -gt 48 ] || bad "deploy-functions.yml: LibreOffice's timeout-minutes ($lo) below the script's worst case (48 min)"
+grep -qF "path: ~/lo-debs" "$DF" || bad "deploy-functions.yml: LibreOffice's packages not cached"
+grep -E '^ +key: lo-debs-' "$DF" | grep -qF "hashFiles('scripts/ci-libreoffice.sh')" || bad "deploy-functions.yml: the lo-debs cache key does not follow the script"
+grep -E '^ +key: lo-debs-' "$DF" | grep -qF 'steps.image.outputs.id' || bad "deploy-functions.yml: the lo-debs cache key does not follow the runner's image"
 
 [ "$fail" = 0 ] && echo "CI checks: ok"
 exit "$fail"

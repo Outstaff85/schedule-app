@@ -581,7 +581,7 @@ provideBridge({
   async exportHours(id?: any,y?: any,m?: any,format?: any){
     const win=format==='pdf'?openPrintWindow(tr('Preparing…')):undefined;
     if(!await ensurePunchesSince(new Date(y,m,0))){ win?.close(); return; }
-    exportShiftsDetail(id,y,m,format,win);
+    try{ exportShiftsDetail(id,y,m,format,win); }catch(e){ win?.close(); throw e; } // never a window left on "Preparing…"
   },
 });
 // The head of the worker card, the notices sheet and the worker window: the

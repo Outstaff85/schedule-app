@@ -11,11 +11,13 @@
 // A write started as the page goes away (a close, the reload after a login)
 // rarely commits before the page is gone, so whatever is not confirmed yet —
 // the queue and the batch still on its way — is also kept in localStorage
-// (PENDING_KEY) when the page is hidden or closed, and sent again by the next
-// open of the app on this device (after its sign-in). Each item carries a
-// stable id (its document id) and its own time (`at`), so a batch that did
-// reach the server before the page closed is not written twice: the rules
-// allow only a create, and the backend counts a refused resend as written.
+// (PENDING_KEY) when the page is hidden or closed, merged by id with what
+// other tabs kept there, and sent again by the next open of the app on this
+// device (after its sign-in); a confirmed send takes its ids out of the stored
+// copy. Each item carries a stable id (its document id) and its own time
+// (`at`, shown in Admin → Errors / Timings), so a batch that did reach the
+// server before the page closed is not written twice: the rules let a resend
+// of the same document change only its `when` (the time of the writing).
 import { API_URL } from './api';
 import { getSession } from './session';
 
@@ -48,24 +50,40 @@ function unconfirmed(): Rec[] {
   for (const it of inFlight.concat(queue)) { const id = String(it.id || ''); if (id && seen.has(id)) continue; seen.add(id); out.push(it); }
   return out;
 }
-// The unconfirmed items written to the device (newest kept within the limits), or the key removed when none is left.
+const tooOld = (it: Rec, now: number): boolean => Date.parse(it.at) < now - PENDING_MAX_AGE_MS;
+function readPending(): Rec[] {
+  try { const v = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]'); return Array.isArray(v) ? v.filter(it => it && typeof it === 'object' && it.id) : []; }
+  catch { return []; }
+}
+// The stored copy written back: each id once, oldest first, within the limits (the newest kept), or removed when empty.
+function writePending(items: Rec[]): void {
+  const now = Date.now(), seen = new Set<string>();
+  let list = items.filter(it => { const id = String(it.id); if (seen.has(id) || tooOld(it, now)) return false; seen.add(id); return true; })
+    .sort((x, y) => String(x.at || '').localeCompare(String(y.at || ''))).slice(-PENDING_MAX);
+  let text = JSON.stringify(list);
+  while (list.length && text.length > PENDING_MAX_CHARS) { list = list.slice(1); text = JSON.stringify(list); }
+  if (list.length) localStorage.setItem(PENDING_KEY, text); else localStorage.removeItem(PENDING_KEY);
+}
+// This page's unconfirmed items merged by id into what the device holds (another tab's items stay), written back.
 export function savePendingTelemetry(): void {
   try {
-    const now = Date.now();
-    let items = unconfirmed().filter(it => !(Date.parse(it.at) < now - PENDING_MAX_AGE_MS)).slice(-PENDING_MAX);
-    let text = JSON.stringify(items);
-    while (items.length && text.length > PENDING_MAX_CHARS) { items = items.slice(1); text = JSON.stringify(items); }
-    if (items.length) localStorage.setItem(PENDING_KEY, text); else localStorage.removeItem(PENDING_KEY);
+    const mine = unconfirmed(), ids = new Set(mine.map(it => String(it.id)));
+    writePending(readPending().filter(it => !ids.has(String(it.id))).concat(mine));
   } catch { /* storage full or blocked: only this page's copy */ }
+}
+// Confirmed ids taken out of the stored copy (whichever tab kept them).
+function dropPending(ids: Set<string>): void {
+  try {
+    const kept = readPending();
+    const left = kept.filter(it => !ids.has(String(it.id)));
+    if (left.length !== kept.length) writePending(left);
+  } catch { /* storage blocked */ }
 }
 // At the app's start: the items an earlier page kept go back into the queue (each id once, too old ones dropped)
 // and are sent with the first flush. The key stays until they are confirmed.
 export function restorePendingTelemetry(): number {
-  let kept: Rec[] = [];
-  try { const v = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]'); if (Array.isArray(v)) kept = v; } catch { /* none */ }
   const now = Date.now(), have = new Set(unconfirmed().map(it => String(it.id)));
-  const back = kept.filter(it => it && typeof it === 'object' && it.id && !have.has(String(it.id))
-    && !(Date.parse(it.at) < now - PENDING_MAX_AGE_MS)).slice(-PENDING_MAX);
+  const back = readPending().filter(it => !have.has(String(it.id)) && !tooOld(it, now)).slice(-PENDING_MAX);
   if (!back.length) return 0;
   queue = back.concat(queue);
   if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX);
@@ -80,12 +98,11 @@ export function flushTelemetry(): Promise<boolean> {
   inFlight = inFlight.concat(items);
   const body = JSON.stringify({action: 'logBatch', items});
   const settle = (ok: boolean): boolean => {
-    const ids = new Set(items.map(it => it.id));
-    inFlight = inFlight.filter(it => !ids.has(it.id));
+    const ids = new Set(items.map(it => String(it.id)));
+    inFlight = inFlight.filter(it => !ids.has(String(it.id)));
     if (ok) {
       failures = 0;
-      // The device's copy follows: it may hold these (saved while the send was on its way).
-      try { if (localStorage.getItem(PENDING_KEY) != null) savePendingTelemetry(); } catch { /* storage blocked */ }
+      dropPending(ids);         // the device's copy may hold them (saved while the send was on its way, or by another tab)
     } else {
       // Back to the front of the queue, tried again later — or kept on the device at the page's close.
       queue = items.concat(queue);

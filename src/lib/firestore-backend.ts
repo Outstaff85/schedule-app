@@ -658,28 +658,27 @@ export async function initFirestoreBackend() {
       body: JSON.stringify(Object.assign({}, params, {token: undefined, secret: undefined}))});
     try { return await res.json(); } catch { return {error: 'The server returned an error (HTTP ' + res.status + ')'}; }
   }
-  // Telemetry (src/manager/data/telemetry.ts): an item's `id` (TELEMETRY_ID_RE) is its document id and its `at`
-  // (an ISO time, at most 7 days old) its `when`, so a batch sent again by the next open of the app (kept on the
-  // device at the page's close) writes nothing twice: the rules allow only a create, so a resent item is refused.
-  // A refused batch is written one item at a time, and an item refused that way counts as written already.
+  // Telemetry (src/manager/data/telemetry.ts): an item's `id` (TELEMETRY_ID_RE) is its document id, its `at` (an
+  // ISO time: when it happened) is kept as `at`, and `when` is the time of this write (what Admin → Errors /
+  // Timings read by). A batch sent again by the next open of the app (kept on the device at the page's close)
+  // writes nothing twice: the rules let a write to an existing telemetry document change only its `when`.
+  // A refused batch is written one item at a time, so the others still land, and the refusal is returned.
   const TELEMETRY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
   async function writeTelemetry(params: Rec): Promise<Reply> {
     const items: Rec[] = params.action === 'logBatch' ? (params.items || []).slice(0, 60)
       : [Object.assign({type: params.action === 'logTiming' ? 'timing' : 'error'}, params)];
     const clip = (v: unknown, n: number) => String(v == null ? '' : v).slice(0, n);
-    const now = Date.now(), nowIso = new Date(now).toISOString();
-    const whenOf = (at: unknown): string => {
-      const t = Date.parse(String(at || ''));
-      return ISO_RE.test(String(at || '')) && t <= now + 300000 && t >= now - 7 * 86400000 ? String(at) : nowIso;
-    };
+    const when = new Date().toISOString();
     const writes: [any, Rec][] = items.map(d => {
-      const name = d.type === 'timing' ? 'timings' : 'errors', when = whenOf(d.at);
+      const name = d.type === 'timing' ? 'timings' : 'errors';
       const ref = TELEMETRY_ID_RE.test(String(d.id || '')) ? F.doc(db, name, String(d.id)) : F.doc(F.collection(db, name));
-      return [ref, d.type === 'timing' ? {when, kind: clip(d.kind,40),
+      const v: Rec = d.type === 'timing' ? {when, kind: clip(d.kind,40),
         totalMs: Math.max(0, Math.round(Number(d.totalMs) || 0)), tenantId: clip(d.tenantId,80), user: clip(d.user,80),
         role: clip(d.role,40), details: plain(d.details || {})}
         : {when, page: clip(d.page,200), role: clip(d.role,40),
-        worker: clip(d.worker,80), message: clip(d.message,500), source: clip(d.source,300), stack: clip(d.stack,1200)}];
+        worker: clip(d.worker,80), message: clip(d.message,500), source: clip(d.source,300), stack: clip(d.stack,1200)};
+      if (ISO_RE.test(String(d.at || ''))) v.at = String(d.at);
+      return [ref, v];
     });
     try {
       const batch = F.writeBatch(db);
@@ -687,7 +686,7 @@ export async function initFirestoreBackend() {
       await batch.commit();
     } catch (e) {
       const one = await Promise.allSettled(writes.map(([ref, v]) => F.setDoc(ref, v)));
-      const bad = one.find(r => r.status === 'rejected' && (r.reason && r.reason.code) !== 'permission-denied') as PromiseRejectedResult | undefined;
+      const bad = one.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined;
       if (bad) throw bad.reason || e;
     }
     return {ok: true};

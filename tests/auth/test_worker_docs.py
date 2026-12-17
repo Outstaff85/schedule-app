@@ -752,9 +752,10 @@ def test_the_old_sidecar_is_downloaded_once_and_counted_once(monkeypatch):
 
 
 def test_storage_errors_are_never_silently_missing_pages(monkeypatch):
-    """perf review form101-builders-10: a file not there (NotFound) is left out and counted in X-Dropped; any other
-    Storage error is tried once more — answered then, the PDF is whole; failing again, the call is refused (503)."""
-    from google.api_core.exceptions import NotFound, ServiceUnavailable
+    """perf review form101-builders-10: a file Storage answers with a lasting 4xx for (NotFound, Forbidden, BadRequest)
+    is left out and counted in X-Dropped, never retried; a passing error (5xx, 408, 429, the connection) is tried once
+    more — answered then, the PDF is whole; failing again, the call is refused (503)."""
+    from google.api_core.exceptions import BadRequest, Forbidden, NotFound, ServiceUnavailable, TooManyRequests, from_http_status
     monkeypatch.setattr(workerdocs, "RETRY_PAUSE", 0)
     front = P + "pages/1-0-id_front.jpg"
 
@@ -764,18 +765,23 @@ def test_storage_errors_are_never_silently_missing_pages(monkeypatch):
         b.store.update(plain.store)
         return db, b
 
-    # NotFound (gone between the check and the download): left out, counted dropped, the PDF given
-    db, bucket = bucket_of()
-    bucket.fail[front], bucket.error = 1, NotFound("gone")
-    out = call(db, bucket, OWNER, {"scans": True})
-    assert out["pdf"] and out["dropped"] == 1 and workerdocs.headers(out)["X-Dropped"] == "1"
+    # a lasting 4xx (NotFound gone between the check and the download, Forbidden, BadRequest on a bad id): left out,
+    # counted dropped, not retried, the PDF given — even when it would fail again every time
+    for err in (NotFound("gone"), Forbidden("no"), BadRequest("bad id")):
+        db, bucket = bucket_of()
+        bucket.fail[front], bucket.error = 99, err
+        out = call(db, bucket, OWNER, {"scans": True})
+        assert out["pdf"] and out["dropped"] == 1 and workerdocs.headers(out)["X-Dropped"] == "1", err
+        assert bucket.fail[front] == 98, err  # read once, no retry
     # a passing error: tried again, the page is there
-    db, bucket = bucket_of()
-    bucket.fail[front], bucket.error = 1, ServiceUnavailable("busy")
-    out = call(db, bucket, OWNER, {"scans": True})
-    assert out["pdf"] and out["dropped"] == 0 and bucket.downloads[front] == 1
+    for err in (ServiceUnavailable("busy"), TooManyRequests("slow down"), ConnectionError("reset")):
+        db, bucket = bucket_of()
+        bucket.fail[front], bucket.error = 1, err
+        out = call(db, bucket, OWNER, {"scans": True})
+        assert out["pdf"] and out["dropped"] == 0 and bucket.downloads[front] == 1, err
     # failing twice: refused with a clear error, no PDF with the page missing
-    for err in (ServiceUnavailable("busy"), ConnectionError("reset")):
+    for err in (ServiceUnavailable("busy"), TooManyRequests("slow down"), from_http_status(408, "late"),
+                ConnectionError("reset"), TimeoutError("timed out")):
         db, bucket = bucket_of()
         bucket.fail[front], bucket.error = 2, err
         assert call(db, bucket, OWNER, {"scans": True}) == {"error": workerdocs.E_STORAGE, "status": 503}

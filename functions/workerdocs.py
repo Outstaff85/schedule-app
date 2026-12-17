@@ -27,8 +27,9 @@ the summary page, the two form pages and the other documents' captions stay Hebr
 Who: a manager-side login (functions/gate.py) of the firm with the Workers right (the owner always; a super-admin
 in the firm it views, `asTenantId`); an own-workers HR only its own workers. A supplier, a client or a worker's
 punch link never (the gate refuses them). Every Storage path read must lie under tenants/<t>/workers/<w>/; another
-is not read (counted as dropped). Each file is read once per call (Reader); one not there (NotFound) is dropped, any
-other Storage error is tried once more and then refuses the call (503, E_STORAGE). A contract may hold pay unless shown otherwise: the sign request whose contract
+is not read (counted as dropped). Each file is read once per call (Reader); one Storage answers with a lasting 4xx for
+(NotFound, Forbidden, BadRequest) is dropped; a passing error (5xx, 408, 429, the connection) is tried once more and
+then refuses the call (503, E_STORAGE). A contract may hold pay unless shown otherwise: the sign request whose contract
 part is that file says whether it printed pay (`printPay`); none found (a legacy entry, an uploaded or scanned
 contract) counts as holding pay — either way it needs a login that sees pay (`signing.may_see_pay`), else it is
 left out (`withheld`).
@@ -128,9 +129,9 @@ class Reader:
     """Reads the worker's files: only paths under tenants/<t>/workers/<w>/, several at once, within MAX_BYTES.
     Each path is read once per call (one Reader per request): a second read of it (the old sidecar, read by the
     preview's signature and by the pages) comes from memory, and neither downloads nor counts towards the size cap
-    or the dropped files again. A file that is not there (NotFound) is None, counted dropped; any other Storage error
-    is tried once more, and failing again the call is refused (503, E_STORAGE) — never a PDF with pages silently
-    missing."""
+    or the dropped files again. A file Storage answers with a lasting 4xx for (NotFound, Forbidden, BadRequest) is
+    None, counted dropped; a passing error (5xx, 408, 429, a broken connection, a timeout) is tried once more, and
+    failing again the call is refused (503, E_STORAGE) — never a PDF with pages silently missing."""
 
     def __init__(self, bucket, tenant, wid):
         self.bucket, self.prefix = bucket, f"tenants/{tenant}/workers/{wid}/"
@@ -142,11 +143,15 @@ class Reader:
         return p.startswith(self.prefix) and ".." not in p.split("/") and "//" not in p and "\\" not in p
 
     def _try(self, path):
-        from google.api_core.exceptions import NotFound
+        from google.api_core.exceptions import ClientError
         try:
             b = self.bucket.blob(path)
             return b.download_as_bytes() if b.exists() else None
-        except NotFound:
+        except ClientError as e:
+            # a lasting 4xx (NotFound, Forbidden, BadRequest on a bad file id): the file is missing, retrying will not help;
+            # 408 / 429 pass, as a 5xx does
+            if getattr(e, "code", None) in (408, 429):
+                raise
             return None
 
     def _one(self, path):

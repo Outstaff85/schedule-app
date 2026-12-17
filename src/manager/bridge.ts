@@ -456,10 +456,12 @@ export type ManagerBridge = WorkerBridge & {
   openSupplier(id: string | null): void;
   /** the manual punch for this client */
   manualPunch(id: string): void;
-  /** removes the clients once their Undo time is up: taken off every worker and the site filter; saved */
-  deleteClients(ids: string[]): void;
-  /** removes the suppliers once their Undo time is up: taken off every worker; saved */
-  deleteSuppliers(ids: string[]): void;
+  /** removes the clients once their Undo time is up: taken off every worker and the site filter; saved. At once for
+   *  every login; an own-workers HR's after the server's check of the firm's other workers (a promise, which the Undo
+   *  snack's commit hands back so a sign-out or firm switch awaits it) */
+  deleteClients(ids: string[]): void | Promise<void>;
+  /** removes the suppliers once their Undo time is up: taken off every worker; saved (an own-workers HR's: as above) */
+  deleteSuppliers(ids: string[]): void | Promise<void>;
   /** the client window's figures and its logins (`editId` null: a new client) */
   clientInfo(editId: string | null): ClientInfo;
   supplierInfo(editId: string | null): SupplierInfo;

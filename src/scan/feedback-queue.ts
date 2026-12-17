@@ -1,28 +1,43 @@
 // The scan window's page examples waiting on this phone to go to scan_feedback (server.ts sendFeedback; docs/scan.md →
 // Training examples): IndexedDB `scanFeedback` / `examples`, one row per example ({id, ex}, the ids rising — the
 // oldest first), at most QUEUE_MAX (the oldest go first), sent BATCH at a time. The queue older builds kept in
-// localStorage (`scanFeedbackQueue`, a JSON list — a page's 256×256 copy in each) is moved here on the first use and
-// its key removed once its examples are kept (here or, with no IndexedDB, in memory). With no IndexedDB (a private
-// window, blocked storage) or a write it refuses (full), the queue is kept in memory for this page: never a throw.
-// A batch the server refuses (4xx — but 408 and 429) is dropped, so a bad batch never stands at the head for ever;
-// a batch that did not get there (no network) or met a server error (5xx) waits for the next time (failureAction).
+// localStorage (`scanFeedbackQueue`, a JSON list — a page's 256×256 copy in each) is moved here on the first use, its
+// key removed only once IndexedDB has kept its examples (committed); with no IndexedDB it stays where it is, untouched,
+// for a later page that has one. With no IndexedDB (a private window, blocked storage) or a write it refuses (full —
+// at the commit too), the queue is kept in memory for this page: never a throw.
+// A batch the server refuses (4xx — but 401, 408 and 429) is dropped, so a bad batch never stands at the head for ever;
+// a batch that did not get there (no network), met a server error (5xx) or a passing token failure (401) waits for the
+// next time (failureAction). Nothing is sent with no signed-in token (pump): the queue stays whole.
 // Sign-out clears it (purgeDeviceData → clearFeedbackQueue). Only on this device.
 import { idbStore, type IdbRun } from './store';
 
 export const QUEUE_MAX = 60, BATCH = 10, LEGACY_KEY = 'scanFeedbackQueue';
 const DB = 'scanFeedback', STORE = 'examples';
 
+/** The 4xx answers that ask to come again: 401 (scan_feedback's gate answers it when a token's check fails for a
+ *  moment — gate.claims_of), 408, 429. */
+const AGAIN = [401, 408, 429];
 /** What becomes of a batch whose send failed with this HTTP status (none: it did not get there): 'drop' when the server
- *  refused it (4xx — but 408 and 429, which ask to come again), 'retry' on no answer and on a server error (5xx). */
+ *  refused it (4xx — but AGAIN), 'retry' on no answer, AGAIN and a server error (5xx). */
 export function failureAction(status: number | undefined): 'drop' | 'retry' {
   if (typeof status !== 'number' || !Number.isFinite(status)) return 'retry';
-  return status >= 400 && status < 500 && status !== 408 && status !== 429 ? 'drop' : 'retry';
+  return status >= 400 && status < 500 && !AGAIN.includes(status) ? 'drop' : 'retry';
 }
 /** The HTTP status a failed send carries (server.ts post: `status` on the error), or undefined. */
 export const statusOf = (e: unknown): number | undefined => {
   const s = e && typeof e === 'object' ? (e as { status?: unknown }).status : undefined;
   return typeof s === 'number' ? s : undefined;
 };
+
+/** A full document's send (server.ts sendScanDocument, one call, not queued) tried again only when the server was busy
+ *  (429, scan_feedback's memory budget — docs/backend.md): the wait before try `tryNo` + 1 (its `retryAfter` seconds,
+ *  else 5, longer each time, at most 60 s), or null — sent, refused, or DOC_TRIES tries made. */
+export const DOC_TRIES = 4;
+export function busyRetryMs(e: unknown, tryNo: number): number | null {
+  if (statusOf(e) !== 429 || tryNo >= DOC_TRIES) return null;
+  const s = e && typeof e === 'object' ? Number((e as { retryAfter?: unknown }).retryAfter) : NaN;
+  return Math.min(60, (Number.isFinite(s) && s > 0 ? s : 5) * tryNo) * 1000;
+}
 
 export type Row<T> = { id: number; ex: T };
 /** Where the queue lives: the IndexedDB store (null: none here), and the old localStorage queue to move (null: none). */
@@ -33,6 +48,7 @@ export class FeedbackQueue<T> {
   private mem: Row<T>[] | null;
   private seq = 0;
   private lock: Promise<unknown> = Promise.resolve();
+  private sending: Promise<unknown> | null = null;
   constructor(private env: QueueEnv, private max = QUEUE_MAX) { this.mem = env.run ? null : []; }
   /** In memory (no IndexedDB, or it failed). */
   get inMemory(): boolean { return this.mem !== null; }
@@ -65,16 +81,22 @@ export class FeedbackQueue<T> {
     try { await this.env.run!('readwrite', s => { let last!: IDBRequest; for (const id of ids) last = s.delete(id); return last; }); }
     catch { /* left: the sender skips what it already handled */ }
   }
-  /** The old localStorage queue moved here (its examples kept first, as the oldest), then its key removed. */
+  /** The old localStorage queue moved into IndexedDB (its examples kept first, as the oldest), its key removed only
+   *  once the write committed. In memory (no IndexedDB, or it failed) it is left untouched for a later page that has
+   *  IndexedDB: moved to memory and removed, it would be lost with this page, and kept and moved it would go twice. */
   private async migrate(): Promise<void> {
     const L = this.env.legacy;
-    if (!L) return;
+    if (!L || this.mem) return;
     let raw: string | null = null;
     try { raw = L.read(); } catch { return; }
     if (raw == null) return;
     let list: T[] = [];
     try { const v = JSON.parse(raw); if (Array.isArray(v)) list = v as T[]; } catch { /* unreadable: nothing to move */ }
-    await this.put(list.slice(-this.max).map(ex => ({ id: this.nextId(), ex })));
+    const rows = list.slice(-this.max).map(ex => ({ id: this.nextId(), ex }));
+    if (rows.length) {
+      try { await this.env.run!('readwrite', s => { let last!: IDBRequest; for (const r of rows) last = s.put(r); return last; }); }
+      catch { this.mem = []; return; }  // refused: memory from now on, the old key left as it is
+    }
     try { L.remove(); } catch { /* blocked */ }
   }
   private async trim(): Promise<void> {
@@ -98,6 +120,13 @@ export class FeedbackQueue<T> {
   remove(ids: number[]): Promise<void> {
     return this.serial(() => this.del(ids)).catch(() => undefined);
   }
+  /** One sending round at a time (pump): a call while one is under way gets that one. Never throws. */
+  round(fn: () => Promise<void>): Promise<void> {
+    if (!this.sending) this.sending = fn().catch(() => undefined).finally(() => { this.sending = null; });
+    return this.sending as Promise<void>;
+  }
+  /** Resolves once no sending round is under way (the browser checks wait for it). */
+  async idle(): Promise<void> { while (this.sending) await this.sending; }
   /** Empties the queue, the old localStorage one too (sign-out). Never throws. */
   clear(): Promise<void> {
     return this.serial(async () => {
@@ -106,6 +135,16 @@ export class FeedbackQueue<T> {
       try { await this.env.run!('readwrite', s => s.clear()); } catch { /* nothing reached */ }
     }).catch(() => undefined);
   }
+}
+
+/** Sends the queue (drain) when a signed-in token is there — with none nothing is sent (the server would refuse it and
+ *  it would be dropped): the queue stays whole for the next time. One round at a time per queue: a call while one is
+ *  under way only waits for it (examples added meanwhile are read by its next batch). Never throws. */
+export function pump<T>(q: FeedbackQueue<T>, hasToken: () => Promise<unknown>, send: (batch: T[]) => Promise<unknown>): Promise<void> {
+  return q.round(async () => {
+    if (!(await hasToken())) return;
+    await drain(q, send);
+  });
 }
 
 /** Sends the queue BATCH at a time, the oldest first: a batch sent or refused (failureAction 'drop') is removed, one

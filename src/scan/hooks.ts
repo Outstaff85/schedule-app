@@ -23,9 +23,9 @@ import type { ScanSession } from './engine/session';
 
 export const engine = { docShape, analyzePicture, findInside, failKind, pickedPictures, filesEnv: defaultFilesEnv };
 
-/** The page examples' queue on the phone (feedback-queue.ts): what waits, and whether it is kept in memory (no
- *  IndexedDB). The site's send is window.ManagerScan.sendFeedback (open.tsx). */
-export const feedback = { queued: () => feedbackQueue().all(), inMemory: () => feedbackQueue().inMemory };
+/** The page examples' queue on the phone (feedback-queue.ts): what waits, whether it is kept in memory (no
+ *  IndexedDB), and idle() — no sending round under way. The site's send is window.ManagerScan.sendFeedback (open.tsx). */
+export const feedback = { queued: () => feedbackQueue().all(), inMemory: () => feedbackQueue().inMemory, idle: () => feedbackQueue().idle() };
 
 /** The site's session kept now (open, or within 3 minutes of the window closing), or null. */
 export const session = (): ScanSession | null => keptSession();

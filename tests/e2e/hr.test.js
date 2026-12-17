@@ -658,6 +658,22 @@ const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'P
     return r;
   });
   ok(cd.kept && cd.rate && cd.toast, 'clients: a delete that would change workers this login may not edit is refused, the client stays ' + JSON.stringify(cd));
+  // A client deleted and the login signed out within its Undo time: the sign-out makes the delete first (finishUndo,
+  // awaited) and saves it before the session ends — the client is gone on the server, not just on the device.
+  await o.evaluate(async () => { clients.push({id: 'cgone', name: 'Gone Site', color: '#60a5fa'}); await gsSave(getDataObj()); switchTab('clients'); renderClientsPage(); });
+  const cgone = '#clientsRoot [data-testid="client-plate"][data-cid="cgone"]';
+  await o.waitForSelector(cgone);
+  await o.click(cgone + ' button[aria-label="Actions"]'); await o.waitForSelector('[role="menuitem"]');
+  await o.click('[role="menuitem"]:has-text("Delete")');
+  const pend = await waitFor(o, () => /Gone Site/.test((document.querySelector('[data-testid="undo-snack"]') || {}).textContent || '') && clients.some(c => c.id === 'cgone'), 5000);
+  await o.evaluate(() => ManagerBridge.signOut());
+  const outU = await o.waitForSelector('#loginScreen', {state: 'visible', timeout: 15000}).then(() => true, () => false);
+  await o.fill('#loginUsername', 'owner1'); await o.fill('#loginPassword', 'owner-pass-1');
+  const oIn0 = o.waitForNavigation().catch(()=>{}); await o.click('#loginBtn'); await oIn0;
+  const back = await waitFor(o, () => typeof clients !== 'undefined' && clients.some(c => c.id === 'c1'), 15000);
+  const gone = await o.evaluate(async () => ({here: clients.some(c => c.id === 'cgone'),
+    server: (await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false)).clients.some(c => c.id === 'cgone')}));
+  ok(pend && outU && back && !gone.here && !gone.server, 'clients: a delete behind the Undo snack is made and saved by a sign-out within its 5 s ' + JSON.stringify({pend, outU, back, gone}));
   // One's own password changed together with the phone: the phone is saved first, then the password, then the
   // session ends on purpose (sign-in screen) — no "Session expired" error in the window.
   const sp = await o.evaluate(async () => {

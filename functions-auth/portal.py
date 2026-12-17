@@ -46,13 +46,14 @@ punch for its workers), never a link to their stored files. It may edit only
 SUPPLIER_EDITABLE.
 """
 
+import logging
 import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from google.api_core.exceptions import Conflict
+from google.api_core.exceptions import Conflict, FailedPrecondition
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from core import doc_keys
@@ -930,10 +931,19 @@ def _batch_head(b_id, d):
             "count": len(rows), "firstDate": first.get("date") or "", "lastDate": last.get("date") or ""}
 
 
+_HEAD_FIELDS = ["status", "uploadedAt", "decidedAt", "rows"]
+
+
 def _list_hours(t_ref, sid):
-    q = (t_ref.collection("pendingHours").where(filter=FieldFilter("supplierId", "==", sid))
-         .order_by("uploadedAt", direction="DESCENDING").limit(LIST_HOURS_MAX))
-    return [_batch_head(b.id, b.to_dict() or {}) for b in q.stream()]
+    mine = t_ref.collection("pendingHours").where(filter=FieldFilter("supplierId", "==", sid))
+    try:
+        snaps = list(mine.order_by("uploadedAt", direction="DESCENDING").limit(LIST_HOURS_MAX).stream())
+    except FailedPrecondition:
+        # The composite index is still building (functions deploy apart from the indexes) or its deploy
+        # failed: the supplier's batches by the equality filter alone, sorted and cut here.
+        logging.warning("supplierListHours: the pendingHours (supplierId, uploadedAt desc) index is missing; sorting in Python")
+        snaps = sorted(mine.select(_HEAD_FIELDS).stream(), key=lambda b: str((b.to_dict() or {}).get("uploadedAt") or ""), reverse=True)[:LIST_HOURS_MAX]
+    return [_batch_head(b.id, b.to_dict() or {}) for b in snaps]
 
 
 def _get_hours(t_ref, sid, body):

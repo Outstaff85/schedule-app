@@ -552,8 +552,10 @@ function ExportWindow({ snap, api, onClose }: { snap: AccountingSnapshot; api: M
     onClose();
     // a period that did not load (ensurePeriod has said why) writes no file: the window closes
     if (!await api.ensurePeriod(period)) { win?.close(); return; }
-    if (format === 'accountant') await exportAccountant(api, period, snap.firmName);
-    else await exportSalary(api, format, period, null, win);
+    try {
+      if (format === 'accountant') await exportAccountant(api, period, snap.firmName);
+      else await exportSalary(api, format, period, null, win);
+    } catch (e) { win?.close(); throw e; } // never a window left on "Preparing…"
   };
   return (
     <Window open onOpenChange={o => { if (!o) onClose(); }} title={tr('Export salary')}>

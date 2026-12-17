@@ -10,8 +10,9 @@ import { verifySefachFields } from './verify';
 import { verifyVisaFields } from './visa';
 import type { Box, Img, Job, Rec, Verifier } from './types';
 
-/** How long the app waits for one AI request before it gives up on it: the server's own limits (functions-auth:
- * a 75 s answer, retries only within the first 20 s) end a call before this, so only a hung one reaches it. */
+/** How long the app waits for one AI request before it gives up on it: the server's own limits (functions-auth/ai.py:
+ * a scan read's whole call, retries included, within CALL_BUDGET 95 s) end a call before this, so only a hung one
+ * reaches it. */
 export const AI_ABORT_MS = 100_000;
 export const AI_TIMEOUT_ERROR = 'The AI read did not answer in time — the page was left unread';
 

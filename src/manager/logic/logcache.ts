@@ -92,11 +92,14 @@ export function logReadSince(kind: LogKind, period: string, full: boolean): stri
 export function foldLog(kind: LogKind, period: string, from: string, to: string | null, fresh: LogRow[], since: string | null): LogSet {
   const max = LOG_READ_MAX[kind];
   const h = heldLog(kind, period);
-  if (!since || !h || fresh.length >= max) return keepLog(kind, period, mergeLogRows([], fresh, from, to, max), true);
-  const rows = mergeLogRows(h.rows, fresh, from, to, max);
+  // an incremental answer with nothing held any more (Reset's dropLogs while it was on its way): not kept — it is only
+  // the period's tail, maybe of rows just deleted; the next read is a full one
+  if (since && !h) return { period, rows: [], complete: false };
+  if (!since || fresh.length >= max) return keepLog(kind, period, mergeLogRows([], fresh, from, to, max), true);
+  const rows = mergeLogRows(h!.rows, fresh, from, to, max);
   // nothing new and nothing slid out: the same array (React and the snapshot keep their memo)
-  if (rows.length === h.rows.length && rows.every((r, i) => r === h.rows[i])) return h;
-  return keepLog(kind, period, rows, h.complete);
+  if (rows.length === h!.rows.length && rows.every((r, i) => r === h!.rows[i])) return h!;
+  return keepLog(kind, period, rows, h!.complete);
 }
 /** Every kept period dropped (Reset, sign-out): memory and localStorage, the earlier versions' keys too. */
 export function dropLogs(): void {

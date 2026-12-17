@@ -646,6 +646,8 @@ const READS = {
   const fx = n => ({source: 'page', doctypeModel: 'passport', doctypeFixed: 'passport', doctypeBy: 'haiku', sessionId: 'fq', n});
   const queued = () => p.evaluate(async () => (await (await ManagerScan.hooks()).feedback.queued()).map(r => r.ex.n));
   const addsOf = n => feedback.filter(c => c.action === 'add' && (c.examples || []).some(e => e.n === n)).length;
+  // a background send of the scan's own examples may still be under way: wait for it, so the sends below run their own rounds
+  fq.idleFirst = await p.evaluate(async () => { const F = (await ManagerScan.hooks()).feedback; await F.idle(); return (await F.queued()).length; });
   addStatus = 503;
   fq.idb = await p.evaluate(async ([a, b]) => {
     localStorage.setItem('scanFeedbackQueue', JSON.stringify([a]));
@@ -661,7 +663,7 @@ const READS = {
   addStatus = 200;
   await p.evaluate(x => ManagerScan.sendFeedback([x]), fx(903));
   fq.left200 = (await queued()).join(); fq.sent903 = addsOf(903);
-  ok(fq.idb.legacyGone && !fq.idb.inMemory && fq.idb.db && fq.kept503 === '901,902' && fq.tried503 === 1 && fq.left400 === '' && fq.tried400 === 2
+  ok(fq.idleFirst === 0 && fq.idb.legacyGone && !fq.idb.inMemory && fq.idb.db && fq.kept503 === '901,902' && fq.tried503 === 1 && fq.left400 === '' && fq.tried400 === 2
     && fq.left200 === '' && fq.sent903 === 1,
     'site: the page examples wait in IndexedDB (the old localStorage queue moved in, its key removed); a 5xx keeps the batch, a 4xx drops it, the next examples go '
     + JSON.stringify(fq));

@@ -703,14 +703,11 @@
 		async function writeTelemetry(params) {
 			const items = params.action === "logBatch" ? (params.items || []).slice(0, 60) : [Object.assign({ type: params.action === "logTiming" ? "timing" : "error" }, params)];
 			const clip = (v, n) => String(v == null ? "" : v).slice(0, n);
-			const now = Date.now(), nowIso = new Date(now).toISOString();
-			const whenOf = (at) => {
-				const t = Date.parse(String(at || ""));
-				return ISO_RE.test(String(at || "")) && t <= now + 3e5 && t >= now - 6048e5 ? String(at) : nowIso;
-			};
+			const when = (/* @__PURE__ */ new Date()).toISOString();
 			const writes = items.map((d) => {
-				const name = d.type === "timing" ? "timings" : "errors", when = whenOf(d.at);
-				return [TELEMETRY_ID_RE.test(String(d.id || "")) ? F.doc(db, name, String(d.id)) : F.doc(F.collection(db, name)), d.type === "timing" ? {
+				const name = d.type === "timing" ? "timings" : "errors";
+				const ref = TELEMETRY_ID_RE.test(String(d.id || "")) ? F.doc(db, name, String(d.id)) : F.doc(F.collection(db, name));
+				const v = d.type === "timing" ? {
 					when,
 					kind: clip(d.kind, 40),
 					totalMs: Math.max(0, Math.round(Number(d.totalMs) || 0)),
@@ -726,14 +723,16 @@
 					message: clip(d.message, 500),
 					source: clip(d.source, 300),
 					stack: clip(d.stack, 1200)
-				}];
+				};
+				if (ISO_RE.test(String(d.at || ""))) v.at = String(d.at);
+				return [ref, v];
 			});
 			try {
 				const batch = F.writeBatch(db);
 				writes.forEach(([ref, v]) => batch.set(ref, v));
 				await batch.commit();
 			} catch (e) {
-				const bad = (await Promise.allSettled(writes.map(([ref, v]) => F.setDoc(ref, v)))).find((r) => r.status === "rejected" && (r.reason && r.reason.code) !== "permission-denied");
+				const bad = (await Promise.allSettled(writes.map(([ref, v]) => F.setDoc(ref, v)))).find((r) => r.status === "rejected");
 				if (bad) throw bad.reason || e;
 			}
 			return { ok: true };

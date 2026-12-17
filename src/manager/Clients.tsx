@@ -32,7 +32,7 @@ export function deleteLater(kind: 'clients' | 'suppliers', id: string, name: str
   const redraw = () => (kind === 'clients' ? island()?.renderClients() : island()?.renderSuppliers());
   hidden.add(id); redraw();
   undoDelete(name,
-    () => { hidden.delete(id); if (kind === 'clients') api.deleteClients([id]); else api.deleteSuppliers([id]); },
+    () => { hidden.delete(id); return kind === 'clients' ? api.deleteClients([id]) : api.deleteSuppliers([id]); },
     () => { hidden.delete(id); redraw(); });
 }
 
@@ -74,7 +74,7 @@ function Directory<R extends { id: string; name: string }>({ kind, rows, canEdit
   canEdit: boolean;
   onNew: () => void;
   render: (r: R, sel: { on: boolean; picked: boolean; toggle: () => void }, remove: (ids: string[]) => void) => React.ReactNode;
-  onDelete: (ids: string[]) => void;
+  onDelete: (ids: string[]) => void | Promise<void>;
   empty: React.ReactNode;
   /** "N clients" for the snack of a bulk Delete */
   many: (n: number) => string;
@@ -91,7 +91,7 @@ function Directory<R extends { id: string; name: string }>({ kind, rows, canEdit
     which.forEach(id => hidden.add(id)); redraw();
     const one = which.length === 1 ? rows.find(r => r.id === which[0]) : null;
     undoDelete(one ? one.name : many(which.length),
-      () => { which.forEach(id => hidden.delete(id)); onDelete(which); },
+      () => { which.forEach(id => hidden.delete(id)); return onDelete(which); },
       () => { which.forEach(id => hidden.delete(id)); redraw(); });
   };
 

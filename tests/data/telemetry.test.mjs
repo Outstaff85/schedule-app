@@ -1,7 +1,7 @@
 // The manager's telemetry kept across a close (docs/app-core.md → Telemetry; docs/perf-review manager-load-9):
 // src/manager/data/telemetry.ts, bundled in memory with Vite and run in node on a stub localStorage, a stub
 // document / window that keep their listeners, and a stub fetch that plays the dispatcher and the server (one
-// document per id, create only — as firestore.rules allows):
+// document per id; a resend changes nothing but the row's `when` — as firestore.rules allows):
 //  - each item gets a stable id and its own time (`at`);
 //  - pagehide keeps the queue and the batch still on its way in localStorage; the next open (a new copy of the
 //    module) puts them back and sends them, and the stored copy is removed once the server confirms;
@@ -9,7 +9,9 @@
 //    still holds each item once;
 //  - a refused send (before the sign-in) keeps the items, on the page and on the device;
 //  - visibilitychange (hidden) keeps them too, and a later confirmation clears the stored copy;
-//  - what is kept is limited: at most PENDING_MAX items, PENDING_MAX_CHARS of text, none older than 7 days.
+//  - what is kept is limited: at most PENDING_MAX items, PENDING_MAX_CHARS of text, none older than 7 days;
+//  - two tabs keep their items side by side (merged by id), and a confirmation takes out only its own ids;
+//  - Admin → Errors / Timings show an item's own time (`at`), else the time of its writing (`when`).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -70,7 +72,13 @@ const res = await build({
   build: { write: false, minify: false, emptyOutDir: false, target: 'es2022',
     lib: { entry: path.join(ROOT, 'src/manager/data/telemetry.ts'), formats: ['es'], fileName: () => 'telemetry.js' } },
 });
-const outputs = (Array.isArray(res) ? res : [res]).flatMap(r => r.output);
+const res2 = await build({
+  configFile: false, root: ROOT, logLevel: 'silent', publicDir: false, define: { 'process.env.NODE_ENV': '"production"' },
+  resolve: { alias: { '@': path.join(ROOT, 'src') } },
+  build: { write: false, minify: false, emptyOutDir: false, target: 'es2022',
+    lib: { entry: path.join(ROOT, 'src/manager/adminlogs.ts'), formats: ['es'], fileName: () => 'adminlogs.js' } },
+});
+const outputs = [res, res2].flatMap(x => (Array.isArray(x) ? x : [x]).flatMap(r => r.output));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-'));
 for (const o of outputs) { const f = path.join(TMP, o.fileName); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, o.type === 'chunk' ? o.code : o.source); }
 // A page open: a new copy of the module (its own queue) with the listeners it installs.
@@ -184,6 +192,51 @@ await run('what is kept is limited: the newest PENDING_MAX items, PENDING_MAX_CH
   ls.setItem('telemetryPending', '{not json');
   const D = await openPage();
   assert.equal(D.restorePendingTelemetry(), 0);
+});
+
+await run('two tabs keep their items side by side; a confirmation takes out only its own ids', async () => {
+  server.clear(); sends = []; resent = 0; ls.clear();
+  mode = 'hang';
+  const A = await openPage();
+  const B = await openPage();
+  A.reportError('tab A', 'test');
+  B.reportError('tab B', 'test');
+  void A.flushTelemetry(); void B.flushTelemetry();   // both on their way, no reply yet
+  A.savePendingTelemetry();
+  B.savePendingTelemetry();                           // B's save keeps what A kept
+  assert.deepEqual(stored().map(i => i.message).sort(), ['tab A', 'tab B']);
+  A.savePendingTelemetry();                           // saved again: still each id once
+  assert.equal(stored().length, 2);
+  mode = 'ok';
+  B.reportTiming('open', 100);
+  assert.equal(await B.flushTelemetry(), true);       // B's timing confirmed: not in the stored copy (it never was), A's and B's error stay
+  assert.deepEqual(stored().map(i => i.message).sort(), ['tab A', 'tab B']);
+  // the next open sends both stored errors and clears the key
+  const C = await openPage();
+  assert.equal(await C.flushTelemetry(), true);
+  assert.equal(ls.getItem('telemetryPending'), null);
+  assert.deepEqual([...server.values()].filter(i => i.type === 'error').map(i => i.message).sort(), ['tab A', 'tab B']);
+  // a confirmation takes out only its ids: a stored item of another tab stays
+  ls.setItem('telemetryPending', JSON.stringify([{ id: 'other-tab-0001', at: new Date().toISOString(), type: 'error', message: 'other' }]));
+  const D = await openPage();          // restores it — and sends it with its own
+  D.reportError('d', 'test');
+  const E = await openPage();
+  E.reportError('e', 'test');
+  assert.equal(await E.flushTelemetry(), true);   // E sends 'other' and 'e': the stored copy loses 'other'
+  assert.equal(ls.getItem('telemetryPending'), null);
+  ls.setItem('telemetryPending', JSON.stringify([{ id: 'other-tab-0002', at: new Date().toISOString(), type: 'error', message: 'other 2' }]));
+  assert.equal(await D.flushTelemetry(), true);   // D's batch never held other-tab-0002
+  assert.deepEqual(stored().map(i => i.id), ['other-tab-0002']);
+});
+
+await run('Admin → Errors / Timings show an item\'s own time (`at`), else the time of its writing', async () => {
+  const L = await import(pathToFileURL(path.join(TMP, 'adminlogs.js')).href);
+  assert.equal(L.logTime({ when: '2026-12-17T10:00:00.000Z', at: '2026-12-16T09:00:00.000Z' }), '2026-12-16T09:00:00.000Z');
+  assert.equal(L.logTime({ when: '2026-12-17T10:00:00.000Z' }), '2026-12-17T10:00:00.000Z');
+  assert.equal(L.logTime({}), '');
+  const at = '2026-12-16T09:00:00.000Z';
+  assert.ok(L.errorText({ when: '2026-12-17T10:00:00.000Z', at, page: 'p', message: 'm' }).startsWith(new Date(at).toLocaleString()));
+  assert.ok(L.timingText({ when: '2026-12-17T10:00:00.000Z', at, kind: 'open', totalMs: 900 }, () => '').startsWith(new Date(at).toLocaleString()));
 });
 
 await run('a full storage never breaks the page', async () => {

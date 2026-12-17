@@ -73,7 +73,7 @@ export const LOGIN_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunction
 // (flushSave: at most 5 s, not at all offline); when it still could not reach the server — or another firm
 // opened on this device still has changes kept after a failed save (unsavedFirms) — the user is asked first.
 export async function logout(){
-  finishUndo('commit');   // a delete still behind the Undo snack is made before the session ends
+  await finishUndo('commit');   // a delete still behind the Undo snack is made (and its server check awaited) before the session ends
   let saved = false;
   try{ saved = await flushSave(); }catch(e: any){}
   if(saved && unsavedFirms().length) saved = false;
@@ -139,7 +139,7 @@ export function pingLogin(){
 export async function switchToTenant(tenantId?: any){
   const s0 = getSession();
   if(!s0 || s0.role !== 'superadmin') return;
-  finishUndo('commit');   // a delete still behind the Undo snack is made in the firm it was made in
+  await finishUndo('commit');   // a delete still behind the Undo snack is made in the firm it was made in (its server check awaited)
   if(savePending()){ try{ await flushSave(); }catch(e: any){} }
   const s = getSession();
   if(!s) return;
@@ -153,7 +153,7 @@ export async function switchToTenant(tenantId?: any){
 async function backToFirmsList(){
   const s0 = getSession();
   if(!s0 || s0.role !== 'superadmin') return;
-  finishUndo('commit');   // a delete still behind the Undo snack is made in the firm it was made in
+  await finishUndo('commit');   // a delete still behind the Undo snack is made in the firm it was made in (its server check awaited)
   if(savePending()){ try{ await flushSave(); }catch(e: any){} }
   const s = getSession();
   if(!s) return;

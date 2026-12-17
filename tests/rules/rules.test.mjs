@@ -3,6 +3,7 @@
 //   cd tests/rules && npm install && npm test
 import { test, before, after, beforeEach } from 'node:test';
 import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, addDoc, query, where } from 'firebase/firestore';
 import { ref, uploadString, getBytes, deleteObject, listAll } from 'firebase/storage';
@@ -282,13 +283,26 @@ test('telemetry: any signed-in caller appends, only superadmin reads and deletes
   await assertSucceeds(deleteDoc(doc(db('superadmin'), 'errors', 'e1')));
 });
 
-test('telemetry resent under its own id (kept on the device, sent again at the next open) is never written twice', async () => {
-  await assertSucceeds(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), { message: 'x' }));
-  await assertFails(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), { message: 'x' }));
-  await assertFails(setDoc(doc(db('ownerA'), 'errors', 'mk1-resend01'), { message: 'changed' }));
-  await assertSucceeds(setDoc(doc(db('supplierA'), 'timings', 'mk1-resend02'), { kind: 'open' }));
-  await assertFails(setDoc(doc(db('supplierA'), 'timings', 'mk1-resend02'), { kind: 'open' }));
-  await assertFails(setDoc(doc(db('superadmin'), 'timings', 'mk1-resend02'), { kind: 'open' }));
+test('telemetry resent under its own id (kept on the device, sent again at the next open): only its `when` may change', async () => {
+  const row = { when: '2026-12-17T10:00:00.000Z', at: '2026-12-17T09:59:00.000Z', page: 'x', role: 'manager', message: 'boom' };
+  await assertSucceeds(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), row));
+  // the same row again: allowed, and the same again with a later `when` (the resend's time of writing)
+  await assertSucceeds(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), row));
+  await assertSucceeds(setDoc(doc(db('ownerA'), 'errors', 'mk1-resend01'), { ...row, when: '2026-12-17T11:00:00.000Z' }));
+  // any other field changed, added or dropped: refused — by the writer, another firm's login or the super-admin
+  await assertFails(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), { ...row, message: 'changed' }));
+  await assertFails(setDoc(doc(db('ownerA'), 'errors', 'mk1-resend01'), { ...row, at: '2026-01-01T00:00:00.000Z' }));
+  await assertFails(setDoc(doc(db('supplierA'), 'errors', 'mk1-resend01'), { ...row, extra: 1 }));
+  await assertFails(updateDoc(doc(db('superadmin'), 'errors', 'mk1-resend01'), { message: 'changed' }));
+  await assertFails(setDoc(doc(db('anon'), 'errors', 'mk1-resend01'), row));
+  const kept = (await getDoc(doc(db('superadmin'), 'errors', 'mk1-resend01'))).data();
+  assert.equal(kept.message, 'boom');
+  assert.equal(kept.at, row.at);
+  const t = { when: '2026-12-17T10:00:00.000Z', kind: 'open', totalMs: 900, tenantId: 'tA', user: 'u', role: 'staff', details: { device: 'mobile' } };
+  await assertSucceeds(setDoc(doc(db('supplierA'), 'timings', 'mk1-resend02'), t));
+  await assertSucceeds(setDoc(doc(db('supplierA'), 'timings', 'mk1-resend02'), { ...t, when: '2026-12-17T10:05:00.000Z' }));
+  await assertFails(setDoc(doc(db('staffNone'), 'timings', 'mk1-resend02'), { ...t, totalMs: 1 }));
+  await assertFails(setDoc(doc(db('staffNone'), 'timings', 'mk1-resend02'), { ...t, details: { device: 'desktop' } }));
 });
 
 // ── HR ───────────────────────────────────────────────────────────────────────

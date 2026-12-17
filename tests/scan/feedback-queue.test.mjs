@@ -34,7 +34,8 @@ const outputs = (Array.isArray(res) ? res : [res]).flatMap(r => r.output);
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-feedback-'));
 for (const o of outputs) { const f = path.join(TMP, o.fileName); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, o.type === 'chunk' ? o.code : o.source); }
 const Q = await import(pathToFileURL(path.join(TMP, 'queue.js')).href);
-const { FeedbackQueue, failureAction, drain, QUEUE_MAX, BATCH } = Q;
+const { FeedbackQueue, failureAction, drain, pump, QUEUE_MAX, BATCH } = Q;
+const { busyRetryMs, DOC_TRIES } = Q;
 const { idbStore } = await buildStore();
 
 /** store.ts alone, for its idbStore (the queue's IndexedDB wrapper). */
@@ -49,10 +50,11 @@ async function buildStore() {
   return import(pathToFileURL(path.join(TMP, 'store.js')).href);
 }
 
-// ── an in-memory IndexedDB stand-in: keyPath rows; fail: every open (or, 'write', every put) fails ──
+// ── an in-memory IndexedDB stand-in: keyPath rows, a transaction that commits (oncomplete) once its requests are done;
+// fail: 'open' (blocked), 'write' (a put's request fails), 'commit' (the quota refused at the commit: the requests
+// succeed, the transaction aborts, nothing kept), 'delete' ──
 function fakeIDB() {
   const dbs = new Map();
-  const req = fn => { const r = {}; setImmediate(() => { try { r.result = fn(); if (r.onsuccess) r.onsuccess(); } catch (e) { r.error = e; if (r.onerror) r.onerror(); } }); return r; };
   const self = {
     dbs, fail: null, opens: 0,
     rows(name, store) { const db = dbs.get(name); return db ? [...db.stores.get(store).rows.values()] : []; },
@@ -65,16 +67,32 @@ function fakeIDB() {
         if (!db) { db = { stores: new Map() }; dbs.set(name, db); }
         r.result = {
           createObjectStore(n, o) { db.stores.set(n, { keyPath: o && o.keyPath, rows: new Map() }); },
-          transaction(n) {
-            return { objectStore() {
-              const st = db.stores.get(n);
-              return {
-                put: v => { const c = structuredClone(v); return req(() => { if (self.fail === 'write') throw new Error('QuotaExceededError'); st.rows.set(c[st.keyPath], c); return c[st.keyPath]; }); },
-                getAll: () => req(() => [...st.rows.entries()].sort((a, b) => a[0] - b[0]).map(e => structuredClone(e[1]))),
-                delete: k => req(() => { if (self.fail === 'delete') throw new Error('refused'); st.rows.delete(k); }),
-                clear: () => req(() => { st.rows.clear(); }),
-              };
-            } };
+          transaction(n, mode) {
+            const st = db.stores.get(n), work = new Map(st.rows), tx = { error: null };
+            let pending = 0, failed = false;
+            const end = () => setImmediate(() => {
+              if (failed || (self.fail === 'commit' && mode === 'readwrite')) {
+                tx.error = tx.error || Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+                if (tx.onabort) tx.onabort();
+              } else { st.rows = work; if (tx.oncomplete) tx.oncomplete(); }
+            });
+            const req = fn => {
+              const q = {}; pending++;
+              setImmediate(() => {
+                try { q.result = fn(); if (q.onsuccess) q.onsuccess(); }
+                catch (e) { q.error = e; failed = true; tx.error = e; if (q.onerror) q.onerror(); }
+                if (--pending === 0) end();
+              });
+              return q;
+            };
+            tx.objectStore = () => ({
+              put: (v, k) => { const c = structuredClone(v), key = st.keyPath ? c[st.keyPath] : k; return req(() => { if (self.fail === 'write') throw new Error('QuotaExceededError'); work.set(key, c); return key; }); },
+              get: k => req(() => structuredClone(work.get(k))),
+              getAll: () => req(() => [...work.entries()].sort((a, b) => a[0] - b[0]).map(e => structuredClone(e[1]))),
+              delete: k => req(() => { if (self.fail === 'delete') throw new Error('refused'); work.delete(k); }),
+              clear: () => req(() => { work.clear(); }),
+            });
+            return tx;
           },
           close() {},
         };
@@ -102,9 +120,20 @@ function server(answer = () => null) {
 }
 const http = status => Object.assign(new Error('HTTP ' + status), { status });
 
-await run('failureAction: a refusal (4xx, not 408 / 429) drops the batch; no answer, 408, 429, 5xx keep it', async () => {
-  for (const s of [400, 401, 403, 404, 413, 422]) assert.equal(failureAction(s), 'drop', String(s));
-  for (const s of [undefined, NaN, 0, 200, 408, 429, 500, 502, 503]) assert.equal(failureAction(s), 'retry', String(s));
+await run('busyRetryMs: a full document is sent again only after a 429, with its retryAfter, at most DOC_TRIES tries', async () => {
+  const busy = (retryAfter) => Object.assign(new Error('busy'), { status: 429, retryAfter });
+  assert.equal(busyRetryMs(busy(5), 1), 5000);
+  assert.equal(busyRetryMs(busy(5), 2), 10000);           // longer each time
+  assert.equal(busyRetryMs(busy(undefined), 1), 5000);    // no retryAfter: 5 s
+  assert.equal(busyRetryMs(busy(50), 3), 60000);          // at most 60 s
+  assert.equal(busyRetryMs(busy(5), DOC_TRIES), null);    // the last try made
+  for (const s of [undefined, 400, 401, 413, 500, 503]) assert.equal(busyRetryMs(Object.assign(new Error('x'), { status: s }), 1), null, String(s));
+  assert.equal(busyRetryMs(null, 1), null);
+});
+await run('failureAction: a refusal (4xx, not 401 / 408 / 429) drops the batch; no answer, 401, 408, 429, 5xx keep it', async () => {
+  for (const s of [400, 403, 404, 413, 422]) assert.equal(failureAction(s), 'drop', String(s));
+  // 401: the gate's passing token failure (gate.claims_of) — kept
+  for (const s of [undefined, NaN, 0, 200, 401, 408, 429, 500, 502, 503]) assert.equal(failureAction(s), 'retry', String(s));
   assert.equal(Q.statusOf(http(400)), 400);
   assert.equal(Q.statusOf(new TypeError('Failed to fetch')), undefined);
   assert.equal(Q.statusOf(null), undefined);
@@ -142,14 +171,17 @@ await run('the old localStorage queue is moved in on the first use, before the n
   assert.equal(all.length, QUEUE_MAX); assert.equal(all[0].ex.n, 3);
 });
 
-await run('no IndexedDB: the queue in memory, nothing thrown, the old key still moved', async () => {
-  const old = legacy(JSON.stringify([ex(1)])), q = new FeedbackQueue({ run: null, legacy: old });
+await run('no IndexedDB: the queue in memory, nothing thrown, the old key left untouched for a page with IndexedDB', async () => {
+  const raw = JSON.stringify([ex(1)]), old = legacy(raw), q = new FeedbackQueue({ run: null, legacy: old });
   assert.equal(q.inMemory, true);
   await q.add([ex(2), ex(3)]);
-  assert.equal(ns(await q.all()), '1,2,3');
-  assert.equal(old.raw, null);
+  assert.equal(ns(await q.all()), '2,3');
+  assert.equal(old.raw, raw); assert.equal(old.removed, 0);
   const s = server();
-  assert.deepEqual(await drain(q, s.send), { sent: 3, dropped: 0, waiting: 0 });
+  assert.deepEqual(await drain(q, s.send), { sent: 2, dropped: 0, waiting: 0 });
+  // a later page with IndexedDB moves it
+  const q2 = onIdb(fakeIDB(), old);
+  assert.equal(ns(await q2.all()), '1'); assert.equal(old.raw, null);
   assert.equal((await q.all()).length, 0);
 });
 
@@ -165,10 +197,27 @@ await run('IndexedDB that fails (blocked, or full on write): the queue goes to m
   assert.equal(q2.inMemory, true);
   assert.ok(ns(await q2.all()).endsWith('2,3'));
   assert.equal(old.raw, null);
-  // a legacy queue that cannot be written to IndexedDB is still moved (to memory) and its key removed
-  const f3 = fakeIDB(); f3.fail = 'write';
-  const old3 = legacy(JSON.stringify([ex(7)])), q3 = onIdb(f3, old3);
-  assert.equal(ns(await q3.all()), '7'); assert.equal(old3.raw, null);
+  // a legacy queue that IndexedDB does not keep stays in localStorage (removed only after a committed write)
+  for (const fail of ['write', 'commit']) {
+    const f3 = fakeIDB(); f3.fail = fail;
+    const raw = JSON.stringify([ex(7)]), old3 = legacy(raw), q3 = onIdb(f3, old3);
+    await q3.add([ex(8)]);
+    assert.equal(ns(await q3.all()), '8', fail); assert.equal(q3.inMemory, true, fail);
+    assert.equal(old3.raw, raw, fail); assert.equal(old3.removed, 0, fail);
+    assert.equal(f3.rows('scanFeedback', 'examples').length, 0, fail);
+  }
+});
+
+await run('the quota refused at the commit (the requests succeeded, the transaction aborts): the queue goes to memory', async () => {
+  const idb = fakeIDB(), q = onIdb(idb);
+  await q.add([ex(1)]);
+  assert.equal(q.inMemory, false);
+  idb.fail = 'commit';
+  await q.add([ex(2), ex(3)]);
+  assert.equal(q.inMemory, true);
+  assert.equal(ns(await q.all()), '2,3');
+  // nothing half-written in IndexedDB: only the first, committed example is there
+  assert.deepEqual(idb.rows('scanFeedback', 'examples').map(r => r.ex.n), [1]);
 });
 
 await run('drain: BATCH at a time, each sent batch removed', async () => {
@@ -231,6 +280,50 @@ await run('examples added while a round is under way are kept and sent', async (
   await drain(q, send);
   assert.deepEqual(s.calls, [[1, 2], [3]]);
   assert.equal((await q.all()).length, 0);
+});
+
+await run('pump: with no signed-in token nothing is sent and the queue stays whole; one round at a time; idle', async () => {
+  const q = onIdb(fakeIDB());
+  await q.add([ex(1), ex(2)]);
+  const s = server();
+  await pump(q, async () => null, s.send);
+  assert.equal(s.calls.length, 0);
+  assert.equal(ns(await q.all()), '1,2');
+  // a token: sent; a second call during the round only waits for it
+  let release; const gate = new Promise(r => { release = r; });
+  const slow = async batch => { await gate; return s.send(batch); };
+  const a = pump(q, async () => 'tok', slow), b = pump(q, async () => 'tok', slow);
+  let idle = false; const w = q.idle().then(() => { idle = true; });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(idle, false);
+  release(); await Promise.all([a, b, w]);
+  assert.equal(idle, true);
+  assert.deepEqual(s.calls, [[1, 2]]);
+  assert.equal((await q.all()).length, 0);
+  // a token check that throws (the backend did not load): kept, nothing thrown
+  await q.add([ex(3)]);
+  await pump(q, async () => { throw new Error('offline'); }, s.send);
+  assert.equal(ns(await q.all()), '3');
+});
+
+await run("idbStore (the batches' wrapper too): resolved on the commit, rejected when the transaction aborts", async () => {
+  // keyPath rows (the queue)
+  const fake = fakeIDB(), runK = idbStore('k', 'rows', 'id', fake);
+  assert.equal(await runK('readwrite', s => s.put({ id: 1, v: 'a' })), 1);
+  assert.deepEqual(await runK('readonly', s => s.getAll()), [{ id: 1, v: 'a' }]);
+  fake.fail = 'commit';
+  await assert.rejects(runK('readwrite', s => s.put({ id: 2, v: 'b' })), /Quota/);
+  fake.fail = null;
+  assert.deepEqual(await runK('readonly', s => s.getAll()), [{ id: 1, v: 'a' }]);
+  // a key given with each put (the batches: 'scanner' / 'batches', key 'current')
+  const b = fakeIDB(), runB = idbStore('scanner', 'batches', undefined, b);
+  await runB('readwrite', s => s.put({ at: 1, batches: [1] }, 'current'));
+  assert.deepEqual(await runB('readonly', s => s.get('current')), { at: 1, batches: [1] });
+  b.fail = 'commit';
+  await assert.rejects(runB('readwrite', s => s.put({ at: 2, batches: [2] }, 'current')), /Quota/);
+  b.fail = null;
+  assert.deepEqual(await runB('readonly', s => s.get('current')), { at: 1, batches: [1] });
+  await assert.rejects(idbStore('x', 'y', 'id', null)('readonly', s => s.getAll()), /no IndexedDB/);
 });
 
 await run('clear empties the queue (IndexedDB and memory) and removes the old key', async () => {

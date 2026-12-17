@@ -85,8 +85,10 @@ export async function withoutHiddenWorkers(kind: 'client'|'supplier', ids: strin
 // A login that may not write the workers the delete changes (their client
 // list; a per-client rate needs Edit pay too) is refused here: the refused
 // worker writes would stay in every later save of this device (mayWriteWorkers).
-// An own-only HR is refused too while the firm's other workers are on it (withoutHiddenWorkers).
-export async function deleteClientsNow(ids?: any){
+// An own-only HR is refused too while the firm's other workers are on it (withoutHiddenWorkers): its delete is
+// made after that server check (a promise, awaited by a sign-out or firm switch through finishUndo); every other
+// login's is made at once, in this call, so nothing can come between the delete and the save that follows.
+export function deleteClientsNow(ids?: any): void | Promise<void>{
   const blocked=ids.filter((cid?: any)=>{
     const hit=workers.filter((w?: any)=>(w.clientIds||[]).includes(cid)||(w.clientRates&&w.clientRates[cid]));
     return hit.length>0 && !mayWriteWorkers(hit.some((w?: any)=>w.clientRates&&w.clientRates[cid]));
@@ -97,11 +99,17 @@ export async function deleteClientsNow(ids?: any){
     ids=ids.filter((cid?: any)=>!blocked.includes(cid));
     if(!ids.length){ renderClientsPage(); render(); return; }
   }
+  if(!isOwnOnlyHr()){ removeClients(ids); return; }
   const asked=ids.length;
-  ids=(await withoutHiddenWorkers('client', ids, id=>(clients.find((x?: any)=>x.id===id)||{}).name||tr('Client')))
-    .filter((cid?: any)=>clients.some((x?: any)=>x.id===cid));
-  if(!ids.length){ renderClientsPage(); render(); return; }
-  if(ids.length<asked) renderClientsPage();
+  return withoutHiddenWorkers('client', ids, id=>(clients.find((x?: any)=>x.id===id)||{}).name||tr('Client')).then(ok=>{
+    ok=ok.filter(cid=>clients.some((x?: any)=>x.id===cid));
+    if(!ok.length){ renderClientsPage(); render(); return; }
+    if(ok.length<asked) renderClientsPage();
+    removeClients(ok);
+  });
+}
+// The delete itself (synchronous): the clients removed, taken off every worker and the site filter; saved.
+function removeClients(ids: string[]){
   const one=ids.length===1?clients.find((c?: any)=>c.id===ids[0]):null;
   ids.forEach((cid?: any)=>{
     clients=clients.filter((x?: any)=>x.id!==cid);

@@ -14,10 +14,14 @@ SECRET = "gs://some-bucket/tenants/t9/workers/w1 — Firestore said no"
 HANDLERS = ("scan_feedback", "contract_templates", "sign_documents", "worker_docs")
 
 
-def call(fn, body, environ=None):
-    """The function called as the functions framework calls it: inside a Flask request."""
+def call(fn, body, environ=None, chunked=False):
+    """The function called as the functions framework calls it: inside a Flask request. chunked: sent without its
+    length, the stream terminated by the server (as gunicorn tells it: wsgi.input_terminated)."""
     app = flask.Flask("functions-errors")
     with app.test_request_context("/", method="POST", data=body, environ_overrides=environ or {}):
+        if chunked:
+            flask.request.environ.pop("CONTENT_LENGTH", None)
+            flask.request.environ["wsgi.input_terminated"] = True
         resp = fn(flask.request)
     return resp.status_code, json.loads(resp.get_data())
 
@@ -106,5 +110,53 @@ def test_a_chunked_body_is_never_read_past_the_limit(functions_main, monkeypatch
     monkeypatch.setattr(flask.Request, "get_data", spy)
     monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: (401, "no token", None))
     body = b'{"action":"document","pages":["' + b"x" * 10_000 + b'"]}'
-    status, _ = call(functions_main.scan_feedback, body, {"CONTENT_LENGTH": "", "wsgi.input_terminated": True})
+    status, _ = call(functions_main.scan_feedback, body, chunked=True)
     assert status in (401, 413) and got and all(n <= 100 for n in got)
+
+
+# ---------- scan_feedback's memory budget: 429 when the bodies in memory would pass it ----------
+
+def test_a_call_with_no_room_in_the_budget_is_answered_429_at_once(functions_main, monkeypatch):
+    read = []
+    monkeypatch.setattr(flask.Request, "get_json", lambda self, *a, **k: read.append(1) or {})
+    monkeypatch.setattr(functions_main, "_budget_used", functions_main.SCAN_MEMORY_BUDGET - 10)
+    app = flask.Flask("functions-errors")
+    with app.test_request_context("/", method="POST", data=b'{"action":"document"}'):
+        resp = functions_main.scan_feedback(flask.request)
+    assert resp.status_code == 429 and resp.headers["Retry-After"] == str(functions_main.RETRY_AFTER_S)
+    assert json.loads(resp.get_data()) == {"error": functions_main.E_BUSY, "retryAfter": functions_main.RETRY_AFTER_S}
+    assert read == [] and functions_main._budget_used == functions_main.SCAN_MEMORY_BUDGET - 10   # nothing taken
+
+
+def test_the_budget_is_held_while_a_call_runs_and_given_back_after_its_answer(functions_main, monkeypatch):
+    seen = []
+    monkeypatch.setattr(functions_main, "_budget_used", 0)
+    monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: seen.append(functions_main._budget_used) or (401, "no token", None))
+    body = b'{"action":"document"}'
+    status, _ = call(functions_main.scan_feedback, body)
+    assert status == 401 and seen == [functions_main.BODY_FACTOR * len(body)] and functions_main._budget_used == 0
+
+
+def test_the_budget_is_given_back_after_an_exception(functions_main, monkeypatch):
+    monkeypatch.setattr(functions_main, "_budget_used", 0)
+    monkeypatch.setattr(functions_main.gate, "claims_of", _boom)
+    assert call(functions_main.scan_feedback, b'{"action":"document"}')[0] == 500
+    assert functions_main._budget_used == 0
+
+
+def test_a_chunked_body_reserves_the_whole_limit(functions_main, monkeypatch):
+    seen = []
+    monkeypatch.setattr(functions_main, "_budget_used", 0)
+    monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: seen.append(functions_main._budget_used) or (401, "no token", None))
+    call(functions_main.scan_feedback, b'{"action":"document"}', chunked=True)
+    assert seen == [functions_main.BODY_FACTOR * functions_main.SCAN_MAX_BODY] and functions_main._budget_used == 0
+
+
+def test_three_of_the_largest_documents_fit_the_budget_and_a_fourth_waits(functions_main, monkeypatch):
+    m = functions_main
+    monkeypatch.setattr(m, "_budget_used", 0)
+    big = m.BODY_FACTOR * m.SCAN_MAX_BODY
+    assert [m._reserve(big) for _ in range(4)] == [True, True, True, False]
+    for _ in range(3):
+        m._release(big)
+    assert m._budget_used == 0

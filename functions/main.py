@@ -194,6 +194,38 @@ SCAN_MAX_BODY = max(feedback.DOC_MAX_PAGES * _b64_len(feedback.DOC_MAX_PAGE_BYTE
                     feedback.MAX_EXAMPLES * 2 * _b64_len(feedback.MAX_IMAGE_BYTES)) + 1_000_000
 E_BODY_TOO_BIG = "The request is too large"
 
+# scan_feedback's bodies in memory at once on one instance (512 MiB, concurrency 20): each call reserves BODY_FACTOR × its
+# Content-Length (SCAN_MAX_BODY for a body sent without one) — the body, its parsed JSON and the decoded JPEGs are about
+# three copies — from SCAN_MEMORY_BUDGET before it is read, and gives it back when answered (finally). No room: 429 with
+# Retry-After at once, nothing read — about three of the largest full documents at a time, any number of small calls.
+SCAN_MEMORY_BUDGET = 256 * 1024 * 1024
+BODY_FACTOR = 3
+RETRY_AFTER_S = 5
+E_BUSY = "The server is busy — try again in a few seconds"
+_budget_lock = threading.Lock()
+_budget_used = 0
+
+
+def _reserve(n):
+    """True and n bytes taken from SCAN_MEMORY_BUDGET, or False when they are not free (nothing taken)."""
+    global _budget_used
+    with _budget_lock:
+        if _budget_used + n > SCAN_MEMORY_BUDGET:
+            return False
+        _budget_used += n
+        return True
+
+
+def _release(n):
+    global _budget_used
+    with _budget_lock:
+        _budget_used = max(0, _budget_used - n)
+
+
+def _busy():
+    return https_fn.Response(json.dumps({"error": E_BUSY, "retryAfter": RETRY_AFTER_S}), status=429, mimetype="application/json",
+                             headers={"Retry-After": str(RETRY_AFTER_S)})
+
 
 def _body_too_big(req, limit):
     """A 413 answer when the body's Content-Length is over `limit` bytes, told before it is read. A body sent without
@@ -450,6 +482,9 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
     too_big = _body_too_big(req, SCAN_MAX_BODY)
     if too_big:
         return too_big
+    need = BODY_FACTOR * (req.content_length if req.content_length is not None else SCAN_MAX_BODY)
+    if not _reserve(need):
+        return _busy()
     try:
         payload = req.get_json(silent=True, force=True) or {}
         pong = _ping_response(payload)
@@ -504,6 +539,8 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": E_BODY_TOO_BIG}, 413)
     except Exception:
         return _server_error("scan_feedback")
+    finally:
+        _release(need)
 
 
 def _scan_stats(db, stats_ref):

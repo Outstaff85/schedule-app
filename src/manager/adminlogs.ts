@@ -5,9 +5,12 @@
 // list and its date range stay the page's (`logPeriodOptions` / `logPeriodRange`).
 import { tr } from '@/lib/i18n';
 
-export type ErrorRow = { when?: string; page?: string; source?: string; message?: string; user?: string; worker?: string };
-export type TimingRow = { when?: string; kind: string; totalMs: number; tenantId?: string; user?: string; details?: Record<string, unknown> };
+export type ErrorRow = { when?: string; at?: string; page?: string; source?: string; message?: string; user?: string; worker?: string };
+export type TimingRow = { when?: string; at?: string; kind: string; totalMs: number; tenantId?: string; user?: string; details?: Record<string, unknown> };
 export type TimingSummary = { kind: string; label: string; count: number; median: number | null; p90: number | null; steps: [string, number][] };
+
+/** A row's time as shown: when it happened (`at`, the device's time; app-core.md → Telemetry), else when it was written (`when`, older rows). */
+export const logTime = (r: { when?: string; at?: string }): string => r.at || r.when || '';
 
 /** The steps measured per kind (app-core.md → Telemetry). */
 const TIMING_PHASES: Record<string, [string, string][]> = {
@@ -69,14 +72,14 @@ export function summaryText(sum: TimingSummary[], periodLabel: string) {
 export function timingText(r: TimingRow, firm: (id?: string) => string) {
   const d = det(r);
   const st = steps(r.kind, d).map(([l, v]) => `${l} ${sec(v)}`).join(' · ');
-  const head = [new Date(r.when || '').toLocaleString(), kindLabel(r.kind), firm(r.tenantId), r.user || '', d.device || '', d.pages ? d.pages + ' page(s)' : '', d.aborted || ''].filter(Boolean).join(' · ');
+  const head = [new Date(logTime(r)).toLocaleString(), kindLabel(r.kind), firm(r.tenantId), r.user || '', d.device || '', d.pages ? d.pages + ' page(s)' : '', d.aborted || ''].filter(Boolean).join(' · ');
   const note = aiNote(d);
   return head + '\n' + sec(r.totalMs) + (st ? ' — ' + st : '') + (note ? ' — ' + note : '') + (Array.isArray(d.kinds) ? '\nPage kinds: ' + d.kinds.join(', ') : '');
 }
 
 /** One error as plain text: time · page · source, then the message. */
 export function errorText(r: ErrorRow) {
-  const head = [r.when ? new Date(r.when).toLocaleString() : '', r.page || '', r.source || ''].filter(Boolean).join(' · ');
+  const head = [logTime(r) ? new Date(logTime(r)).toLocaleString() : '', r.page || '', r.source || ''].filter(Boolean).join(' · ');
   return head + (head && r.message ? '\n' : '') + (r.message || '');
 }
 
