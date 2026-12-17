@@ -93,8 +93,9 @@ The owner's plan for the visa (owner, 2026-12-17), stage by stage:
 - **Stage 2 — starts when 20–30 real visas are collected** (the owner says when, from the counter in Admin → Scanner):
   1. the document type model gets a 7th class, `visa` (`DOCTYPES`, `train_doctypes.py`, the exams, Admin → Scanner's Types) — the phone types a visa itself and Auto takes it;
   2. the passport zone reader learns the visa's `V` lines (MRV-A / MRV-B: made-up lines in `synth.py`, `mrzmodel.py`, its exam), read in shadow beside the AI;
-  3. a full retrain of every model and the exam — the document type model that passed the 2026-12-12 cycle is not published (owner): this one goes instead;
-  4. the version goes to the lab first, the owner tries it on the phone, then decides about the site.
+  3. the document edges model learns phone screenshots (owner, 2026-12-17: "we train the model, not scripts"): a chat's bars, a light background and a document on it — visas, passports, ID cards — as made-up scenes in `gen` and the real screenshots collected, examined apart; once it passes, the screenshot patch is removed (`screenBars` and the white-sheet cut in `src/scan/engine/pictures.ts`, `screen_bars` in `docfind.py`), so the model alone cuts;
+  4. a full retrain of every model and the exam — the document type model that passed the 2026-12-12 cycle is not published (owner): this one goes instead;
+  5. the version goes to the lab first, the owner tries it on the phone, then decides about the site.
 - **Stage 3 — starts at 200–300 real visas:** a field reader for the printed visa —
   1. its layout marked once on a clean sample (Claude marks, the owner confirms; the old paper form stays with the AI; the sticker is read by its zone);
   2. trained on made-up visas and the real ones, labelled by the AI's read with the user's corrections (`visa` / `visaReads` / `visaSaved`, collected already);
