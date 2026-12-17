@@ -4,6 +4,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <link rel="manifest" href="manifest.json" vite-ignore>
+<!-- The data layer's way in, started at once (docs/app-core.md → Start): the connections to the SDK's host, Firestore,
+     the sign-in and the functions, firestore-backend.js and the three SDK modules it imports (their version is
+     FB_VERSION in src/lib/firestore-backend.ts — tests/build/check.js holds the two equal). -->
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://europe-west3-schedule-odinson.cloudfunctions.net" crossorigin>
+<link rel="preload" href="firestore-backend.js" as="script" vite-ignore>
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js">
 <link rel="icon" href="icon-192.png" type="image/png" vite-ignore>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">

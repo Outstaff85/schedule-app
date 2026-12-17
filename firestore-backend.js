@@ -183,12 +183,13 @@
 		return m ? m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0") : null;
 	}
 	async function initFirestoreBackend() {
-		const [appMod, authMod, fsMod] = await Promise.all([
+		const [appMod, authMod, fsMod, config] = await Promise.all([
 			cdn("firebase-app.js"),
 			cdn("firebase-auth.js"),
-			cdn("firebase-firestore.js")
+			cdn("firebase-firestore.js"),
+			webConfig()
 		]);
-		const app = appMod.initializeApp(await webConfig());
+		const app = appMod.initializeApp(config);
 		const auth = authMod.getAuth(app);
 		const db = fsMod.getFirestore(app);
 		const F = fsMod;
@@ -363,6 +364,7 @@
 			} else if (knownTenant !== t) await loadSchedule(t);
 			const hrScoped = !!await hrOnly();
 			const ops = [];
+			const moves = /* @__PURE__ */ new Set();
 			const next = {};
 			for (const kind of [
 				"workers",
@@ -383,9 +385,20 @@
 						if (!storedPos.has(id)) storedPos.set(id, 1e6 + Date.now() % 1e6 + idx);
 						pos = storedPos.get(id);
 					}
-					const s = sig(body) + "#" + pos;
+					const bs = sig(body), s = bs + "#" + pos, was = known[kind].get(id);
 					next[kind].set(id, s);
-					if (known[kind].get(id) !== s) ops.push([
+					if (was === s) return;
+					if (was !== void 0 && was.slice(0, was.lastIndexOf("#")) === bs) {
+						const op = [
+							"update",
+							F.doc(db, "tenants", t, kind, id),
+							{ sortIndex: pos }
+						];
+						moves.add(op);
+						ops.push(op);
+						return;
+					}
+					ops.push([
 						"set",
 						F.doc(db, "tenants", t, kind, id),
 						Object.assign(body, { sortIndex: pos })
@@ -427,10 +440,25 @@
 				const isLinked = (op) => op[1].parent.id === "workers" && linked.has(op[1].id);
 				ops.splice(0, ops.length, ...first.ops, ...ops.filter(isLinked), ...ops.filter((op) => !isLinked(op)));
 			}
-			for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
+			const commit = (part) => {
 				const batch = F.writeBatch(db);
-				ops.slice(i, i + BATCH_LIMIT).forEach((op) => op[0] === "set" ? batch.set(op[1], op[2]) : op[0] === "update" ? batch.update(op[1], op[2]) : batch.delete(op[1]));
-				await batch.commit();
+				part.forEach((op) => op[0] === "set" ? batch.set(op[1], op[2]) : op[0] === "update" ? batch.update(op[1], op[2]) : batch.delete(op[1]));
+				return batch.commit();
+			};
+			let written = ops.length;
+			for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
+				const part = ops.slice(i, i + BATCH_LIMIT);
+				try {
+					await commit(part);
+				} catch (e) {
+					const moved = part.filter((op) => moves.has(op));
+					if (!(e && e.code === "not-found") || !moved.length) throw e;
+					const snaps = await readAll(moved, (op) => F.getDoc(op[1]));
+					const gone = new Set(moved.filter((_, j) => !snaps[j].exists()));
+					if (!gone.size) throw e;
+					written -= gone.size;
+					await commit(part.filter((op) => !gone.has(op)));
+				}
 			}
 			for (const kind in next) known[kind] = next[kind];
 			workerHr.clear();
@@ -439,12 +467,12 @@
 			});
 			return merged ? {
 				ok: true,
-				written: ops.length,
+				written,
 				data: merged,
 				dropped
 			} : {
 				ok: true,
-				written: ops.length
+				written
 			};
 		}
 		function punchFromDoc(d) {
@@ -1016,15 +1044,18 @@
 						requests: []
 					};
 					const hr = await hrOnly();
-					const snap = await F.getDocs(hr ? F.query(col(t, "shiftRequests"), F.where("hrId", "==", hr)) : col(t, "shiftRequests"));
 					const today = /* @__PURE__ */ new Date();
 					const d0 = today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0") + "-" + String(today.getDate()).padStart(2, "0");
+					const reqs = col(t, "shiftRequests"), from = F.where("date", ">=", d0);
 					return {
 						ok: true,
-						requests: snap.docs.map((d) => ({
+						requests: (!hr ? await F.getDocs(F.query(reqs, from)) : await F.getDocs(F.query(reqs, F.where("hrId", "==", hr), from)).catch((e) => {
+							if (!(e && e.code === "failed-precondition")) throw e;
+							return F.getDocs(F.query(reqs, F.where("hrId", "==", hr)));
+						})).docs.map((d) => ({
 							id: d.id,
 							...d.data()
-						})).filter((r) => String(r.date || "") >= d0)
+						})).filter((r) => typeof r.date === "string" && r.date >= d0)
 					};
 				}
 				case "decideShiftRequest": {

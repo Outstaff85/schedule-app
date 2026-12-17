@@ -798,3 +798,40 @@ def test_a_suppliers_attempts_go_under_its_firm_and_saved_names_only_its_own_wor
     other = dict(SUPPLIER, tenantId="t2")
     assert _body(main._scan_attempt_outcome({"dir": base, "outcome": "deleted"}, other, db, None))[0] == 403
     assert len(put) == n + 1
+
+
+def test_model_bucket_found_once_per_instance(functions_main, monkeypatch):
+    """C20: the project's bucket is probed (a Storage list) once per instance, not on every call; a failed probe is not
+    kept, so the next call tries again."""
+    main = functions_main
+    probes = []
+
+    class _B:
+        def __init__(self, name):
+            self.name = name
+
+        def list_blobs(self, max_results=None):
+            probes.append(self.name)
+            if self.name != main.MODEL_BUCKETS[1]:
+                raise RuntimeError("not this project's bucket")
+            return iter(())
+
+    down = {"on": True}
+
+    def bucket(name):
+        if down["on"]:
+            raise RuntimeError("Storage unreachable")
+        return _B(name)
+
+    storage = types.SimpleNamespace(bucket=bucket)
+    monkeypatch.setattr(main, "_init_app", lambda: None)
+    monkeypatch.setattr(main, "_bucket_found", None)
+    import pytest
+    with pytest.raises(RuntimeError):
+        main._model_bucket(storage)
+    assert main._bucket_found is None  # a failure is not kept
+    down["on"] = False
+    first = main._model_bucket(storage)
+    assert first.name == main.MODEL_BUCKETS[1] and probes == list(main.MODEL_BUCKETS)
+    assert main._model_bucket(storage) is first and main._model_bucket(storage) is first
+    assert probes == list(main.MODEL_BUCKETS)  # no second probe

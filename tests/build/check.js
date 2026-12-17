@@ -65,6 +65,13 @@ function walk(dir, base = '') {
   for (const f of ['og.css', 'payroll.js', 'fonts/fonts.css', 'icons/tabler-icons.css', 'manifest.json'])
     if (!mh.includes(`"${f}"`) || !old.includes(f)) errs.push(`dist/schedule-manager.html: ${f} is not loaded as it is (vite-ignore) or not copied`);
   if (/vite-ignore/.test(mh)) errs.push('dist/schedule-manager.html: a vite-ignore attribute was left in the built page');
+  // Its head starts the data layer at once: firestore-backend.js preloaded, and the SDK modules of the version the data
+  // layer imports (FB_VERSION, src/lib/firestore-backend.ts — one version, or the preloads fetch files nobody uses).
+  const fbVersion = (fs.readFileSync(path.join(ROOT, 'src', 'lib', 'firestore-backend.ts'), 'utf8').match(/const FB_VERSION = '([^']+)'/) || [])[1];
+  if (!/<link rel="preload" href="firestore-backend\.js" as="script"\s*>/.test(mh)) errs.push('dist/schedule-manager.html: firestore-backend.js is not preloaded');
+  const sdkPre = [...mh.matchAll(/<link rel="modulepreload" href="https:\/\/www\.gstatic\.com\/firebasejs\/([^/]+)\/(firebase-[a-z]+\.js)">/g)];
+  if (sdkPre.map(m => m[2]).sort().join() !== 'firebase-app.js,firebase-auth.js,firebase-firestore.js') errs.push('dist/schedule-manager.html: the three SDK modules (app, auth, firestore) are not each modulepreloaded');
+  for (const m of sdkPre) if (m[1] !== fbVersion) errs.push(`dist/schedule-manager.html: the SDK preload ${m[2]} is version ${m[1]}, the data layer imports ${fbVersion} (FB_VERSION)`);
   // The scanner's surfaces (docs/scan-plan.md → S9, package 8; CLAUDE.md → Scanner: the lab and the site are apart).
   // The chunk graph: a chunk reaches every other chunk of dist/assets it names (its imports, its dynamic imports,
   // Vite's preload lists, the worker's URL); a page loads its module's chunk and everything it reaches.

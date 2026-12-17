@@ -59,6 +59,9 @@ function watchErrorLine(id?: any){
 ['firmEditFormError','userFormError'].forEach(watchErrorLine);
 window.addEventListener('error', function(ev?: any){ _origConsoleError('App error:', ev.error||ev.message); reportError(ev.message, (ev.filename||'')+':'+(ev.lineno||''), ev.error&&ev.error.stack); });
 window.addEventListener('unhandledrejection', function(ev?: any){ const r=ev.reason; reportError((r&&r.message)||String(r), 'promise', r&&r.stack); });
+// The data layer (firestore-backend.js, the SDK, the web config, the sign-in state) starts loading now, beside the
+// dictionary, not after the gate: the first data call and the sign-in button find it ready (one load per page).
+loadFirestoreBackend().catch(()=>{});
 loadI18n(storedLanguage()).catch(()=>{}).then(()=>{ applyI18n(); syncLangButtons(); try{
   gateApp(function(){
     loadData();
