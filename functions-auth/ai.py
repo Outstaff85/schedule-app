@@ -259,7 +259,8 @@ def _visa_from_mrz(parsed):
     first nine characters (an Israeli visa prints 12 digits, 123-4567890-12; never the passport's): a printed number
     that begins with it is kept as printed (visaNoChecked), a short one the zone's own nine replace, a longer one that
     does not begin with it is left as read. A birth date with its month and day unknown (00) gives nothing. The
-    printed A4 page and the paper form have no such line. Always type "visa"."""
+    holder's sex ("sex", M / F) only when all three check digits are right. The printed A4 page and the paper form
+    have no such line. Always type "visa"."""
     if not isinstance(parsed, dict):
         return parsed
     parsed["type"] = "visa"
@@ -286,6 +287,11 @@ def _visa_from_mrz(parsed):
     until = _mrz_date(_mrz_part(line, 21, 27), lambda yy: 20)
     if until:
         _from_mrz(parsed, "validUntil", until)
+    # the holder's sex (character 21, M / F): no check digit of its own and no composite one on a visa, so only
+    # when all three check digits are right (src/scan-process/mrz.ts parseVisaMrz gives it the same way); a new
+    # worker made from a visa alone takes it (owner, 2026-12-17)
+    if line[20] in "MF" and all(_mrz_part(line, a, b) for a, b in ((0, 9), (13, 19), (21, 27))):
+        parsed["sex"] = line[20]
     return parsed
 
 

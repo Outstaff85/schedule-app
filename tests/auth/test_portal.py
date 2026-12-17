@@ -437,6 +437,42 @@ def test_supplier_scan_pages_go_with_a_new_worker_never_over_a_stored_scan():
     assert portal.supplier_action(DB, dict(SUP1, rights=["commission"]), page(0), b)["error"]
 
 
+def test_supplier_scan_visa_is_its_own_workers_visa_document():
+    # owner, 2026-12-17: a supplier scans its workers' visas as their passports; the server keeps the PDF and the
+    # document (type visa, expiry, workAllowed false when no work permit) — the reply names no file
+    import base64
+    pdf = base64.b64encode(b"%PDF-1.4 made-up visa").decode()
+    W(T1, "w1").update({"hrId": "hr-1", "visaUploadFailed": True})
+    b = MemBucket()
+    visa = lambda **kw: dict({"action": "supplierScanVisa", "workerId": "w1", "b64": pdf, "expiry": "2027-12-30"}, **kw)
+    assert portal.supplier_action(DB, SUP1, visa(), b) == {"ok": True}
+    d = W(T1, "w1").get().to_dict()
+    doc = [x for x in d["docs"] if x["type"] == "visa"][0]
+    assert doc["expiry"] == "2027-12-30" and "workAllowed" not in doc and doc["mediaType"] == "application/pdf"
+    assert doc["name"] == "Visa Avi Cohen.pdf" and "visaUploadFailed" not in d
+    assert doc["fileId"].startswith(f"tenants/{T1}/workers/w1/docs/") and b.store[doc["fileId"]].startswith(b"%PDF-")
+    # not a work permit, no end date read: both kept as they are
+    assert portal.supplier_action(DB, SUP1, visa(expiry="", workAllowed=False), b) == {"ok": True}
+    docs = W(T1, "w1").get().to_dict()["docs"]
+    assert len(docs) == 2 and docs[1]["workAllowed"] is False and "expiry" not in docs[1]
+    # the supplier sees it only as its dates (the bell)
+    w = portal.supplier_action(DB, SUP1, {"action": "loadSchedule"})["workers"][0]
+    assert {"type": "visa", "expiry": "2027-12-30", "uploadedAt": doc["uploadedAt"]} in w["docs"] and "/docs/" not in str(w)
+    # refused: another supplier's worker, an unknown worker, not a PDF, too big, a bad date or flag, no Workers tab
+    assert portal.supplier_action(DB, SUP1, visa(workerId="w2"), b)["error"] == "Worker not found"
+    assert portal.supplier_action(DB, SUP1, visa(workerId="nope"), b)["error"] == "Worker not found"
+    jpg = base64.b64encode(bytes((0xFF, 0xD8, 0xFF, 0xE0)) + b"page").decode()
+    assert portal.supplier_action(DB, SUP1, visa(b64=jpg), b)["error"] == "Bad visa"
+    assert portal.supplier_action(DB, SUP1, visa(b64="!!"), b)["error"] == "Bad visa"
+    big = base64.b64encode(b"%PDF-" + b"0" * portal.MAX_VISA_BYTES).decode()
+    assert portal.supplier_action(DB, SUP1, visa(b64=big), b)["error"] == "Bad visa"
+    for bad in ({"expiry": "30/12/2027"}, {"expiry": "2027-02-31"}, {"workAllowed": True}, {"workAllowed": "false"}):
+        assert portal.supplier_action(DB, SUP1, visa(**bad), b)["error"] == "Bad visa"
+    assert portal.supplier_action(DB, dict(SUP1, rights=["commission"]), visa(), b)["error"] == portal.E_NO_SECTION
+    assert len(W(T1, "w1").get().to_dict()["docs"]) == 2 and len(b.store) == 2
+    assert not [x for x in (W(T1, "w2").get().to_dict().get("docs") or [])]
+
+
 def test_supplier_may_delete_a_signed_worker():
     # a person's own delete: a signed worker goes too (owner, 2026-10-25), what they signed by hand first copied to the
     # signed archive, then their files and the record (documents plan N1)

@@ -8,9 +8,8 @@
 #   powershell -File scripts/pretest.ps1 golden          — the builders' golden hashes written into tests/auth/builder_golden.json
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Parts)
 $ErrorActionPreference = 'Stop'
-$Distro = 'Ubuntu-24.04'
 $Root = Split-Path -Parent $PSScriptRoot
-function Test-Running { ((wsl.exe -l --running --quiet) -join ' ').Replace([string][char]0, '') -match [regex]::Escape($Distro) }
+. (Join-Path $PSScriptRoot 'wsl-share.ps1')   # $Distro, Test-Running, Stop-DistroIfFree
 $wasRunning = Test-Running
 
 $slot = ($Parts | Where-Object { $_ -like 'slot=*' } | Select-Object -First 1); $slot = if ($slot) { $slot.Substring(5) } else { 'main' }
@@ -35,5 +34,7 @@ $src = & $w $Root
 $args2 = @($src, $head, (& $w $patch), (& $w $untracked), (& $w $changed)) + $Parts
 wsl.exe -d $Distro -u runner -- bash "$src/scripts/pretest.sh" @args2
 $code = $LASTEXITCODE
-if (-not $wasRunning) { wsl.exe --terminate $Distro | Out-Null }
+# Left as found (owner, 2026-12-17): started here, the distro and WSL's VM are shut after it — unless another session's
+# pretest, the runners or another distro (Docker Desktop's) still hold them
+if (-not $wasRunning) { Stop-DistroIfFree | Out-Host }
 exit $code

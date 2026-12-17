@@ -348,7 +348,7 @@ export type WorkerBridge = {
   isHr(): boolean;
   /** the server's yes / no across the whole firm (an HR has only its own workers) */
   docExistsInFirm(docId: string, workerId?: string): Promise<boolean>;
-  /** a scan of this session is in memory (`__aiScanImage`) */
+  /** a scan of this session is in memory (`__aiScanImage`, or the visa pages of a scan of a visa alone) */
   liveScan(): boolean;
   /** `__aiRescannedWorkerId`: read, set, and read-and-clear */
   rescannedId(): string | null;

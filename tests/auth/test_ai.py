@@ -160,6 +160,9 @@ def test_http_ai_read(monkeypatch):
     sup_w = _id_token("u-sw", {"role": "supplier", "tenantId": "t", "supplierId": "s", "rt": ["workers"]})
     for action in ("aiReadHoursTable", "aiFindField"):
         assert "supplier" in _call(main.ai_read, {"action": action, "image": "I"}, {"Authorization": "Bearer " + sup_w})[1]["error"]
+    # a visa read too (owner, 2026-12-17: a supplier scans its workers' visas as their passports)
+    status, r = _call(main.ai_read, {"action": "aiReadVisa", "image": "I"}, {"Authorization": "Bearer " + sup_w})
+    assert status == 200 and r["parsed"]["type"] == "visa"
     status, r = _call(main.ai_read, {"action": "aiReadDoc", "image": "I"}, {"Authorization": "Bearer " + sup_w})
     r.pop("_meta", None)
     assert status == 200 and r == {"ok": True, "parsed": {"type": "passport"}}
@@ -411,6 +414,10 @@ def test_visa_number_and_valid_until_from_its_zone_only_with_right_check_digits(
     # a wrong check digit leaves the printed value; the printed page (no zone) is left as read
     bad = _read({"validUntil": "31/12/2072", "mrzLine2": line2[:27] + "8" + line2[28:], "fieldBoxes": {"validUntil": box}}, "aiReadVisa")
     assert bad["validUntil"] == "31/12/2072" and "validUntilFromMrz" not in bad and bad["fieldBoxes"] == {"validUntil": box}
+    # the holder's sex only with all three check digits right (a new worker made from a visa alone takes it)
+    assert out["sex"] == "M" and "sex" not in bad
+    assert _read({"mrzLine2": line2[:20] + "F" + line2[21:]}, "aiReadVisa")["sex"] == "F"
+    assert "sex" not in _read({"mrzLine2": line2[:20] + "<" + line2[21:]}, "aiReadVisa")
     page = {"given": "SAMPLE", "passportNo": "1234/56789", "visaNo": "123-4567890-12", "validUntil": "01/02/2027", "mrzLine2": ""}
     assert _read(page, "aiReadVisa") == dict(page, type="visa", workAllowed=None)
 

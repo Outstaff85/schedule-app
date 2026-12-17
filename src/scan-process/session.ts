@@ -31,8 +31,8 @@ let lastVisa: Rec | null = null;
  * (a window closed while its pages were being read must not leave them for the next worker) */
 let epoch = 0;
 
-const deps = (progress: (label: string, pct: number) => void, visa: boolean): Deps => ({
-  readDoc, extraPageReader, verifierFor, verifyOneFor, progress, ...(visa ? { readVisa } : {}),
+const deps = (progress: (label: string, pct: number) => void): Deps => ({
+  readDoc, extraPageReader, verifierFor, verifyOneFor, progress, readVisa,
   detect: async img => {
     const { kind, rotate } = await detectDoctype(img.b64, img.mediaType);
     if (!rotate) return { kind, img };
@@ -43,15 +43,15 @@ const deps = (progress: (label: string, pct: number) => void, visa: boolean): De
 });
 
 /** Reads the pages; stores them for Form 101. → the record (null on a scan of a visa alone) and the scan's visa,
- * or null when no page reads as an ID card, passport or visa (nothing is stored then). opts.visa false (the
- * supplier's scan, which keeps no visa): a visa page is kept unread, and a scan with no ID card or passport is null. */
-export async function readScan(pages: InPage[], progress: (label: string, pct: number) => void, opts: { visa?: boolean } = {}): Promise<{ record: Rec | null; reads: (Rec | null)[]; visa: Rec | null } | null> {
-  const e = epoch, withVisa = opts.visa !== false;
-  const res = await readPages(pages, deps(progress, withVisa), cache);
-  if (e !== epoch || !(res.record || (withVisa && res.visa))) return null;
+ * or null when no page reads as an ID card, passport or visa (nothing is stored then). The same for every login that
+ * scans — a manager, an HR, a supplier (owner, 2026-12-17: a supplier keeps its workers' visas too). */
+export async function readScan(pages: InPage[], progress: (label: string, pct: number) => void): Promise<{ record: Rec | null; reads: (Rec | null)[]; visa: Rec | null } | null> {
+  const e = epoch;
+  const res = await readPages(pages, deps(progress), cache);
+  if (e !== epoch || !(res.record || res.visa)) return null;
   last = res.pages;
   // the visa's pages (each marked, with the scan's visa): saved as one document of the worker, never its scan pages
-  const visa = withVisa ? res.visa : null;
+  const visa = res.visa;
   const vz = pages.find((p, i) => res.pages[i]?.kind === 'visa' && Array.isArray(p.mrz) && p.mrz.length)?.mrz;
   lastVisaZone = visa && Array.isArray(vz) ? vz : null;
   lastVisa = visa;

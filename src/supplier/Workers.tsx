@@ -34,9 +34,12 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { openScanner } from '@/scan/open';
 import { readScan, resetScan } from '@/scan-process/session';
 import { snapAddress, workerFields } from '@/scan-process/worker';
+import { visaDateIso, visaWorkerFields } from '@/scan-process/visa';
+import { imagesToPdf } from '@/scan/pdf';
 import { pageForStorage } from '@/manager/logic/uploads';
+import { reportError } from '@/manager/data/telemetry';
 import { pageKind } from '@/manager/data/pages';
-import { SEX_LABELS } from '@/manager/worker';
+import { HEALTH_FUND_LABELS, SEX_LABELS } from '@/manager/worker';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
@@ -138,26 +141,44 @@ export function Workers() {
 // (src/scan-process/: the AI reads through ai_read, which lets a supplier ask only for a
 // scan's reads) → the form's fields, the fields the zoomed re-read was unsure of, and
 // the pages, saved with the worker after its add (supplierScanPage, one request per page).
-type Scan = { fields: Record<string, unknown>; check: string[]; pages: { b64: string; mediaType: string; kind: string | null }[] };
+// A visa in the scan (owner, 2026-12-17: a supplier scans its workers' visas as their passports; docs/scan.md →
+// Visas): read on its own as the manager's, never one of the scan's pages — its pages saved as the worker's visa
+// document (supplierScanVisa, one PDF); a scan of a visa alone makes the new worker from the visa (visaWorkerFields:
+// its names, passport number as printed, birth date, sex, and its valid-until date as the document's expiry).
+type Scan = { fields: Record<string, unknown>; check: string[]; pages: { b64: string; mediaType: string; kind: string | null }[];
+  visa: { read: Record<string, unknown>; pages: { b64: string; mediaType: string }[] } | null };
 
 async function scanWorker(): Promise<Scan | null> {
   resetScan();
   let found: Awaited<ReturnType<typeof readScan>> = null;
   const pages = await openScanner({ read: async (list, progress) => {
     found = await readScan(list.map(p => ({ b64: p.b64, mediaType: p.mediaType, kind: p.kind || null, upright: p.turn >= 0 || !!p.kind,
-      ...(p.mrz ? { mrz: p.mrz } : {}), ...(p.he ? { he: p.he } : {}) })), progress, { visa: false });   // a supplier keeps no visa document
-    return found ? null : tr('No ID card or passport was found in the pages — add a photo of one');
+      ...(p.mrz ? { mrz: p.mrz } : {}), ...(p.he ? { he: p.he } : {}) })), progress);
+    return found ? null : tr('No ID card, passport or visa was found in the pages — add a photo of one');
   } });
-  if (!pages || !found || !(found as { record: unknown }).record) { resetScan(); return null; }   // closed without Done: a read still in work stores nothing
+  if (!pages || !found) { resetScan(); return null; }   // closed without Done: a read still in work stores nothing
   const read = found as NonNullable<Awaited<ReturnType<typeof readScan>>>;
-  const snapped = await snapAddress(workerFields(read.record!, read.reads));   // the city and street in the official list's spelling
-  const f = { ...snapped.fields, __scanCheck: [...new Set([...(Array.isArray(snapped.fields.__scanCheck) ? snapped.fields.__scanCheck : []), ...snapped.check])] };
+  const base: Record<string, unknown> = {};
+  if (read.record) {
+    const snapped = await snapAddress(workerFields(read.record, read.reads));   // the city and street in the official list's spelling
+    Object.assign(base, snapped.fields, { __scanCheck: [...new Set([...(Array.isArray(snapped.fields.__scanCheck) ? snapped.fields.__scanCheck : []), ...snapped.check])] });
+  }
+  // the visa's names, birth date, sex and passport number where the scan gave none (its expiry too on a visa alone);
+  // its number checked against the passport's
+  const v = visaWorkerFields(base, read.visa, !read.record);
+  const f: Record<string, unknown> = { ...base, ...v.fields };
+  const notes: string[] = [];
+  if (v.mismatch) notes.push(tr("The visa's passport number ({0}) is not the worker's passport ({1}) — check it", { 0: v.mismatch.visa, 1: v.mismatch.worker }));
+  if (v.notWorkPermit) notes.push(tr('This document is not a work permit'));
+  if (notes.length) toast.warning(notes.join(' · '), { duration: 6000 });
   const front = window.__aiScanImage;
-  // a visa page is not one of the scan's pages (the manager keeps it as the worker's visa document; a supplier none)
-  const others = ((window.__aiPacketOtherPages || []) as { b64: string; mediaType: string; kind?: string | null }[]).filter(p => p.kind !== 'visa');
+  const all = (window.__aiPacketOtherPages || []) as { b64: string; mediaType: string; kind?: string | null; visa?: unknown }[];
+  const others = all.filter(p => !p.visa && p.kind !== 'visa');
+  const visaPages = all.filter(p => p.visa || p.kind === 'visa').map(p => ({ b64: p.b64, mediaType: p.mediaType || 'image/jpeg' }));
   return {
-    fields: f, check: Array.isArray(f.__scanCheck) ? f.__scanCheck : [],
-    pages: [front, ...others].filter(Boolean).map(p => ({ b64: p.b64, mediaType: p.mediaType || 'image/jpeg', kind: p.kind || null })),
+    fields: f, check: Array.isArray(f.__scanCheck) ? (f.__scanCheck as string[]) : [],
+    pages: [front, ...others].filter(Boolean).map(p => ({ b64: p!.b64, mediaType: p!.mediaType || 'image/jpeg', kind: p!.kind || null })),
+    visa: read.visa && visaPages.length ? { read: read.visa, pages: visaPages } : null,
   };
 }
 
@@ -173,6 +194,27 @@ async function savePages(workerId: string, scan: Scan): Promise<boolean> {
   return res.every(r => r.status === 'fulfilled');
 }
 
+/** The scan's visa as the worker's document (supplierScanVisa): its pages as one PDF, its expiry the valid-until date,
+ *  workAllowed false when it says it is no work permit — the server writes the file and the document; the supplier
+ *  gets no link back. One retry; a failure is a toast and an Admin → Errors entry. */
+async function saveVisa(workerId: string, name: string, visa: NonNullable<Scan['visa']>): Promise<void> {
+  try {
+    const imgs = await Promise.all(visa.pages.map(p => pageForStorage(p.b64, p.mediaType)));
+    const pdf = await imagesToPdf(imgs.map(i => ({ b64: i.b64, mediaType: 'image/jpeg' })));
+    const expiry = visaDateIso(visa.read.validUntil);
+    const body = { action: 'supplierScanVisa', workerId, b64: pdf, expiry, ...(visa.read.workAllowed === false ? { workAllowed: false } : {}) };
+    let r = await supplierCall(body).catch(() => null);
+    if (!r || r.error) r = await supplierCall(body).catch(() => null);
+    if (!r || r.error) throw new Error(String((r && r.error) || 'network error'));
+    toast.success(expiry ? tr('The visa (valid until {0}) was added to the documents of {1}', { 0: String(visa.read.validUntil), 1: name })
+      : tr('The visa was added to the documents of {0} — its end date was not read, set it by hand', { 0: name }));
+  } catch (e) {
+    const msg = (e as Error)?.message || String(e);
+    toast.error(tr('The worker was saved, but the visa was not: {0}', { 0: msg }));
+    reportError('supplierScanVisa: ' + msg, 'saveVisa', '');
+  }
+}
+
 // ── Add / edit: drawn like the manager app's worker window: section plates,
 // one open at a time, a closed one shows its summary; the given name is
 // required. The fields that go into Form 101 carry its Hebrew labels.
@@ -183,6 +225,7 @@ const workerSchema = z.object({
   docId: z.string().trim(),
   docDob: z.string().trim(),
   docSex: z.string(),
+  healthFund: z.string(),
   address: z.string().trim(),
   houseNumber: z.string().trim(),
   city: z.string().trim(),
@@ -198,6 +241,8 @@ function fieldsOf(w: SWorker | null, scan: Scan | null): WorkerFields {
     docGiven: w ? (w.docGiven != null ? w.docGiven : name.split(' ')[0] || '') : sc('docGiven'),
     docSurname: w ? (w.docSurname != null ? w.docSurname : name.split(' ').slice(1).join(' ')) : sc('docSurname'),
     phone: str('phone'), docId: str('docId') || sc('docId'), docDob: str('docDob') || sc('docDob'), docSex: str('docSex') || sc('docSex'),
+    // a new foreign worker from a scan (a passport, or a visa alone): Maccabi unless set (owner, 2026-12-17)
+    healthFund: w ? str('healthFund') : sc('healthFund') || (scan && scan.fields.docType === 'passport' ? 'Maccabi' : ''),
     address: str('address') || sc('address'), houseNumber: str('houseNumber') || sc('houseNumber'), city: str('city') || sc('city'),
   };
 }
@@ -233,6 +278,8 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
       const id = (r.worker as { id?: string } | undefined)?.id || '';
       if (!worker && scan && scan.pages.length && id && !(await savePages(id, scan))) toast.warning(tr('The worker was saved, but the scanned pages were not'));
       else toast.success(tr('Saved'));
+      // the scan's visa: the worker's visa document (its expiry the bell's)
+      if (!worker && scan && scan.visa && id) await saveVisa(id, [fields.docGiven, fields.docSurname].filter(Boolean).join(' '), scan.visa);
       await refreshData();
       onDone();
     } catch (e) { toast.error(tr('Failed: {0}', { 0: (e as Error).message })); }
@@ -281,6 +328,14 @@ function WorkerForm({ worker, scan, onDone }: { worker: SWorker | null; scan: Sc
                     {Object.entries(SEX_LABELS).map(([k, l]) => <ToggleGroupItem key={k} value={k} data-v={k} dir={f101Dir()}>{tr(l)}</ToggleGroupItem>)}
                   </ToggleGroup>
                   {hint('docSex')}
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="healthFund" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{tr('קופת חולים')}</FormLabel>
+                  <ToggleGroup type="single" value={field.value} data-field="healthFund" data-value={field.value} onValueChange={val => { if (val) field.onChange(val); }}>
+                    {Object.entries(HEALTH_FUND_LABELS).map(([k, l]) => <ToggleGroupItem key={k} value={k} data-v={k} dir={f101Dir()}>{tr(l)}</ToggleGroupItem>)}
+                  </ToggleGroup>
                 </FormItem>
               )} />
               <FieldRow>{text('phone', tr('טלפון'), { type: 'tel' })}</FieldRow>

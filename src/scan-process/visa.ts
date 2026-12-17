@@ -9,7 +9,7 @@ import { normDate } from './ids';
 import type { Job, Rec, Verifier } from './types';
 
 /** The visa's fields as aiReadVisa gives them. */
-export const VISA_FIELDS = ['given', 'surname', 'passportNo', 'nationality', 'visaNo', 'visaType', 'category', 'issueDate', 'validFrom', 'validUntil', 'dob'] as const;
+export const VISA_FIELDS = ['given', 'surname', 'passportNo', 'nationality', 'visaNo', 'visaType', 'category', 'issueDate', 'validFrom', 'validUntil', 'dob', 'sex'] as const;
 /** The fields re-read zoomed, by their aiVerifyFields kind: the passport number, the dates, the Latin names. */
 const ZOOM: Record<string, Job['kind']> = { passportNo: 'passportNo', validUntil: 'date', validFrom: 'date', issueDate: 'date', dob: 'date', given: 'latinName', surname: 'latinName' };
 
@@ -59,20 +59,28 @@ export function visaDateIso(v: unknown): string {
 }
 
 /** What a visa gives the worker window, over the worker as it will open (`current`: the record with this scan's
- *  fields over it): the visa's Latin names and birth date only where the worker has none, its passport number as the worker's
- *  document number only where there is none (a passport, then); a passport number that differs from the worker's
- *  passport (compared as letters and digits) frames the document number "check" (__scanCheck) — `mismatch` says
- *  both. An Israeli ID's number is never compared (a visa carries a passport's). `notWorkPermit`: the document says it
- *  is not a work permit (workAllowed false; the paper temporary licence) — the window says so. */
-export function visaWorkerFields(current: Rec, visa: Rec | null): { fields: Rec; mismatch: { visa: string; worker: string } | null; notWorkPermit: boolean } {
+ *  fields over it): the visa's Latin names, birth date and sex (M / F, from a sticker's zone — functions-auth/ai.py
+ *  _visa_from_mrz) only where the worker has none, its passport number as printed (e.g. "4628/90479") as the worker's
+ *  document number only where there is none — a passport, then (a visa is an identity document too: a new worker may
+ *  be made from a visa alone — owner, 2026-12-17). Its valid-until date is the document's expiry (docExpiry) only
+ *  on a scan of the visa alone (`alone`: no ID card or passport read) and only where the worker has none (owner,
+ *  2026-12-17) — a passport's own expiry is never replaced, and a passport scanned later puts its own; it is the
+ *  visa document's expiry anyway. A passport number that differs from the worker's passport (compared as letters and digits)
+ *  frames the document number "check" (__scanCheck) — `mismatch` says both. An Israeli ID's number is never compared
+ *  (a visa carries a passport's). `notWorkPermit`: the document says it is not a work permit (workAllowed false; the
+ *  paper temporary licence) — the window says so. */
+export function visaWorkerFields(current: Rec, visa: Rec | null, alone = false): { fields: Rec; mismatch: { visa: string; worker: string } | null; notWorkPermit: boolean } {
   const fields: Rec = {};
   if (!visa) return { fields, mismatch: null, notWorkPermit: false };
   if (!text(current.docGiven) && text(visa.given)) fields.docGiven = text(visa.given);
   if (!text(current.docSurname) && text(visa.surname)) fields.docSurname = text(visa.surname);
   if (!text(current.docDob) && visaDateIso(visa.dob)) fields.docDob = normDate(visa.dob);
+  if (alone && !text(current.docExpiry) && visaDateIso(visa.validUntil)) fields.docExpiry = normDate(visa.validUntil);
+  const sex = text(visa.sex).toUpperCase();
+  if (!text(current.docSex) && (sex === 'M' || sex === 'F')) fields.docSex = sex;
   const vp = passKey(visa.passportNo), wp = passKey(current.docId);
   let mismatch: { visa: string; worker: string } | null = null;
-  if (vp && !wp) { fields.docId = vp; fields.docType = 'passport'; }
+  if (vp && !wp) { fields.docId = text(visa.passportNo).replace(/\s/g, '').toUpperCase(); fields.docType = 'passport'; }
   else if (vp && wp && current.docType === 'passport' && vp !== wp) {
     mismatch = { visa: text(visa.passportNo), worker: text(current.docId) };
     fields.__scanCheck = [...new Set([...(Array.isArray(current.__scanCheck) ? current.__scanCheck : []), 'docId'])];

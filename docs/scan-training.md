@@ -85,6 +85,22 @@ When **20** new corrections are kept (owner, 2026-10-20: 20 for every model), th
 
 **On the PC, `python -m gen status`** (`gen/status.py`; read-only) shows the real documents by kind and the visas kept for stage 2 (as `gen real` last counted them), then where each model stands — the real pictures a person labelled, by split (gen real's index), the attempts `pull.py` took, for the passport zone reader and the Hebrew field reader the real passports / Israeli ID cards saved with their fields (gen real's `fields` targets, by split) against the 30 on the exam side a real exam needs, the newest made-up set and whether its QA passed, the mix (its select set — real or made-up — and its hard pool), what is in `new/`, the exam's verdict and whether its report is for the file in `new/` (its `model_sha256`, as `publish.py` checks), gen mine's last run — and **next:** the one command to run, the first step of the gen flow (→ 4) not done yet (the mix with `--hard <home>/mine/hard/pool.jsonl` once gen mine left a pool). It reads only the work folder; the counters above are the server's (the bell's).
 
+### Visa — the plan (stages 2 and 3)
+
+The owner's plan for the visa (owner, 2026-12-17), stage by stage:
+
+- **Stage 1 — done** (PRs #408 / #409 and the supplier / HR visa scan after them): the AI reads visas on the site and in the lab; real visas are collected — every visa page with its copy, the full document with the read fields and the values kept (`visa`, `visaReads`, `visaSaved`) —, counted by kind (Admin → Scanner, `gen status`).
+- **Stage 2 — starts when 20–30 real visas are collected** (the owner says when, from the counter in Admin → Scanner):
+  1. the document type model gets a 7th class, `visa` (`DOCTYPES`, `train_doctypes.py`, the exams, Admin → Scanner's Types) — the phone types a visa itself and Auto takes it;
+  2. the passport zone reader learns the visa's `V` lines (MRV-A / MRV-B: made-up lines in `synth.py`, `mrzmodel.py`, its exam), read in shadow beside the AI;
+  3. a full retrain of every model and the exam — the document type model that passed the 2026-12-12 cycle is not published (owner): this one goes instead;
+  4. the version goes to the lab first, the owner tries it on the phone, then decides about the site.
+- **Stage 3 — starts at 200–300 real visas:** a field reader for the printed visa —
+  1. its layout marked once on a clean sample (Claude marks, the owner confirms; the old paper form stays with the AI; the sticker is read by its zone);
+  2. trained on made-up visas and the real ones, labelled by the AI's read with the user's corrections (`visa` / `visaReads` / `visaSaved`, collected already);
+  3. the exam and the shadow beside the AI — Admin → Scanner shows how often they agree;
+  4. put into the worker window only once it is no worse than the AI, the AI staying the fallback.
+
 ## 4. How a model is trained (`/scan-train` on the owner's PC)
 
 The skill `.claude/skills/scan-train/SKILL.md`, run in Claude Code on the owner's PC (RTX 4070), runs `scripts/scan-train/` step by step — the gen flow below; every `python -m gen …` command runs in `scripts/scan-train` (the package `gen/`, no torch and no Google package in it but where a step needs the lab's models or the bucket).

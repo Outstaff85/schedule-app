@@ -34,6 +34,8 @@ supplier_action(db, caller, body)  supplier-portal.html; caller from the ID toke
                                    (a signed worker is never deleted)
   supplierScanPage                 one page of a new worker's scan into its
                                    scanPages (no file link back)
+  supplierScanVisa                 a scan's visa (one PDF) as its worker's visa
+                                   document, with its expiry (no file link back)
 
 A supplier gets workers through the SUPPLIER_WORKER_FIELDS allow-list: never
 a wage, never the worker's punch-link token (a supplier must not be able to
@@ -560,7 +562,7 @@ def supplier_action(db, caller, body, bucket=None):
         return {"ok": True}
 
     # Its workers are changed with the Workers tab, its hours sent and listed with Commission.
-    if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage") and "workers" not in rights:
+    if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage", "supplierScanVisa") and "workers" not in rights:
         return {"error": E_NO_SECTION}
     if action in ("supplierSubmitHours", "supplierListHours") and "commission" not in rights:
         return {"error": E_NO_SECTION}
@@ -611,6 +613,8 @@ def supplier_action(db, caller, body, bucket=None):
 
     if action == "supplierScanPage":
         return _scan_page(db, t_ref, tid, sid, body, bucket)
+    if action == "supplierScanVisa":
+        return _scan_visa(db, t_ref, tid, sid, body, bucket)
 
     if action == "supplierSubmitHours":
         return _submit_hours(t_ref, caller, sid, body)
@@ -699,6 +703,85 @@ def _scan_page(db, t_ref, tid, sid, body, bucket):
     if not put(db.transaction()):
         blob.delete()
         return {"error": "This worker already has a scan"}
+    return {"ok": True}
+
+
+# ── A scanned visa as the worker's document (docs/portals.md → My Workers) ─────
+# A supplier scans its workers' visas as their passports (owner, 2026-12-17): the scan's visa pages, made one PDF in
+# the browser (as the manager's saveScanVisa), are kept as a document of type "visa" of its own worker — the file
+# under the worker's docs/ (stamped with the worker's HR, as the manager's upload of an own-workers HR), the document
+# added to `docs` in a transaction, with its expiry (the visa's valid-until date, YYYY-MM-DD, or none when it was not
+# read) and workAllowed false when the document says it is no work permit. The server writes both: the supplier has no
+# Storage or Firestore access, and the reply names no file — it sees the document only as its dates
+# (SUPPLIER_DOC_FIELDS, the bell).
+MAX_VISA_BYTES = 15 * 1024 * 1024
+_ISO_DAY = __import__("re").compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _scan_visa(db, t_ref, tid, sid, body, bucket):
+    import base64
+    import binascii
+    from google.cloud import firestore as gfs
+    if bucket is None:
+        return {"error": "Not available"}
+    wid = str(body.get("workerId") or "")
+    ref = t_ref.collection("workers").document(wid) if wid and "/" not in wid else None
+    snap = ref.get() if ref else None
+    if not snap or not snap.exists or (snap.to_dict() or {}).get("supplierId") != sid:
+        return {"error": "Worker not found"}
+    expiry = body.get("expiry") or ""
+    if not isinstance(expiry, str) or (expiry and not _ISO_DAY.match(expiry)):
+        return {"error": "Bad visa"}
+    if expiry:
+        try:
+            datetime.strptime(expiry, "%Y-%m-%d")
+        except ValueError:
+            return {"error": "Bad visa"}
+    work = body.get("workAllowed")
+    if work is not None and work is not False:
+        return {"error": "Bad visa"}
+    try:
+        data = base64.b64decode(str(body.get("b64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        return {"error": "Bad visa"}
+    if not data.startswith(b"%PDF-") or len(data) > MAX_VISA_BYTES:
+        return {"error": "Bad visa"}
+    w = snap.to_dict() or {}
+    name = f"Visa {str(w.get('name') or '').strip()}".strip() + ".pdf"
+    safe = "".join("_" if ch in '/\\#?[]*' or ord(ch) < 32 else ch for ch in name)[:150]
+    now = datetime.now(timezone.utc)
+    path = f"tenants/{tid}/workers/{wid}/docs/{int(now.timestamp() * 1000)}-{safe}"
+    b = bucket() if callable(bucket) else bucket
+    blob = b.blob(path)
+    meta = {"workerId": wid, "kind": "docs", "supplierId": sid}
+    if w.get("hrId"):
+        meta["hrId"] = str(w["hrId"])
+    blob.metadata = meta
+    from urllib.parse import quote
+    blob.content_disposition = "inline; filename*=UTF-8''" + quote(safe)
+    blob.upload_from_string(data, content_type="application/pdf")
+    doc = {"id": "d" + secrets.token_hex(6), "type": "visa", "name": name, "fileId": path, "mediaType": "application/pdf",
+           "uploadedAt": now.isoformat().replace("+00:00", "Z")}
+    if expiry:
+        doc["expiry"] = expiry
+    if work is False:
+        doc["workAllowed"] = False
+
+    @gfs.transactional
+    def put(tx):
+        cur = ref.get(transaction=tx)
+        d = (cur.to_dict() or {}) if cur.exists else {}
+        if not cur.exists or d.get("supplierId") != sid:
+            return False
+        upd = {"docs": list(d.get("docs") or []) + [doc]}
+        if d.get("visaUploadFailed"):
+            upd["visaUploadFailed"] = gfs.DELETE_FIELD
+        tx.update(ref, upd)
+        return True
+
+    if not put(db.transaction()):
+        blob.delete()
+        return {"error": "Worker not found"}
     return {"ok": True}
 
 
