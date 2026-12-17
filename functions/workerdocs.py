@@ -13,14 +13,14 @@ the `worker_docs` function's actions (the old `signing.bundle` of a device that 
           5. the other documents (`docs[]`: visa, work permit, other, an older contract) — but a visa file already
              attached above (to the preview, the scans, or the stored signed Form 101 that froze it) is not repeated.
   form101 {workerId, form101}  — the preview alone, with its pages and the worker's current visa.
-The pages attached to a preview: the ID sheet, each other scanned page, then the worker's current visa — of its `docs[]`
-entries of type visa only the latest upload (signing.current_visa, as the app's currentDocs), each page of the
-document on an A4 of its own captioned Visa in the sheet's language; none when the worker has no visa.
   file    {workerId, fileId}  — one stored file of the worker, as it is (N2b, docs/documents-plan.md → N2): its Form 101
           (`docFileId`) or one of its documents (`docs[].fileId`) — never a path the record does not name.
   signed  {workerId, requestId, which}  — a signed request's stored part (which = form101 / contract), as it is.
 A contract (a `docs[]` contract entry, a request's contract part) follows the pay rule below. Every Open / Download
 of a worker's file goes through these: the app keeps no token link (`url`, `docUrl`) any more.
+The pages attached to a preview: the ID sheet, each other scanned page, then the worker's current visa — of its `docs[]`
+entries of type visa only the latest upload (signing.current_visa, as the app's currentDocs), each page of the
+document on an A4 of its own captioned Visa in the sheet's language; none when the worker has no visa.
 Both take `lang`, the language picked in the app: it sets the words of the attached sheet (idsheet.py) and nothing else;
 the summary page, the two form pages and the other documents' captions stay Hebrew. None sent: English.
 
