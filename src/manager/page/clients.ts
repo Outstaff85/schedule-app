@@ -113,5 +113,5 @@ export function workersMonthHours(){
 // pairing every other worker's punches. `own` = that worker's punch log entries (read from the log when left out).
 export function workerMonthHours(id?: any, own?: any, y?: number, m?: number){
   const now=new Date();
-  return getWorkerMonthShifts(id,y??now.getFullYear(),m??now.getMonth(),own||getPunchLog().filter((e?: any)=>e.workerId===id)).reduce((s?: any,x?: any)=>s+x.hours,0);
+  return getWorkerMonthShifts(id,y??now.getFullYear(),m??now.getMonth(),own||getPunchLog().filter((e?: any)=>String(e.workerId)===String(id))).reduce((s?: any,x?: any)=>s+x.hours,0);
 }

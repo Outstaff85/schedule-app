@@ -4,8 +4,8 @@
 //    or offline; a failed answer is not kept;
 //  - a page and an unhashed file stay network-first (fetch with no-store, every time), the cache only offline;
 //  - activate drops the worker's older caches, keeps ASSETS and the scanners' own caches;
-//  - the prune drops from ASSETS what the live build's asset-list.json no longer names, and nothing when the list
-//    cannot be read;
+//  - the prune drops from ASSETS what neither the live build's asset-list.json nor a page copy in CACHE names, and
+//    nothing when the list cannot be read; activate does not wait for it (a list that never answers holds nothing);
 //  - a page opened from the network prunes (at most once every 10 minutes).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,7 +23,7 @@ function check(label, ok, more = '') {
 
 function world() {
   const stores = new Map(), net = [], files = new Map();
-  let online = true, now = 1e12;
+  let online = true, now = 1e12, hang = false;
   const key = r => (typeof r === 'string' ? new URL(r, ORIGIN + '/').href : r.url);
   const mkCache = () => {
     const m = new Map();
@@ -46,24 +46,26 @@ function world() {
     const u = key(r);
     net.push({ url: u.replace(ORIGIN, ''), noStore: !!(o && o.cache === 'no-store') });
     if (!online) throw new TypeError('offline');
+    if (hang && u.endsWith('/asset-list.json')) return new Promise(() => {});
     const p = new URL(u).pathname;
     if (!files.has(p)) return new Response('nope', { status: 404 });
     return new Response(files.get(p), { status: 200 });
   };
   const listeners = {};
   const self = { location: { origin: ORIGIN }, addEventListener: (t, f) => { listeners[t] = f; }, skipWaiting() {}, clients: { claim: async () => {} } };
-  const ctx = vm.createContext({ self, caches, fetch, URL, Response, Promise, Date: { now: () => now }, Set, Array, JSON, String, console, TypeError });
+  const ctx = vm.createContext({ self, caches, fetch, URL, Response, Promise, Date: { now: () => now }, Set, Array, JSON, String, console, TypeError, setTimeout, clearTimeout, AbortController });
   vm.runInContext(SRC, ctx);
   const get = async (pathname, mode = 'cors') => {
     let resp, waits = [];
     const req = { url: ORIGIN + pathname, method: 'GET', mode };
     listeners.fetch({ request: req, respondWith: p => { resp = p; }, waitUntil: p => waits.push(p) });
     const r = resp ? await resp : undefined;
-    await Promise.all(waits); await new Promise(res => setTimeout(res, 0));
+    await Promise.all(waits); for (let i = 0; i < 20; i++) await new Promise(res => setTimeout(res, 0));
     return r;
   };
-  const activate = async () => { let w; listeners.activate({ waitUntil: p => { w = p; } }); await w; };
-  return { stores, net, files, get, activate, caches, setOnline: v => { online = v; }, tick: ms => { now += ms; } };
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(res => setTimeout(res, 0)); };
+  const activate = async () => { let w; listeners.activate({ waitUntil: p => { w = p; } }); await w; await settle(); };
+  return { stores, net, files, get, activate, caches, settle, hangList: () => { hang = true; }, setOnline: v => { online = v; }, tick: ms => { now += ms; } };
 }
 
 const ASSET = '/assets/manager-DV17_pWE.js', OLD = '/assets/manager-OLDOLD12.js';
@@ -113,6 +115,11 @@ check('the hashed files have their own cache, apart from the versioned one', cac
   const asked = w.net.filter(x => x.url === '/asset-list.json');
   check('the prune reads the list fresh (no-store)', asked.length === 1 && asked[0].noStore);
 
+  // a page copy in CACHE (not opened online since the deploy) keeps the files it names, for its offline open
+  const main = await w.caches.open(mainName);
+  await main.put(ORIGIN + '/worker-punch.html?t=OLD', new Response('<script type="module" src="/assets/punch-OLDPUNCH.js"></script>'));
+  await assets.put(ORIGIN + '/assets/punch-OLDPUNCH.js', new Response('old punch'));
+
   // a page opened from the network prunes again, but only after 10 minutes
   await assets.put(ORIGIN + OLD, new Response('old'));
   w.files.set('/schedule-manager.html', '<html>');
@@ -121,6 +128,7 @@ check('the hashed files have their own cache, apart from the versioned one', cac
   w.tick(11 * 60 * 1000);
   await w.get('/schedule-manager.html', 'navigate');
   check('a page opened later: pruned', !assets.m.has(ORIGIN + OLD) && assets.m.has(ORIGIN + ASSET));
+  check('a file a cached page copy names is kept (that page opens offline)', assets.m.has(ORIGIN + '/assets/punch-OLDPUNCH.js'));
 
   // the list cannot be read: nothing dropped, and the next page opened tries again
   await assets.put(ORIGIN + OLD, new Response('old'));
@@ -131,6 +139,15 @@ check('the hashed files have their own cache, apart from the versioned one', cac
   w.files.set('/asset-list.json', '[]');
   await w.get('/schedule-manager.html', 'navigate');
   check('an empty list: nothing dropped', assets.m.has(ORIGIN + OLD) && assets.m.has(ORIGIN + ASSET));
+}
+
+{
+  // the list never answers: activate still ends (the prune is not in its waitUntil)
+  const w = world();
+  w.hangList();
+  let done = false;
+  await Promise.race([w.activate().then(() => { done = true; }), new Promise(res => setTimeout(res, 500))]);
+  check('activate ends without waiting for the prune', done);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

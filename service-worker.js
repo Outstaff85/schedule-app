@@ -39,28 +39,42 @@ self.addEventListener('activate', e => {
       // only this worker's old copies: the scanners keep their models in their own caches
       .then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== ASSETS && k.startsWith('schedule-mgr')).map(k => caches.delete(k))))
       .then(() => self.clients.claim())  // take control of open pages at once
-      .then(() => prune())
+      // the prune is not waited for: a page's requests wait while this worker activates, and the list is read online
+      .then(() => { prune(); })
   );
 });
 
-// The hashed files no page of the live build uses any more are dropped from ASSETS: the build's list of /assets/
-// (asset-list.json, read fresh) is the whole set. Nothing is dropped when the list cannot be read (offline) or is empty.
-// At most once every PRUNE_EVERY_MS while this worker runs: on activate and after a page opened from the network.
+// The hashed files no page uses any more are dropped from ASSETS: kept are the live build's (asset-list.json, read
+// fresh, at most 10 s) and every file a page copy in CACHE names (a page not opened online since a deploy, or an
+// older punch link's copy, still opens offline with its own files). Nothing is dropped when the list cannot be read
+// (offline) or is empty. At most once every PRUNE_EVERY_MS while this worker runs (a restarted worker may prune
+// again sooner): on activate and after a page opened from the network.
 const PRUNE_EVERY_MS = 10 * 60 * 1000;
 let prunedAt = 0;
 function prune() {
   if (Date.now() - prunedAt < PRUNE_EVERY_MS) return Promise.resolve();
   prunedAt = Date.now();
-  return fetch(ASSET_LIST, { cache: 'no-store' })
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const stop = ctl ? setTimeout(() => ctl.abort(), 10000) : 0;
+  return fetch(ASSET_LIST, ctl ? { cache: 'no-store', signal: ctl.signal } : { cache: 'no-store' })
     .then(res => (res && res.ok ? res.json() : null))
     .then(list => {
       if (!Array.isArray(list) || !list.length) { prunedAt = 0; return; }
-      const live = new Set(list.map(String));
-      return caches.open(ASSETS).then(c => c.keys().then(keys => Promise.all(keys
-        .filter(r => !live.has(new URL(r.url).pathname.replace(/^\/assets\//, '')))
+      const keep = new Set(list.map(String));
+      return pagesNamed(keep).then(() => caches.open(ASSETS)).then(c => c.keys().then(keys => Promise.all(keys
+        .filter(r => !keep.has(new URL(r.url).pathname.replace(/^\/assets\//, '')))
         .map(r => c.delete(r)))));
     })
-    .catch(() => { prunedAt = 0; });
+    .catch(() => { prunedAt = 0; })
+    .then(() => { if (stop) clearTimeout(stop); });
+}
+// The /assets/ files named by the pages kept in CACHE (their scripts, styles, preloads and manifest), added to `keep`.
+function pagesNamed(keep) {
+  return caches.open(CACHE).then(c => c.keys().then(keys => Promise.all(keys
+    .filter(r => /\.html$|\/$|^\/punch/.test(new URL(r.url).pathname))
+    .map(r => c.match(r).then(res => (res ? res.text() : '')).then(html => {
+      for (const m of html.matchAll(/\/assets\/([\w.-]+)/g)) keep.add(m[1]);
+    }).catch(() => {})))));
 }
 
 self.addEventListener('fetch', e => {

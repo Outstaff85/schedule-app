@@ -6,7 +6,7 @@
 // waiting is also made when the page is hidden or goes away (visibilitychange →
 // hidden, pagehide: a phone app swiped away within the 5 s) and on a firm switch
 // or sign-out (the manager page calls finishUndo('commit') first), so it is
-// never lost.
+// started rather than dropped (a commit that calls the server is not waited for).
 import * as React from 'react';
 import { tr } from '@/lib/i18n';
 

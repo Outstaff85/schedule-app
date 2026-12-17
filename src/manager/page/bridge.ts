@@ -582,7 +582,7 @@ provideBridge({
 // their actions (by rights). Only this worker's punches are read: it runs on every refreshWindows() while one of
 // these windows is open, so it never pairs the whole firm's month (workersMonthHours) to show one worker.
 function workerHeadOf(w?: any){
-  const own=getPunchLog().filter((e?: any)=>e.workerId===w.id), day=new Date().toDateString();
+  const own=getPunchLog().filter((e?: any)=>String(e.workerId)===String(w.id)), day=new Date().toDateString();
   const t=workerToday(w,own.filter((e?: any)=>new Date(e.ts).toDateString()===day)), ns=workerNotices(w,t);
   return {name:w.name||'', color:workerBarColor(w,ns), site:workerSiteName(w), today:{k:t.k as ''|'in'|'none'|'out'|'vac', time:t.time||''}, monthHours:workerMonthHours(w.id,own)||0,
     notices:ns.map((n?: any)=>({lvl:n.lvl, word:n.word, title:n.title, icon:n.icon||'', detail:n.detail||'',
