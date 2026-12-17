@@ -3,6 +3,7 @@
 // attempts told the worker's id, the scanner's settings and its training figures (Admin → Scanner). Finding and cutting the documents is the phone's (the full-screen scanner, src/scan/ui/ and src/scan/engine/ — docs/scan.md → The scan window).
 import { SCAN_FEEDBACK_FN_URL } from '@/manager/logic/functions';
 import { loadFirestoreBackend } from '@/manager/data/api';
+import { drain, feedbackQueue } from './feedback-queue';
 
 async function post(url: string, body: unknown) {
   const idToken = await (await loadFirestoreBackend()).idToken();
@@ -12,7 +13,12 @@ async function post(url: string, body: unknown) {
     body: JSON.stringify(body),
   });
   const json = await resp.json().catch(() => null);
-  if (!resp.ok || !json || !json.ok) throw new Error((json && (json.error || json.reason)) || 'HTTP ' + resp.status);
+  if (!resp.ok || !json || !json.ok) {
+    // the status goes with the error: the page examples' queue drops a batch the server refused (feedback-queue.ts)
+    const e = new Error((json && (json.error || json.reason)) || 'HTTP ' + resp.status) as Error & { status?: number };
+    e.status = resp.status;
+    throw e;
+  }
   return json;
 }
 
@@ -104,24 +110,21 @@ export type Example = {
   doctypeConfirmed?: true;
   sessionId?: string; workerId?: string; turnBy?: 'face' | 'haiku' | 'model';
 };
-const QUEUE_KEY = 'scanFeedbackQueue', QUEUE_MAX = 60;
-const readQueue = (): Example[] => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
-const writeQueue = (q: Example[]) => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_MAX))); } catch { /* full or private */ } };
 let sending = false;
 
-/** Adds the scan's examples to the phone's queue and sends the queue in the background;
- * what cannot be sent now (no network) waits for the next scan. Never throws. */
+/** Adds the scan's examples to the phone's queue (IndexedDB, feedback-queue.ts) and sends the queue in the background,
+ * 10 at a time: a batch the server refuses (4xx) is dropped; what cannot be sent now (no network, a server error, not
+ * signed in) waits for the next scan. Never throws. */
 export async function sendFeedback(examples: Example[] = []): Promise<void> {
-  if (examples.length) writeQueue([...readQueue(), ...examples]);
+  const q = feedbackQueue<Example>();
+  if (examples.length) await q.add(examples);
   if (sending) return;
   sending = true;
   try {
-    for (let q = readQueue(); q.length; q = readQueue()) {
-      const batch = q.slice(0, 10);
-      await post(SCAN_FEEDBACK_FN_URL, { action: 'add', examples: batch });
-      writeQueue(readQueue().slice(batch.length));
-    }
-  } catch { /* offline or refused: kept for the next time */ }
+    // no token (not signed in yet): kept — the server would refuse them (401) and they would be dropped
+    if (!(await (await loadFirestoreBackend()).idToken())) return;
+    await drain(q, batch => post(SCAN_FEEDBACK_FN_URL, { action: 'add', examples: batch }));
+  } catch { /* the backend did not load: kept for the next time */ }
   finally { sending = false; }
 }
 
@@ -175,10 +178,14 @@ export type StorageUsage = {
   firebase: { bytes: number; files: number; parts: Record<string, { bytes: number; files: number }>; kinds?: Record<string, { bytes: number; files: number }> };
   hf: { bucket: UsagePart; models: UsagePart };
   total: number;
+  /** when the server counted it (ms); a count younger than usage.FRESH_S is served from Firestore */
+  computedAt: number;
+  cached: boolean;
 };
-export async function storageUsage(): Promise<StorageUsage> {
-  const j = await post(SCAN_FEEDBACK_FN_URL, { action: 'usage' });
-  return { firebase: j.firebase, hf: j.hf, total: Number(j.total || 0) };
+/** Admin → Archive → Storage used; `refresh` counts again now instead of the kept count. */
+export async function storageUsage(refresh = false): Promise<StorageUsage> {
+  const j = await post(SCAN_FEEDBACK_FN_URL, refresh ? { action: 'usage', refresh: true } : { action: 'usage' });
+  return { firebase: j.firebase, hf: j.hf, total: Number(j.total || 0), computedAt: Number(j.computedAt || 0), cached: !!j.cached };
 }
 export async function trainingStats(): Promise<TrainingStats | null> {
   try {

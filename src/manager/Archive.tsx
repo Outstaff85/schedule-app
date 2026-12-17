@@ -11,7 +11,7 @@ import * as React from 'react';
 import { MoreButton } from '@/components/shared/more-button';
 import {
   IconAlertTriangle, IconArchive, IconDatabase, IconDownload, IconFileText, IconFileZip, IconFolderOpen, IconHistory,
-  IconLock, IconLockOpen, IconTrash,
+  IconLock, IconLockOpen, IconRefresh, IconTrash,
 } from '@tabler/icons-react';
 import { tr, uiLocale } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
@@ -145,12 +145,22 @@ const FB_KINDS: [string, string][] = [['scans', 'Scans'], ['documents', 'Documen
   ['signatures', 'Signatures'], ['templates', 'Contract templates'], ['seals', "Firm's signature and stamp"], ['clients', 'Clients'], ['other', 'Other']];
 
 /** Storage used (owner, 2026-12-09): how many MB the project's files take — Firebase Storage and Hugging Face, and the
- * whole; a tap shows the parts. Counted by the server on each open (scan_feedback `usage`). */
+ * whole, with when it was counted; a tap shows the parts. Counted by the server (scan_feedback `usage`) and kept there
+ * for a while (usage.FRESH_S): an open within that time shows the kept count; ⋮ Count again counts now. */
 function StorageUsed() {
   const [u, setU] = React.useState<StorageUsage | null>(null);
   const [err, setErr] = React.useState('');
   const [open, setOpen] = React.useState(false);
-  React.useEffect(() => { let live = true; storageUsage().then(r => live && setU(r), e => live && setErr(String(e?.message || e))); return () => { live = false; }; }, []);
+  const [busy, setBusy] = React.useState(false);
+  const live = React.useRef(true);
+  const load = React.useCallback((refresh: boolean) => {
+    setBusy(true);
+    setErr('');
+    storageUsage(refresh).then(r => { if (live.current) setU(r); }, e => { if (live.current) setErr(String(e?.message || e)); })
+      .finally(() => { if (live.current) setBusy(false); });
+  }, []);
+  React.useEffect(() => { live.current = true; load(false); return () => { live.current = false; }; }, [load]);
+  const counted = u?.computedAt ? when(new Date(u.computedAt).toISOString()) : '';
   const hfBytes = u ? [u.hf.bucket, u.hf.models].reduce((t, p) => t + ('bytes' in p ? p.bytes : 0), 0) : 0;
   const hfAll = u ? !('error' in u.hf.bucket) && !('error' in u.hf.models) : false;
   const line = (label: string, value: string, key: string) => (
@@ -161,9 +171,12 @@ function StorageUsed() {
   return (
     <div className="mb-3 min-[701px]:max-w-[680px]" data-testid="storage-used">
       <Plate color="var(--accent)" icon={<IconDatabase />} title={tr('Storage used')}
-        sub={err ? tr('Could not count: {0}', { 0: tr(err) }) : !u ? tr('Counting…')
-          : tr('Firebase {0} · Hugging Face {1}', { 0: mbText(u.firebase.bytes), 1: hfAll ? mbText(hfBytes) : hfBytes ? mbText(hfBytes) + '+' : partText(u.hf.bucket) })}
+        sub={err ? tr('Could not count: {0}', { 0: tr(err) }) : !u || busy ? tr('Counting…')
+          : tr('Firebase {0} · Hugging Face {1}', { 0: mbText(u.firebase.bytes), 1: hfAll ? mbText(hfBytes) : hfBytes ? mbText(hfBytes) + '+' : partText(u.hf.bucket) })
+            + (counted ? ' · ' + tr('counted {0}', { 0: counted }) : '')}
         right={u ? <span data-testid="usage-total">{mbText(u.total)}</span> : undefined}
+        actions={busy ? undefined : [{ label: tr('Count again'), icon: <IconRefresh />, onSelect: () => load(true) }]}
+        data-computed-at={u?.computedAt || undefined}
         expanded={open && !!u} onOpen={() => setOpen(o => !o)}>
         {u && (
           <div className="grid gap-2 pb-1 pt-1" data-testid="usage-parts">

@@ -9,6 +9,7 @@ import { notify } from '../data/events';
 import { getPunchLog } from '../data/punches';
 import { tr, uiLocale } from './i18n';
 import { esc, loadXlsx, calcHours, toMins } from './util';
+import { writePrintPage } from '../../lib/print-window';
 import { localYMD, groupPunchesIntoShifts, analyzeDayPunches } from './pay';
 import { view, DAYS, DAYS_HE, WORKER_COLORS, weekShifts, workerTotalHours, getVisible } from './schedule';
 
@@ -139,7 +140,9 @@ export function getWorkerMonthShifts(workerId: string, year: number, month: numb
     })
     .sort((a,b)=>a.date.getTime()-b.date.getTime());
 }
-export function exportShiftsDetail(workerId: string, year: number, month: number, format: string): void {
+// `pre`: the PDF's window, opened on the tap before the month was loaded (`openPrintWindow` — null when blocked);
+// without it the window is opened here.
+export function exportShiftsDetail(workerId: string, year: number, month: number, format: string, pre?: Window | null): void {
   if(format==='excel' && typeof XLSX==='undefined'){ loadXlsx().then(()=>exportShiftsDetail(workerId, year, month, format)).catch(()=>notify(tr('Excel library not loaded'))); return; }
   const w = state.workers.find(x=>x.id===workerId);
   const shifts = getWorkerMonthShifts(workerId, year, month);
@@ -162,7 +165,9 @@ export function exportShiftsDetail(workerId: string, year: number, month: number
       <tbody>${rowsHtml}</tbody>
       <tfoot><tr><td colspan="3">${tr('Total')}</td><td>${totalHours.toFixed(2)}</td></tr></tfoot>
       </table></body></html>`;
-    const win=window.open('','_blank')!; win.document.write(html); win.document.close(); setTimeout(()=>win.print(),400);
+    const win=pre===undefined?window.open('','_blank'):pre;
+    if(!win){ notify(tr('Pop-up blocked — allow pop-ups to export PDF')); return; }
+    if(!writePrintPage(win, html)) return;
   }
   notify(tr('Hours exported'));
 }

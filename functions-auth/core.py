@@ -5,7 +5,7 @@ tests/auth/test_core.py runs it against the Firestore and Auth emulators.
 Every function takes the Firestore client and returns a plain dict — either
 the result or {"error": "..."} — for the actions login, createUser (a new
 firm), listUsers, createTenantUser, updateUser, resetUserPassword,
-deleteUser, updateMyName, updateMyLanguage, updateMyTheme, checkWorkerDoc, listTenants, setTenantActive,
+deleteUser, updateMyName, updateMyLanguage, updateMyTheme, checkWorkerDoc, linkedWorkers, listTenants, setTenantActive,
 deleteTenant, updateTenant, loadTenantProfile, listTemplates, saveTemplate and
 deleteTemplate, linkToTemplates, with the error texts the app shows.
 
@@ -1152,6 +1152,41 @@ def check_worker_doc(db, caller, body):
     return {"ok": True, "exists": exists}
 
 
+# linkedWorkers: which fields of a worker tie it to a client / supplier (the list, the per-client / per-supplier rate)
+_LINK_FIELDS = {"client": ("clientIds", "clientRates"), "supplier": ("supplierId", "supplierRates")}
+
+
+def linked_workers(db, caller, body):
+    """linkedWorkers {kind: client|supplier, id}: how many of the firm's
+    workers on this client / supplier the caller does not load. An HR login
+    with only its own workers (claim own, caller["own"]) loads only the
+    workers whose hrId is its uid, so a client / supplier delete it makes
+    would clean only those and leave the id on the others: the app refuses
+    the delete while this is above 0 (docs/hr.md). Answers only a number —
+    never which workers. Any other login loads the whole firm: 0, no read.
+    Who may ask: the logins that read the firm's clients and suppliers
+    (firestore.rules: manager or HR)."""
+    if caller.get("role") not in ("superadmin", "tenant_admin", "staff", "hr"):
+        return {"error": E_NO_RIGHTS}
+    tid = _target_tenant(caller, body)
+    kind, ref = str(body.get("kind") or ""), str(body.get("id") or "")
+    if not tid or kind not in _LINK_FIELDS or not ref or "/" in ref:
+        return {"error": "Bad request"}
+    if not (caller.get("role") == "hr" and caller.get("own") is True):
+        return {"ok": True, "others": 0}
+    one, rates = _LINK_FIELDS[kind]
+    others = 0
+    for snap in db.collection("tenants").document(tid).collection("workers").select([one, rates, "hrId"]).stream():
+        d = snap.to_dict() or {}
+        if d.get("hrId") == caller.get("uid"):
+            continue
+        v, r = d.get(one), d.get(rates)
+        on = (ref in v) if isinstance(v, list) else v == ref
+        if on or (isinstance(r, dict) and ref in r):
+            others += 1
+    return {"ok": True, "others": others}
+
+
 ACTIONS = {
     "listTenants": lambda db, c, b, r: list_tenants(db, c),
     "setTenantActive": set_tenant_active,
@@ -1165,6 +1200,7 @@ ACTIONS = {
     "resetUserPassword": reset_user_password,
     "deleteUser": delete_user,
     "checkWorkerDoc": lambda db, c, b, r: check_worker_doc(db, c, b),
+    "linkedWorkers": lambda db, c, b, r: linked_workers(db, c, b),
     "updateMyName": lambda db, c, b, r: update_my_name(db, c, b),
     "updateMyLanguage": lambda db, c, b, r: update_my_language(db, c, b),
     "updateMyTheme": lambda db, c, b, r: update_my_theme(db, c, b),

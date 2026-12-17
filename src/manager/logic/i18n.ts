@@ -26,11 +26,17 @@ export function storedLanguage(): string { try { const l = localStorage.getItem(
 let onNewer: (() => void) | null = null;
 export function onNewerDictionary(fn: () => void): void { onNewer = fn; }
 
+// Each loadI18n call takes a number; only the last call's answers are taken,
+// so a slow file of an earlier choice never overrides a newer one (the same
+// rule as loadLanguage in src/lib/i18n.tsx).
+let loadSeq = 0;
+
 // Loads a language's dictionary: from this device's copy at once when there
 // is one (no wait at startup), refreshed from i18n/<lang>.json; a newer file
 // calls the onNewerDictionary handler. English needs no file. The document's
-// lang attribute follows.
+// lang attribute follows. Only the last call's file is applied.
 export async function loadI18n(want: string): Promise<void> {
+  const my = ++loadSeq;
   const set = (l: string, d: Record<string, string> | null) => { lang = l; dict = d || {}; document.documentElement.lang = l; };
   if (!I18N_LANGS[want] || want === 'en') { set('en', {}); return; }
   let cached: Record<string, string> | null = null;
@@ -40,9 +46,9 @@ export async function loadI18n(want: string): Promise<void> {
     if (!d || typeof d !== 'object') return false;
     const changed = JSON.stringify(d) !== JSON.stringify(cached);
     try { localStorage.setItem('i18n_' + want, JSON.stringify(d)); } catch { /* full */ }
-    if (lang === want || !cached) set(want, d);
+    if (my === loadSeq) set(want, d);
     return changed;
   }).catch(() => false);
-  if (cached) { fresh.then(ch => { if (ch && lang === want && onNewer) onNewer(); }); return; }
+  if (cached) { fresh.then(ch => { if (ch && my === loadSeq && onNewer) onNewer(); }); return; }
   await fresh;
 }

@@ -1,6 +1,6 @@
 // Admin → Errors and Timings (super-admin; docs/admin.md → Errors and Timings),
 // drawn in React with stage 6f-2. One period at a time (the last 30 / 7 days or
-// a calendar month; cached per period, then loaded); the toolbar: the period,
+// a calendar month; the kept rows first, then the new ones — logic/logcache.ts); the toolbar: the period,
 // Copy all, Print, Refresh and Reset (every error and measurement of every firm
 // and period, behind the Alert Dialog). Errors: a red plate per error with its
 // copy button. Timings: the figures, a plate per kind (median / 90% and the

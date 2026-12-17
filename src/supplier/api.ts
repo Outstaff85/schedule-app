@@ -71,11 +71,19 @@ export interface SupplierData {
   showPay: boolean;
   commission: CommissionRate[];
 }
+/** A sent batch as the list gives it: a summary, without its rows (the newest 50 only). */
 export interface HoursBatch {
-  id?: string;
+  batchId?: string;
   status?: 'pending' | 'approved' | 'rejected';
   uploadedAt?: string;
   decidedAt?: string;
+  workerId?: string;
+  count?: number;
+  firstDate?: string;
+  lastDate?: string;
+}
+/** An opened batch: the summary and its rows (`supplierGetHours`). */
+export interface HoursBatchFull extends HoursBatch {
   entries?: { workerId?: string; date?: string; inTime?: string; outTime?: string }[];
 }
 
@@ -114,6 +122,19 @@ export function useSentHours() {
       const r = await supplierCall<{ batches?: HoursBatch[] }>({ action: 'supplierListHours' });
       if (r.error) throw new Error(r.error);
       return r.batches || [];
+    },
+  });
+}
+
+/** One sent batch with its rows, read only when it is opened. */
+export function useSentBatch(batchId: string | null) {
+  return useQuery({
+    queryKey: [...SENT_KEY, batchId],
+    enabled: !!batchId,
+    queryFn: async () => {
+      const r = await supplierCall<{ batch?: HoursBatchFull }>({ action: 'supplierGetHours', batchId });
+      if (r.error) throw new Error(r.error);
+      return r.batch || {};
     },
   });
 }

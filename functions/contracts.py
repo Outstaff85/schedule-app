@@ -1040,14 +1040,14 @@ def signed_on(db, tenant, template_id):
 
 def count_signed(db, tenant, template_id):
     """One more contract signed on the template (its `signedCount`, shown in Admin → Contract templates).
+    Written as Firestore's own `Increment(1)`, never a value read first, so two builds at once count two.
     A count only: a failure here never stops a signing."""
     if not template_id:
         return
     try:
+        from google.cloud.firestore import Increment
         ref = db.collection("tenants").document(tenant).collection("contractTemplates").document(str(template_id))
-        snap = ref.get()
-        if snap.exists:
-            ref.update({"signedCount": int((snap.to_dict() or {}).get("signedCount") or 0) + 1})
+        ref.update({"signedCount": Increment(1)})  # a template gone for real: NotFound, nothing written
     except Exception:
         pass
 

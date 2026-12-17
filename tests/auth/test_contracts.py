@@ -244,6 +244,8 @@ class Doc:
                 cur = cur.setdefault(h, {})
             if type(v).__name__ == "Sentinel":  # firestore.DELETE_FIELD: the field goes
                 cur.pop(last, None)
+            elif type(v).__name__ == "Increment":  # firestore.Increment: added to the stored number, as the server does
+                cur[last] = (cur.get(last) if isinstance(cur.get(last), (int, float)) else 0) + v.value
             else:
                 cur[last] = v
 
@@ -601,6 +603,26 @@ def test_count_signed_counts_and_never_throws():
     contracts.count_signed(db, "t1", "missing")
     contracts.count_signed(db, "t1", "")
     assert db.data[("tenants", "t1", "contractTemplates", "x")]["signedCount"] == 3
+    assert ("tenants", "t1", "contractTemplates", "missing") not in db.data  # a template gone is not written back
+
+
+def test_count_signed_writes_an_increment_so_two_builds_at_once_count_two(monkeypatch):
+    """Two builds count at the same moment: both read the template before either write lands. Each writes
+    Firestore's Increment(1), never the count it read plus one, so both are counted (a read-then-write
+    would write 3 twice and lose one)."""
+    from google.cloud.firestore import Increment
+    db = Db()
+    db.collection("tenants").document("t1").collection("contractTemplates").document("x").set({"signedCount": 2})
+    held = []  # the writes in flight: applied only after both builds have read
+    monkeypatch.setattr(Doc, "update", lambda self, d: held.append((self, d)))
+    contracts.count_signed(db, "t1", "x")
+    contracts.count_signed(db, "t1", "x")
+    monkeypatch.undo()
+    assert len(held) == 2
+    for ref, d in held:
+        assert isinstance(d["signedCount"], Increment) and d["signedCount"].value == 1
+        ref.update(d)
+    assert db.data[("tenants", "t1", "contractTemplates", "x")]["signedCount"] == 4
 
 
 def test_the_every_page_seal_is_drawn_the_size_of_the_marks():

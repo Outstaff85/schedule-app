@@ -483,8 +483,8 @@ export type ManagerBridge = WorkerBridge & {
   accData(): AccData;
   /** loads the punches the period needs (`ensurePunchesSince`), then shows it; render() */
   setPeriod(period: string): Promise<void>;
-  /** loads the punches a period needs (an export of another period) */
-  ensurePeriod(period: string): Promise<void>;
+  /** loads the punches a period needs (an export of another period); false when they did not load (a toast said why) */
+  ensurePeriod(period: string): Promise<boolean>;
   openClientWindow(id: string): void;
   /** the month's hours-approval documents (`hourApprovalsOf`: kept a minute unless `fresh`), once the first punch load is in */
   hourApprovals(month: string, fresh?: boolean): Promise<ApprovalDoc[]>;

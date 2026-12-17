@@ -621,6 +621,24 @@ const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'P
     return {leak: workers.some(w => w.id === 'wX'), punch: getPunchLog().some(e => e.workerId === 'wX'), cache: /Leaked/.test(localStorage.getItem('schedMgr_v1_tenant-one') || '')}; });
   ok(purged.length === 0 && hrIn && !left.leak && !left.punch && !left.cache,
     'sign-out: the firm\'s cache (and the old unscoped copy) and punches leave the device; another login starts without the last one\'s cache ' + JSON.stringify({purged, hrIn, left}));
+  // An own-only HR loads only its own workers: a client's or supplier's delete would take the id off those alone and
+  // leave it on the firm's others (Avi, not its own, is on Site A and Agency). The server counts them (linkedWorkers)
+  // and the delete is refused before anything changes: the client / supplier stays, here and on the server.
+  const hid = await p.evaluate(async () => {
+    const toast = re => re.test(document.body.innerText);
+    const r = {own: getSession().ownOnly === true, sees: workers.map(w => w.id).join()};
+    ManagerBridge.deleteClients(['c1']);
+    r.cToast = await T.until(() => toast(/Site A was not deleted — other workers of the firm are on it/), 8000);
+    ManagerBridge.deleteSuppliers(['s-1']);
+    r.sToast = await T.until(() => toast(/Agency was not deleted — other workers of the firm are on it/), 8000);
+    await T.tick(500);
+    r.kept = clients.some(c => c.id === 'c1') && suppliers.some(s => s.id === 's-1');
+    const d = await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false);
+    r.server = d.clients.some(c => c.id === 'c1') && d.suppliers.some(s => s.id === 's-1');
+    return r;
+  });
+  ok(hid.own && !/\bw1\b/.test(hid.sees) && hid.cToast && hid.sToast && hid.kept && hid.server,
+    'hr (own workers only): a client / supplier other workers of the firm are on is not deleted ' + JSON.stringify(hid));
   // A login that may not write the workers a client's delete changes (an HR with Clients but without Edit pay, and a
   // worker with a rate at that client) is refused before anything is saved: the client stays, a toast says why.
   const octx = await newCtx(); const o = await page(octx);

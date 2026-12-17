@@ -630,6 +630,47 @@ def test_check_worker_doc_answers_only_yes_or_no():
     assert core.check_worker_doc(DB, hr, {"docId": "023456789", "workerId": "w4"}) == {"ok": True, "exists": False}
 
 
+def test_linked_workers_counts_the_firm_s_others_and_answers_only_a_number():
+    """linkedWorkers: an own-only HR's client / supplier delete is refused while other workers of the firm (which
+    it does not load) are on it — the server counts them over the whole firm and answers a number only."""
+    w = DB.collection("tenants").document(T1).collection("workers")
+    w.document("mine").set({"id": "mine", "name": "Own", "hrId": "u-hr", "clientIds": ["c1"], "supplierId": "s1"})
+    w.document("o1").set({"id": "o1", "name": "Secret Name", "hrId": "other", "clientIds": ["c2", "c1"]})
+    w.document("o2").set({"id": "o2", "name": "No HR", "clientRates": {"c1": {"rate": 40}}, "supplierId": "s1"})
+    w.document("o3").set({"id": "o3", "name": "Rate only", "hrId": "other", "supplierRates": {"s2": {"rate": 3}}})
+    DB.collection("tenants").document(T2).collection("workers").document("x").set({"id": "x", "clientIds": ["c9"]})
+    own = {"uid": "u-hr", "role": "hr", "tenantId": T1, "own": True}
+    ask = lambda caller, kind, ref: core.linked_workers(DB, caller, {"kind": kind, "id": ref})  # noqa: E731
+    # the others on a client: in its list or with a rate there; the HR's own worker is not counted
+    assert ask(own, "client", "c1") == {"ok": True, "others": 2}
+    assert ask(own, "client", "c2") == {"ok": True, "others": 1}
+    assert ask(own, "supplier", "s1") == {"ok": True, "others": 1}
+    assert ask(own, "supplier", "s2") == {"ok": True, "others": 1}
+    # nothing else: no others, the firm only (another firm's worker is never counted)
+    assert ask(own, "client", "c3") == {"ok": True, "others": 0}
+    assert ask(own, "client", "c9") == {"ok": True, "others": 0}
+    assert ask(dict(own, uid="other"), "client", "c1") == {"ok": True, "others": 2}  # o1 is that HR's own; mine and o2 are not
+    # a login that loads the whole firm (owner, staff, an HR with every worker) has no others to be told about
+    assert ask(ADMIN1, "client", "c1") == {"ok": True, "others": 0}
+    assert ask(STAFF1, "client", "c1") == {"ok": True, "others": 0}
+    assert ask(dict(own, own=False), "client", "c1") == {"ok": True, "others": 0}
+    # refused: a supplier / client login, a bad kind or id, no firm
+    for role in ("supplier", "client", None):
+        assert ask({"uid": "s", "role": role, "tenantId": T1, "own": True}, "client", "c1") == {"error": core.E_NO_RIGHTS}
+    assert "error" in ask(own, "worker", "c1") and "error" in ask(own, "client", "") and "error" in ask(own, "client", "a/b")
+    assert "error" in ask(dict(own, tenantId=None), "client", "c1")
+    # dispatched by users_admin, the own flag from the HR's verified token (claim own)
+    r = core.create_tenant_user(DB, ADMIN1, {"templateId": "hr", "username": "hrlink", "password": "hr-pass-11", "fullName": "Link HR"})
+    w.document("mine").update({"hrId": r["userId"]})
+    import main
+    status, out = _call(main.users_admin, {"action": "linkedWorkers", "kind": "client", "id": "c1"},
+                        {"Authorization": "Bearer " + _id_token("hrlink", "hr-pass-11")})
+    assert status == 200 and out == {"ok": True, "others": 2}
+    status, out = _call(main.users_admin, {"action": "linkedWorkers", "kind": "client", "id": "c1"},
+                        {"Authorization": "Bearer " + _id_token("owner1", "owner-pass-1")})
+    assert status == 200 and out == {"ok": True, "others": 0}
+
+
 def test_full_name_for_every_role_and_update_my_name():
     owner = {"uid": "u-own", "role": "tenant_admin", "tenantId": "t-n"}
     seed_legacy("u-own", "ownern", "owner-pass-1", role="tenant_admin", tenantId="t-n")

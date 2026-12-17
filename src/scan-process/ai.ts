@@ -10,11 +10,32 @@ import { verifySefachFields } from './verify';
 import { verifyVisaFields } from './visa';
 import type { Box, Img, Job, Rec, Verifier } from './types';
 
-async function call(action: string, body: Rec): Promise<Rec | null> {
+/** How long the app waits for one AI request before it gives up on it: the server's own limits (functions-auth:
+ * a 75 s answer, retries only within the first 20 s) end a call before this, so only a hung one reaches it. */
+export const AI_ABORT_MS = 100_000;
+export const AI_TIMEOUT_ERROR = 'The AI read did not answer in time — the page was left unread';
+
+/** One request through `send` (the page's fetch), abandoned after `ms`: its signal is aborted and the answer is
+ * `{error: AI_TIMEOUT_ERROR}` (noted in Admin → Errors), so a hung request never holds the scan. A failed request
+ * is null. */
+export async function timedCall(send: (signal: AbortSignal) => Promise<Response>, action: string,
+  ms: number = AI_ABORT_MS): Promise<Rec | null> {
+  const ctl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>(res => { timer = setTimeout(() => { ctl.abort(); res('late'); }, ms); });
   try {
-    const r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action, ...gsAuth(), ...body }) });
-    return await r.json();
+    const r = await Promise.race([send(ctl.signal).then(x => x.json() as Promise<Rec>), late]);
+    if (r === 'late') {
+      console.warn(action + ': ' + AI_TIMEOUT_ERROR + ' (' + Math.round(ms / 1000) + ' s)');
+      return { error: AI_TIMEOUT_ERROR };
+    }
+    return r;
   } catch (e) { console.error(e); return null; }
+  finally { clearTimeout(timer); }
+}
+
+function call(action: string, body: Rec): Promise<Rec | null> {
+  return timedCall(signal => fetch(API_URL, { method: 'POST', signal, body: JSON.stringify({ action, ...gsAuth(), ...body }) }), action);
 }
 
 export type Call = (action: string, body: Rec) => Promise<Rec | null>;

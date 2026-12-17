@@ -70,7 +70,7 @@ const AI_ACTIONS = ['aiReadDoc','aiReadSefach','aiReadVisa','aiDetectAlign','aiV
 // Actions answered by the users_admin function.
 const FUNCTION_ACTIONS = ['listTenants','setTenantActive','deleteTenant','createUser','updateTenant',
   'loadTenantProfile','listUsers','createTenantUser','updateUser','resetUserPassword','deleteUser','checkWorkerDoc','updateMyName','updateMyLanguage','updateMyTheme',
-  'listTemplates','saveTemplate','deleteTemplate','linkToTemplates','deleteWorker'];
+  'listTemplates','saveTemplate','deleteTemplate','linkToTemplates','deleteWorker','linkedWorkers'];
 // File uploads, straight to Storage.
 const UPLOAD_ACTIONS = ['saveWorkerPage','saveWorkerSignature','saveWorkerFile'];
 // Reading/deleting a file in Storage (its id is the object path) goes
@@ -658,33 +658,54 @@ export async function initFirestoreBackend() {
       body: JSON.stringify(Object.assign({}, params, {token: undefined, secret: undefined}))});
     try { return await res.json(); } catch { return {error: 'The server returned an error (HTTP ' + res.status + ')'}; }
   }
+  // Telemetry (src/manager/data/telemetry.ts): an item's `id` (TELEMETRY_ID_RE) is its document id and its `at`
+  // (an ISO time, at most 7 days old) its `when`, so a batch sent again by the next open of the app (kept on the
+  // device at the page's close) writes nothing twice: the rules allow only a create, so a resent item is refused.
+  // A refused batch is written one item at a time, and an item refused that way counts as written already.
+  const TELEMETRY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
   async function writeTelemetry(params: Rec): Promise<Reply> {
     const items: Rec[] = params.action === 'logBatch' ? (params.items || []).slice(0, 60)
       : [Object.assign({type: params.action === 'logTiming' ? 'timing' : 'error'}, params)];
     const clip = (v: unknown, n: number) => String(v == null ? '' : v).slice(0, n);
-    const when = new Date().toISOString();
-    const batch = F.writeBatch(db);
-    items.forEach(d => {
-      if (d.type === 'timing') batch.set(F.doc(F.collection(db,'timings')), {when, kind: clip(d.kind,40),
+    const now = Date.now(), nowIso = new Date(now).toISOString();
+    const whenOf = (at: unknown): string => {
+      const t = Date.parse(String(at || ''));
+      return ISO_RE.test(String(at || '')) && t <= now + 300000 && t >= now - 7 * 86400000 ? String(at) : nowIso;
+    };
+    const writes: [any, Rec][] = items.map(d => {
+      const name = d.type === 'timing' ? 'timings' : 'errors', when = whenOf(d.at);
+      const ref = TELEMETRY_ID_RE.test(String(d.id || '')) ? F.doc(db, name, String(d.id)) : F.doc(F.collection(db, name));
+      return [ref, d.type === 'timing' ? {when, kind: clip(d.kind,40),
         totalMs: Math.max(0, Math.round(Number(d.totalMs) || 0)), tenantId: clip(d.tenantId,80), user: clip(d.user,80),
-        role: clip(d.role,40), details: plain(d.details || {})});
-      else batch.set(F.doc(F.collection(db,'errors')), {when, page: clip(d.page,200), role: clip(d.role,40),
-        worker: clip(d.worker,80), message: clip(d.message,500), source: clip(d.source,300), stack: clip(d.stack,1200)});
+        role: clip(d.role,40), details: plain(d.details || {})}
+        : {when, page: clip(d.page,200), role: clip(d.role,40),
+        worker: clip(d.worker,80), message: clip(d.message,500), source: clip(d.source,300), stack: clip(d.stack,1200)}];
     });
-    await batch.commit();
+    try {
+      const batch = F.writeBatch(db);
+      writes.forEach(([ref, v]) => batch.set(ref, v));
+      await batch.commit();
+    } catch (e) {
+      const one = await Promise.allSettled(writes.map(([ref, v]) => F.setDoc(ref, v)));
+      const bad = one.find(r => r.status === 'rejected' && (r.reason && r.reason.code) !== 'permission-denied') as PromiseRejectedResult | undefined;
+      if (bad) throw bad.reason || e;
+    }
     return {ok: true};
   }
-  // Errors / Timings panes: the newest rows first. With from/to (ISO
-  // times, from the period picker) only that period, up to `max` rows;
-  // `when` is an ISO string, so the range compares as text.
+  // Errors / Timings panes: the newest rows first, each with its doc id.
+  // With from/to (ISO times, from the period picker) only that period, up
+  // to `max` rows; with `since` too (an incremental read, docs/admin.md →
+  // Errors and Timings) only the rows at or after it. `when` is an ISO
+  // string, so the range compares as text.
   const ISO_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
-  async function readLog(name: string, max: number, from: unknown, to: unknown): Promise<Reply> {
+  async function readLog(name: string, max: number, from: unknown, to: unknown, since?: unknown): Promise<Reply> {
     const parts: any[] = [F.collection(db, name)];
-    if (ISO_RE.test(String(from || ''))) parts.push(F.where('when','>=',from));
+    const lo = [from, since].map(v => String(v || '')).filter(v => ISO_RE.test(v)).sort().pop();
+    if (lo) parts.push(F.where('when','>=',lo));
     if (ISO_RE.test(String(to || ''))) parts.push(F.where('when','<',to));
     parts.push(F.orderBy('when','desc'), F.limit(max));
     const snap = await F.getDocs(F.query(...parts));
-    return {rows: snap.docs.map((d: any) => d.data())};
+    return {rows: snap.docs.map((d: any) => Object.assign({id: d.id}, d.data()))};
   }
   // Admin → Errors / Timings "Reset": every error and every measurement,
   // of every firm and period, deleted (super-admin; firestore.rules lets
@@ -934,8 +955,8 @@ export async function initFirestoreBackend() {
       return action === 'deleteWorkerDoc' ? {ok: true} : {error: 'File not found'};
     }
     switch (action) {
-      case 'loadErrors':  return ctx.role === 'superadmin' ? readLog('errors', params.from ? 2000 : 100, params.from, params.to) : {error: 'Super-admin only'};
-      case 'loadTimings': return ctx.role === 'superadmin' ? readLog('timings', params.from ? 5000 : 500, params.from, params.to) : {error: 'Super-admin only'};
+      case 'loadErrors':  return ctx.role === 'superadmin' ? readLog('errors', params.from ? 2000 : 100, params.from, params.to, params.since) : {error: 'Super-admin only'};
+      case 'loadTimings': return ctx.role === 'superadmin' ? readLog('timings', params.from ? 5000 : 500, params.from, params.to, params.since) : {error: 'Super-admin only'};
       case 'resetLogs':   return ctx.role === 'superadmin' ? resetLogs() : {error: 'Super-admin only'};
       case 'loadSchedule': return loadSchedule(t, false);
       case 'loadPunchLog': return punchesOnce(t);

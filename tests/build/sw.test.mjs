@@ -6,7 +6,10 @@
 //  - activate drops the worker's older caches, keeps ASSETS and the scanners' own caches;
 //  - the prune drops from ASSETS what neither the live build's asset-list.json nor a page copy in CACHE names, and
 //    nothing when the list cannot be read; activate does not wait for it (a list that never answers holds nothing);
-//  - a page opened from the network prunes (at most once every 10 minutes).
+//  - a page opened from the network prunes (at most once every 10 minutes);
+//  - a page or a CORE file whose request hangs (a connection that carries no data) is served from the cache after
+//    NET_WAIT_MS (3–3.5 s; run here with the wait cut to 50 ms), the request runs on and refreshes the cache; with no
+//    cached copy it waits for the network; a file outside CORE does not race.
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -21,9 +24,10 @@ function check(label, ok, more = '') {
   else { failed++; console.log((process.env.GITHUB_ACTIONS ? '::error::' : '') + `FAIL ${label} ${more}`); }
 }
 
-function world() {
+function world(src = SRC) {
   const stores = new Map(), net = [], files = new Map();
   let online = true, now = 1e12, hang = false;
+  const slow = new Map();   // pathname → ms before it answers (Infinity: never)
   const key = r => (typeof r === 'string' ? new URL(r, ORIGIN + '/').href : r.url);
   const mkCache = () => {
     const m = new Map();
@@ -48,24 +52,31 @@ function world() {
     if (!online) throw new TypeError('offline');
     if (hang && u.endsWith('/asset-list.json')) return new Promise(() => {});
     const p = new URL(u).pathname;
+    if (slow.has(p)) {
+      const ms = slow.get(p);
+      if (ms === Infinity) return new Promise(() => {});
+      const body = files.get(p);
+      return new Promise(res => setTimeout(() => res(new Response(body, { status: 200 })), ms));
+    }
     if (!files.has(p)) return new Response('nope', { status: 404 });
     return new Response(files.get(p), { status: 200 });
   };
   const listeners = {};
   const self = { location: { origin: ORIGIN }, addEventListener: (t, f) => { listeners[t] = f; }, skipWaiting() {}, clients: { claim: async () => {} } };
   const ctx = vm.createContext({ self, caches, fetch, URL, Response, Promise, Date: { now: () => now }, Set, Array, JSON, String, console, TypeError, setTimeout, clearTimeout, AbortController });
-  vm.runInContext(SRC, ctx);
-  const get = async (pathname, mode = 'cors') => {
+  vm.runInContext(src, ctx);
+  const get = async (pathname, mode = 'cors', o = {}) => {
     let resp, waits = [];
     const req = { url: ORIGIN + pathname, method: 'GET', mode };
     listeners.fetch({ request: req, respondWith: p => { resp = p; }, waitUntil: p => waits.push(p) });
     const r = resp ? await resp : undefined;
+    if (o.noWait) return r;
     await Promise.all(waits); for (let i = 0; i < 20; i++) await new Promise(res => setTimeout(res, 0));
     return r;
   };
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(res => setTimeout(res, 0)); };
   const activate = async () => { let w; listeners.activate({ waitUntil: p => { w = p; } }); await w; await settle(); };
-  return { stores, net, files, get, activate, caches, settle, hangList: () => { hang = true; }, setOnline: v => { online = v; }, tick: ms => { now += ms; } };
+  return { stores, net, files, slow, get, activate, caches, settle, hangList: () => { hang = true; }, setOnline: v => { online = v; }, tick: ms => { now += ms; } };
 }
 
 const ASSET = '/assets/manager-DV17_pWE.js', OLD = '/assets/manager-OLDOLD12.js';
@@ -148,6 +159,50 @@ check('the hashed files have their own cache, apart from the versioned one', cac
   let done = false;
   await Promise.race([w.activate().then(() => { done = true; }), new Promise(res => setTimeout(res, 500))]);
   check('activate ends without waiting for the prune', done);
+}
+
+{
+  // A connection that carries no data: a page or a CORE file is served from the cache after NET_WAIT_MS.
+  const wait = Number((SRC.match(/const NET_WAIT_MS = (\d+);/) || [])[1]);
+  check('the network wait is 3–3.5 s', wait >= 3000 && wait <= 3500, String(wait));
+  const fast = SRC.replace(/const NET_WAIT_MS = \d+;/, 'const NET_WAIT_MS = 50;');
+  const w = world(fast);
+  w.files.set('/schedule-manager.html', '<html>v1'); w.files.set('/payroll.js', 'p1'); w.files.set('/i18n/he.json', '{}');
+  await w.get('/schedule-manager.html', 'navigate'); await w.get('/payroll.js'); await w.get('/i18n/he.json');
+
+  const timed = async (...a) => { const t = Date.now(); const r = await a[0]; return [r, Date.now() - t]; };
+  w.slow.set('/payroll.js', Infinity);
+  const [pj, pjMs] = await timed(w.get('/payroll.js', 'cors', { noWait: true }));
+  check('a CORE file that hangs: the cached copy after the wait', pj && (await pj.text()) === 'p1' && pjMs >= 40 && pjMs < 1000, String(pjMs));
+
+  w.slow.set('/schedule-manager.html', Infinity);
+  const [nav, navMs] = await timed(w.get('/schedule-manager.html?t=1', 'navigate', { noWait: true }));
+  check('a page that hangs: the cached page after the wait', nav && (await nav.text()) === '<html>v1' && navMs >= 40 && navMs < 1000, String(navMs));
+
+  // the network answers later: the copy was served, and the cache is refreshed by the answer
+  w.files.set('/payroll.js', 'p2'); w.slow.set('/payroll.js', 200);
+  const late = await w.get('/payroll.js', 'cors', { noWait: true });
+  check('a slow answer: the cached copy first', late && (await late.text()) === 'p1');
+  await new Promise(res => setTimeout(res, 300)); await w.settle();
+  const main = w.stores.get(mainName);
+  const kept = main && main.m.get(ORIGIN + '/payroll.js');
+  check('a slow answer: the request runs on and refreshes the cache', kept && (await kept.clone().text()) === 'p2');
+
+  // the network answers within the wait: its answer, not the cache
+  w.files.set('/payroll.js', 'p3'); w.slow.set('/payroll.js', 10);
+  const quick = await w.get('/payroll.js', 'cors', { noWait: true });
+  check('an answer within the wait: the network\'s', quick && (await quick.text()) === 'p3');
+
+  // no cached copy: it waits for the network
+  const w2 = world(fast);
+  w2.files.set('/worker-punch.html', '<punch>'); w2.slow.set('/worker-punch.html', 200);
+  const fresh = await w2.get('/worker-punch.html', 'navigate', { noWait: true });
+  check('no cached copy: waits for the network', fresh && (await fresh.text()) === '<punch>');
+
+  // a file outside CORE does not race: it waits for the network
+  w.files.set('/i18n/he.json', '{"a":1}'); w.slow.set('/i18n/he.json', 200);
+  const dict = await w.get('/i18n/he.json', 'cors', { noWait: true });
+  check('a file outside CORE: no race, the network\'s answer', dict && (await dict.text()) === '{"a":1}');
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

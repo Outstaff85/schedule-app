@@ -5,18 +5,18 @@
 import { localYMD } from '@/lib/payroll';
 import { esc } from '@/lib/utils';
 import { tr, uiLocale } from '@/lib/i18n';
+import { writePrintPage } from '@/lib/print-window';
 import type { ManagerBridge } from './bridge';
 import { accountantSheets, payableAoa, periodLabel, salaryCsv, salaryExportAoa, salaryMonthOf, type ApprovalDoc } from './accounting-core';
 
 const PRINT_CSS = 'body{font-family:Arial,sans-serif;padding:20px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:6px 10px;text-align:left}th{background:#f0f0f0}tfoot td{font-weight:bold}';
 
-/** A print page in a new window (the old pages' PDF). */
-function printPage(api: ManagerBridge, title: string, html: string): boolean {
-  const win = window.open('', '_blank');
+/** A print page in a new window (the old pages' PDF). `pre`: a window opened on the tap before the period was loaded
+ *  (`openPrintWindow` — null when the browser blocked it); without it the window is opened here. */
+function printPage(api: ManagerBridge, title: string, html: string, pre?: Window | null): boolean {
+  const win = pre === undefined ? window.open('', '_blank') : pre;
   if (!win) { api.toast(tr('Pop-up blocked — allow pop-ups to export PDF')); return false; }
-  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(title)}</title><style>${PRINT_CSS}</style></head><body><h2>${esc(title)}</h2>${html}</body></html>`);
-  win.document.close(); setTimeout(() => win.print(), 400);
-  return true;
+  return writePrintPage(win, `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(title)}</title><style>${PRINT_CSS}</style></head><body><h2>${esc(title)}</h2>${html}</body></html>`);
 }
 const fileTag = (period: string) => (period.startsWith('m:') ? period.slice(2) : period + '-' + localYMD(new Date()));
 
@@ -29,8 +29,9 @@ async function book(api: ManagerBridge, sheets: [string, (string | number)[][]][
   return true;
 }
 
-/** The salary export of a period (`onlyIds`: the ticked workers): Excel, PDF or CSV — one row per shift. */
-export async function exportSalary(api: ManagerBridge, format: 'excel' | 'pdf' | 'csv', period: string, onlyIds?: string[] | null): Promise<void> {
+/** The salary export of a period (`onlyIds`: the ticked workers): Excel, PDF or CSV — one row per shift. `win`: the
+ *  PDF's window, opened on the tap (`openPrintWindow`) when the period is loaded first. */
+export async function exportSalary(api: ManagerBridge, format: 'excel' | 'pdf' | 'csv', period: string, onlyIds?: string[] | null, win?: Window | null): Promise<void> {
   const aoa = salaryExportAoa(api.accData(), period, onlyIds);
   const fname = 'salary-' + fileTag(period);
   if (format === 'excel') { if (!await book(api, [[tr('Salary'), aoa]], fname + '.xlsx')) return; }
@@ -39,7 +40,7 @@ export async function exportSalary(api: ManagerBridge, format: 'excel' | 'pdf' |
     const title = tr('Salary — {period}', { period: periodLabel(period, tr, uiLocale()) });
     if (!printPage(api, title, `<table style="font-size:12px"><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r => '<tr>' + r.map(v => `<td>${esc(String(v))}</td>`).join('') + '</tr>').join('')}</tbody>
-      <tfoot><tr><td colspan="6">${esc(tr('Total'))}</td><td>${esc(tot[6])}</td><td></td><td>${esc(tot[8])}</td><td></td></tr></tfoot></table>`)) return;
+      <tfoot><tr><td colspan="6">${esc(tr('Total'))}</td><td>${esc(tot[6])}</td><td></td><td>${esc(tot[8])}</td><td></td></tr></tfoot></table>`, win)) return;
   } else {
     const url = URL.createObjectURL(new Blob([salaryCsv(api.accData(), period, onlyIds)], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = fname + '.csv'; a.click(); URL.revokeObjectURL(url);

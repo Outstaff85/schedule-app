@@ -568,7 +568,7 @@ def supplier_action(db, caller, body, bucket=None):
     if action in ("supplierAddWorker", "supplierUpdateWorker", "supplierDeleteWorker", "supplierScanPage", "supplierScanCommit",
                   "supplierScanVisa") and "workers" not in rights:
         return {"error": E_NO_SECTION}
-    if action in ("supplierSubmitHours", "supplierListHours") and "commission" not in rights:
+    if action in ("supplierSubmitHours", "supplierListHours", "supplierGetHours") and "commission" not in rights:
         return {"error": E_NO_SECTION}
 
     fields = body.get("worker") or {}
@@ -626,6 +626,8 @@ def supplier_action(db, caller, body, bucket=None):
         return _submit_hours(t_ref, caller, sid, body)
     if action == "supplierListHours":
         return {"batches": _list_hours(t_ref, sid)}
+    if action == "supplierGetHours":
+        return _get_hours(t_ref, sid, body)
 
     return {"error": "Unknown action"}
 
@@ -913,14 +915,34 @@ def _submit_hours(t_ref, caller, sid, body):
     return {"ok": True, "batchId": ref.id, "count": len(rows)}
 
 
+# The list is the newest LIST_HOURS_MAX batches, each as a summary (its worker,
+# how many shifts, the first and last date) without its rows; a batch's rows come
+# only when it is opened (supplierGetHours), and only for a batch of this
+# supplier in this firm. Index: pendingHours (supplierId, uploadedAt desc).
+LIST_HOURS_MAX = 50
+
+
+def _batch_head(b_id, d):
+    rows = d.get("rows") or []
+    first, last = (rows[0] if rows else {}) or {}, (rows[-1] if rows else {}) or {}
+    return {"batchId": b_id, "status": d.get("status"), "uploadedAt": d.get("uploadedAt") or "",
+            "decidedAt": d.get("decidedAt") or "", "workerId": first.get("workerId") or "",
+            "count": len(rows), "firstDate": first.get("date") or "", "lastDate": last.get("date") or ""}
+
+
 def _list_hours(t_ref, sid):
-    q = t_ref.collection("pendingHours").where(filter=FieldFilter("supplierId", "==", sid))
-    out = []
-    for b in q.stream():
-        d = b.to_dict() or {}
-        out.append({"batchId": b.id, "status": d.get("status"), "uploadedAt": d.get("uploadedAt") or "",
-                    "decidedAt": d.get("decidedAt") or "",
-                    "entries": [{k: r.get(k) for k in ("workerId", "date", "inTime", "outTime")} for r in d.get("rows") or []]})
-    out.sort(key=lambda x: x["uploadedAt"], reverse=True)
-    return out
+    q = (t_ref.collection("pendingHours").where(filter=FieldFilter("supplierId", "==", sid))
+         .order_by("uploadedAt", direction="DESCENDING").limit(LIST_HOURS_MAX))
+    return [_batch_head(b.id, b.to_dict() or {}) for b in q.stream()]
+
+
+def _get_hours(t_ref, sid, body):
+    bid = str(body.get("batchId") or "")
+    snap = t_ref.collection("pendingHours").document(bid).get() if bid and "/" not in bid else None
+    d = (snap.to_dict() or {}) if snap and snap.exists else None
+    if not d or d.get("supplierId") != sid:
+        return {"error": "Batch not found"}
+    out = _batch_head(bid, d)
+    out["entries"] = [{k: r.get(k) for k in ("workerId", "date", "inTime", "outTime")} for r in d.get("rows") or []]
+    return {"batch": out}
 

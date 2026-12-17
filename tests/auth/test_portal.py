@@ -326,10 +326,42 @@ def test_supplier_sends_hours_for_approval_and_sees_their_status():
                                              "entries": [{"date": "02/10/2026", "inTime": "09:00", "outTime": "13:00"}]})["error"]
     assert portal.supplier_action(DB, SUP1, {"action": "supplierSubmitHours", "workerId": "w1", "entries": []})["error"]
     lst = portal.supplier_action(DB, SUP1, {"action": "supplierListHours"})["batches"]
-    assert [x["status"] for x in lst] == ["pending"] and lst[0]["entries"][0]["date"] == "02/10/2026"
+    assert [x["status"] for x in lst] == ["pending"]
+    assert {k: lst[0][k] for k in ("workerId", "count", "firstDate", "lastDate")} == {"workerId": "w1", "count": 1, "firstDate": "02/10/2026", "lastDate": "02/10/2026"}
+    assert "entries" not in lst[0] and "rows" not in lst[0]  # the rows only when a batch is opened
+    got = portal.supplier_action(DB, SUP1, {"action": "supplierGetHours", "batchId": ok["batchId"]})["batch"]
+    assert got["entries"] == [{"workerId": "w1", "date": "02/10/2026", "inTime": "09:00", "outTime": "13:00"}]
     DB.collection("tenants").document(T1).collection("pendingHours").document(ok["batchId"]).update(
         {"status": "approved", "decidedAt": "2026-10-05T10:00:00Z"})
     assert portal.supplier_action(DB, SUP1, {"action": "supplierListHours"})["batches"][0]["status"] == "approved"
+
+
+def test_supplier_hours_list_is_the_newest_summaries_and_a_batch_opens_only_its_own():
+    """supplierListHours: the newest LIST_HOURS_MAX of its own batches, newest first, without rows;
+    supplierGetHours: one batch's rows, only for a batch of this supplier in this firm."""
+    ph = DB.collection("tenants").document(T1).collection("pendingHours")
+    n = portal.LIST_HOURS_MAX + 3
+    row = lambda i: {"rowId": f"r{i}", "workerId": "w1", "clientId": None, "date": f"{i % 28 + 1:02d}/10/2026", "inTime": "08:00", "outTime": "16:00"}
+    for i in range(n):
+        ph.document(f"b{i:03d}").set({"status": "pending", "supplierId": "sp1",
+                                      "uploadedAt": f"2026-10-01T00:{i // 60:02d}:{i % 60:02d}+00:00",
+                                      "rows": [row(i), row(i + 1)]})
+    ph.document("other").set({"status": "pending", "supplierId": "sp2", "uploadedAt": "2027-01-01T00:00:00+00:00",
+                              "rows": [dict(row(0), workerId="w2")]})
+    DB.collection("tenants").document(T2).collection("pendingHours").document("far").set(
+        {"status": "pending", "supplierId": "sp1", "uploadedAt": "2027-01-01T00:00:00+00:00", "rows": [row(0)]})
+    lst = portal.supplier_action(DB, SUP1, {"action": "supplierListHours"})["batches"]
+    assert len(lst) == portal.LIST_HOURS_MAX                                   # the limit
+    assert [b["batchId"] for b in lst] == [f"b{i:03d}" for i in range(n - 1, n - 1 - portal.LIST_HOURS_MAX, -1)]  # newest first
+    assert all("entries" not in b and "rows" not in b for b in lst) and lst[0]["count"] == 2  # no rows in the list
+    assert "other" not in str(lst) and "far" not in str(lst)                    # only its own, only this firm
+    got = portal.supplier_action(DB, SUP1, {"action": "supplierGetHours", "batchId": "b000"})["batch"]
+    assert got["batchId"] == "b000" and len(got["entries"]) == 2 and got["entries"][0]["date"] == "01/10/2026"
+    assert set(got["entries"][0]) == {"workerId", "date", "inTime", "outTime"}
+    # another supplier's batch, another firm's id, a missing or bad id: refused
+    for bid in ("other", "far", "nope", "", "a/b"):
+        assert portal.supplier_action(DB, SUP1, {"action": "supplierGetHours", "batchId": bid}) == {"error": "Batch not found"}
+    assert portal.supplier_action(DB, dict(SUP1, rights={"today"}), {"action": "supplierGetHours", "batchId": "b000"}) == {"error": portal.E_NO_SECTION}
 
 
 def test_supplier_punches_only_own_and_without_gps():

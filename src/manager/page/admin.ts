@@ -8,7 +8,8 @@
 // other parts and the browser tests use them).
 import { byId } from './dom';
 import { getSession, gsAuth, gsAuthQuery, saveSession } from '../data/session';
-import { ADMIN_CACHE_PREFIX, activeTenantIdForAdmin, activeTenantProfile, adminPanes, assignWorkersToHr, firmProfileMissing, loadAdminCache, loadFirmsCache, logPeriodOptions, logPeriodQuery, logPeriodRange, saveAdminCache, saveFirmsCache } from '../logic/admin';
+import { activeTenantIdForAdmin, activeTenantProfile, adminPanes, assignWorkersToHr, firmProfileMissing, loadAdminCache, loadFirmsCache, logPeriodOptions, logPeriodQuery, logPeriodRange, saveAdminCache, saveFirmsCache } from '../logic/admin';
+import { dropLogs, foldLog, heldLog, logReadSince } from '../logic/logcache';
 import { markFirstContent, markFreshContent } from '../data/telemetry';
 import { API_URL } from '../data/api';
 import { tr } from '../logic/i18n';
@@ -283,31 +284,34 @@ export function hrNameOf(id?: any){
 }
 // ── Errors / Timings: the period picker (logPeriodOptions / Range / Query, src/manager/logic/admin.ts) ──
 export const __logPeriod: Record<string, string>={errors:'30d', timings:'30d'}, __logErr: Record<string, string>={errors:'', timings:''};
-// The period's rows: the cached ones are drawn first, then loadErrors / loadTimings.
-export async function loadLogPane(kind?: any){
-  const pr=logPeriodRange(__logPeriod[kind]), key=kind+':'+pr.key;
+// The period's rows: the kept ones are drawn first (src/manager/logic/logcache.ts: in memory, the last period also in
+// localStorage), then loadErrors / loadTimings reads only the rows since the newest kept one (`since`); a period not
+// held yet, a stored set cut to its size and Refresh (`full`) read the whole period.
+export async function loadLogPane(kind?: any, full?: boolean){
+  const pr=logPeriodRange(__logPeriod[kind]), since=logReadSince(kind, pr.key, !!full);
   __logErr[kind]='';
   try{
-    const res=await fetch(API_URL+'?action='+(kind==='errors'?'loadErrors':'loadTimings')+gsAuthQuery()+logPeriodQuery(pr));
+    const res=await fetch(API_URL+'?action='+(kind==='errors'?'loadErrors':'loadTimings')+gsAuthQuery()+logPeriodQuery(pr)+(since?'&since='+encodeURIComponent(since):''));
     const json=await res.json();
     if(!json||json.error) __logErr[kind]=(json&&json.error)||'Load failed';
-    else saveAdminCache(key, json.rows||[]);
+    else foldLog(kind, pr.key, pr.from, pr.to, json.rows||[], since);
   }catch(e: any){ __logErr[kind]='Network error'; }
   if(__adminPane===kind) renderAdmin();
 }
+// The rows come from memory (heldLog): the same array on every renderAdmin until they change — no parse per redraw.
 export function logPaneSnapshot(kind?: any){
-  const pr=logPeriodRange(__logPeriod[kind]), rows=loadAdminCache(kind+':'+pr.key);
-  return {kind, period:pr.key, periods:logPeriodOptions(), label:pr.label, rows:Array.isArray(rows)?rows:null, error:__logErr[kind]};
+  const pr=logPeriodRange(__logPeriod[kind]), held=heldLog(kind, pr.key);
+  return {kind, period:pr.key, periods:logPeriodOptions(), label:pr.label, rows:held?held.rows:null, error:__logErr[kind]};
 }
 // Reset (Errors and Timings, behind the React Alert Dialog): every error and
-// every measurement, of every firm and period, deleted; the cached periods go too.
+// every measurement, of every firm and period, deleted; the kept periods go too.
 export async function resetLogs(){
   try{
     const json=await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'resetLogs'})})).json();
     if(!json||json.error){ showToast(tr((json&&json.error)||'Not deleted')); return; }
-    try{ Object.keys(localStorage).filter((k?: any)=>k.startsWith(ADMIN_CACHE_PREFIX+'errors')||k.startsWith(ADMIN_CACHE_PREFIX+'timings')).forEach((k?: any)=>localStorage.removeItem(k)); }catch(e: any){}
+    dropLogs();
     showToast(tr('Deleted: {0} errors, {1} measurements',{0:json.errors||0,1:json.timings||0}));
-    if(__adminPane==='timings'||__adminPane==='errors') await loadLogPane(__adminPane);
+    if(__adminPane==='timings'||__adminPane==='errors') await loadLogPane(__adminPane, true);
   }catch(e: any){ showToast(tr('Network error')); }
 }
 // Optimistic concurrency: the savedAt value we last loaded from the DB.

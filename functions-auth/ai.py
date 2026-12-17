@@ -37,7 +37,20 @@ E_TRUNCATED = "The AI answer was cut at max_tokens — raise the limit"
 # several reads at once, so a burst can hit a rate limit; one failed align or
 # ספח read used to leave the page crooked or its address empty.
 RETRY_PAUSES = (1.5, 4)
+# A busy reply's retry-after header is honoured (the pause is the longer of the
+# two), but never above this: a longer ask gives up at once with the busy reply.
+RETRY_AFTER_MAX = 10
+# No retry starts once this many seconds went by (the tries so far plus the
+# pauses): a retry only follows a quick failure, so with the read timeout
+# (main._anthropic_post, 75 s) a call stays under the app's 100 s abort
+# (src/scan-process/ai.ts).
+RETRY_WINDOW = 20
 _sleep = time.sleep
+
+
+class AnswerTimeout(TimeoutError):
+    """Anthropic took the connection but sent no answer in time (the post's read
+    timeout). Never tried again: a runaway answer would only run away again."""
 
 
 def models():
@@ -70,7 +83,10 @@ def build_request(action, body, model, align_model):
     if not body.get("image"):
         return None, E_NO_IMAGE
     if action == "aiReadDoc":
-        return {"model": model, "max_tokens": 8000, "messages": [{"role": "user", "content": [
+        # An ID card or passport answer is ~0.5-1.5k tokens; 3000 leaves room
+        # and cuts a runaway answer short (a truncated one is salvaged,
+        # _salvage_object) instead of writing up to the read timeout.
+        return {"model": model, "max_tokens": 3000, "messages": [{"role": "user", "content": [
             {"type": "text", "text": PROMPTS["readDoc"], "cache_control": {"type": "ephemeral"}},
             _image(body),
             {"type": "text", "text": "Read this document and return the JSON object only."}]}]}, cached
@@ -385,10 +401,11 @@ def parse_reply(action, status, raw):
 
 
 def run(action, body, key, post, model=None, align_model=None, meta=None):
-    """post(url, payload, headers) -> (status, text). Returns the action's result.
-    meta, when given, is filled with how the call went (for the app's Timings
-    pane): apiMs (time spent waiting for Anthropic), tries, waitMs (retry
-    pauses), and the last reply's stop reason and token counts."""
+    """post(url, payload, headers) -> (status, text) or (status, text, reply
+    headers); it raises AnswerTimeout when no answer came in time. Returns the
+    action's result. meta, when given, is filled with how the call went (for
+    the app's Timings pane): apiMs (time spent waiting for Anthropic), tries,
+    waitMs (retry pauses), and the last reply's stop reason and token counts."""
     meta = {} if meta is None else meta
     if action not in ACTIONS:
         return {"error": "Unknown action"}
@@ -400,23 +417,76 @@ def run(action, body, key, post, model=None, align_model=None, meta=None):
         return {"ok": True, "values": {}} if action == "aiVerifyFields" and extra is None else {"error": extra}
     headers = dict({"x-api-key": key, "anthropic-version": "2023-06-01"}, **extra)
     meta.update(apiMs=0, tries=0, waitMs=0)
-    for attempt in range(len(RETRY_PAUSES) + 1):
-        last = attempt == len(RETRY_PAUSES)
+    attempt = 0
+    while True:
         t0 = time.monotonic()
         meta["tries"] += 1
         try:
-            status, raw = post(ANTHROPIC_URL, payload, headers)
+            reply = post(ANTHROPIC_URL, payload, headers)
         except Exception as e:  # network
             meta["apiMs"] += int((time.monotonic() - t0) * 1000)
-            if last:
+            pause = exception_pause(attempt, e, (meta["apiMs"] + meta["waitMs"]) / 1000)
+            if pause is None:
+                if isinstance(e, AnswerTimeout):
+                    return {"error": E_NO_ANSWER}
                 return {"error": "The request to Anthropic failed: " + str(e)}
         else:
             meta["apiMs"] += int((time.monotonic() - t0) * 1000)
-            if last or not _busy(status, raw):
+            status, raw = reply[0], reply[1]
+            got = reply[2] if len(reply) > 2 else None
+            pause = reply_pause(attempt, status, raw, got, (meta["apiMs"] + meta["waitMs"]) / 1000)
+            if pause is None:
                 _usage(raw, meta)
                 return parse_reply(action, status, raw)
-        meta["waitMs"] += int(RETRY_PAUSES[attempt] * 1000)
-        _sleep(RETRY_PAUSES[attempt])
+        meta["waitMs"] += int(pause * 1000)
+        _sleep(pause)
+        attempt += 1
+
+
+E_NO_ANSWER = "The AI did not answer in time"
+
+
+def exception_pause(attempt, exc, spent):
+    """The pause before trying a failed post again, or None for no retry: only a
+    connection error (OSError: refused, reset, DNS, the connect timeout) is
+    tried again — never a missing answer (a timeout) or anything else."""
+    if isinstance(exc, TimeoutError) or not isinstance(exc, OSError):
+        return None
+    return _pause(attempt, None, spent)
+
+
+def reply_pause(attempt, status, raw, headers, spent):
+    """The pause before sending again after this reply, or None: a busy reply
+    (_busy) is tried again, after at least its retry-after."""
+    if not _busy(status, raw):
+        return None
+    return _pause(attempt, retry_after(headers), spent)
+
+
+def _pause(attempt, asked, spent):
+    if attempt >= len(RETRY_PAUSES):
+        return None
+    if asked is not None and asked > RETRY_AFTER_MAX:
+        return None
+    pause = max(RETRY_PAUSES[attempt], asked or 0)
+    if spent + pause > RETRY_WINDOW:
+        return None
+    return pause
+
+
+def retry_after(headers):
+    """A reply's retry-after header in seconds (Anthropic sends a number), or None."""
+    if not headers:
+        return None
+    v = None
+    for k in headers:
+        if str(k).lower() == "retry-after":
+            v = headers[k]
+    try:
+        s = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return s if s >= 0 and s == s and s != float("inf") else None
 
 
 def _usage(raw, meta):

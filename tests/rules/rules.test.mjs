@@ -282,6 +282,15 @@ test('telemetry: any signed-in caller appends, only superadmin reads and deletes
   await assertSucceeds(deleteDoc(doc(db('superadmin'), 'errors', 'e1')));
 });
 
+test('telemetry resent under its own id (kept on the device, sent again at the next open) is never written twice', async () => {
+  await assertSucceeds(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), { message: 'x' }));
+  await assertFails(setDoc(doc(db('staffNone'), 'errors', 'mk1-resend01'), { message: 'x' }));
+  await assertFails(setDoc(doc(db('ownerA'), 'errors', 'mk1-resend01'), { message: 'changed' }));
+  await assertSucceeds(setDoc(doc(db('supplierA'), 'timings', 'mk1-resend02'), { kind: 'open' }));
+  await assertFails(setDoc(doc(db('supplierA'), 'timings', 'mk1-resend02'), { kind: 'open' }));
+  await assertFails(setDoc(doc(db('superadmin'), 'timings', 'mk1-resend02'), { kind: 'open' }));
+});
+
 // ── HR ───────────────────────────────────────────────────────────────────────
 test('hr own-workers: reads and writes only workers with its hrId, never reassigns', async () => {
   const h = db('hrOwn');

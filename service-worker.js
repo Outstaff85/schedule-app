@@ -1,11 +1,14 @@
 // Schedule Manager — offline app shell (PWA)
 // Strategy: the pages and every file whose name does not change with its content (the HTML, payroll.js, og.css, the
 // dictionaries…) are TRUE network-first: every online request goes to the server with {cache:'no-store'} so the
-// newest code/data is always used; the cache is only a fallback when offline. The built files in /assets/ carry a
+// newest code/data is always used; the cache is only a fallback when offline — or, for a page (navigation) and the
+// CORE files, when the network has not answered within NET_WAIT_MS (a phone that shows a connection but gets no data
+// would otherwise wait tens of seconds): the cached copy is served then, and the request runs on and refreshes the
+// cache when it answers; with no cached copy the page waits for the network. The built files in /assets/ carry a
 // hash of their content in their name (Vite), so a name never changes its bytes: they are served cache-first from
 // their own cache (ASSETS), fetched once and never again (docs/app-core.md → PWA). Data calls (Firebase, Cloud
 // Functions) go to other origins and are never touched by the SW.
-const CACHE = 'schedule-mgr-v138';
+const CACHE = 'schedule-mgr-v139';
 // The hashed files of /assets/: kept across new versions of this worker, so an update does not download them again.
 // Pruned (prune below) to the files of the build that is live now — the list the build writes, /asset-list.json
 // (scripts/copy-static.mjs) — so the files of older deploys do not pile up.
@@ -27,6 +30,9 @@ const CORE = [
   './icons/tabler-icons.css',
   './icons/tabler-icons.woff2'
 ];
+// The CORE files' paths (a page's navigation always races too): served from the cache when the network is this slow.
+const NET_WAIT_MS = 3000;
+const CORE_PATHS = new Set(CORE.map(p => p.replace(/^\./, '')));
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).catch(()=>{}));
@@ -109,27 +115,39 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  e.respondWith(
-    // Bypass the browser HTTP cache so we always get the freshest file from the server.
-    fetch(req, { cache: 'no-store' }).then(res => {
-      if (res && res.status === 200) {
-        const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(req, copy)).catch(()=>{});
-        if (isNav) { try { e.waitUntil(prune()); } catch (_) { prune(); } }   // a page opened: the hashed files of older builds go
-      }
-      return res;
-    }).catch(() =>
-      // Offline: fall back to cache. ignoreSearch so "worker-punch.html?t=TOKEN" matches the cached page.
-      caches.match(req, { ignoreSearch: true }).then(r => {
-        if (r) return r;
-        if (isNav) {
-          // workers open /punch?t=… (the Hosting rewrite), not worker-punch.html
-          const page = (/^\/punch(\/|$)/.test(url.pathname) || url.pathname.indexOf('worker-punch') !== -1) ? './worker-punch.html'
-            : './schedule-manager.html';
-          return caches.match(page);
-        }
-        return undefined;
-      })
-    )
-  );
+  // Offline (or slow, below): the cached copy. ignoreSearch so "worker-punch.html?t=TOKEN" matches the cached page.
+  const cached = () => caches.match(req, { ignoreSearch: true }).then(r => {
+    if (r) return r;
+    if (isNav) {
+      // workers open /punch?t=… (the Hosting rewrite), not worker-punch.html
+      const page = (/^\/punch(\/|$)/.test(url.pathname) || url.pathname.indexOf('worker-punch') !== -1) ? './worker-punch.html'
+        : './schedule-manager.html';
+      return caches.match(page);
+    }
+    return undefined;
+  });
+
+  // Bypass the browser HTTP cache so we always get the freshest file from the server.
+  const net = fetch(req, { cache: 'no-store' }).then(res => {
+    if (res && res.status === 200) {
+      const copy = res.clone();
+      caches.open(CACHE).then(c => c.put(req, copy)).catch(()=>{});
+      if (isNav) { try { e.waitUntil(prune()); } catch (_) { prune(); } }   // a page opened: the hashed files of older builds go
+    }
+    return res;
+  });
+
+  if (!isNav && !CORE_PATHS.has(url.pathname)) { e.respondWith(net.catch(cached)); return; }
+
+  // A page or a CORE file: the network against NET_WAIT_MS. No answer by then and a cached copy → the copy, while the
+  // request runs on (kept alive by waitUntil) and refreshes the cache; no copy → wait for the network.
+  try { e.waitUntil(net.then(() => {}, () => {})); } catch (_) {}
+  e.respondWith(new Promise(resolve => {
+    let done = false;
+    const give = r => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    const timer = setTimeout(() => {
+      cached().then(r => { if (r) give(r); }, () => {});
+    }, NET_WAIT_MS);
+    net.then(give, () => cached().then(give, () => give(undefined)));
+  }));
 });

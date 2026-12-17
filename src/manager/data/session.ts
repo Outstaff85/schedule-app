@@ -11,6 +11,7 @@
 // screen (switchToTenant()).
 
 import { clearBatches } from '../../scan/store';
+import { clearFeedbackQueue } from '../../scan/feedback-queue';
 
 export interface Session {
   uid: string;
@@ -61,8 +62,9 @@ export function STORAGE_KEY(): string {
 // cache 'punchWorkers_v1', src/punch/core.ts — the same origin, a foreman's
 // phone may hold both). The scan window's batches kept on this device
 // (IndexedDB 'scanner', src/scan/store.ts — a worker's ID pages) and its
-// queue of page-type examples ('scanFeedbackQueue', src/scan/server.ts) go
-// too. The firm-wide
+// queue of page-type examples (IndexedDB 'scanFeedback',
+// src/scan/feedback-queue.ts, and the 'scanFeedbackQueue' key older builds
+// kept in localStorage) go too. The firm-wide
 // 'punchLog' older manager builds wrote is removed once (SHARED_PUNCHLOG_DONE).
 export const LAST_UID_KEY = 'schedMgr_lastUid';
 const SHARED_PUNCHLOG_DONE = 'schedMgr_sharedPunchLogCleared';
@@ -81,6 +83,7 @@ export function purgeDeviceData(): void {
     }
   } catch { /* storage blocked: nothing kept either */ }
   void clearBatches();
+  void clearFeedbackQueue();
 }
 // The firms with changes kept on this device that have not reached the server
 // (a failed save: schedMgr_v1_<firm>_unsaved younger than 3 days, with that

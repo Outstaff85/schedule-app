@@ -51,7 +51,8 @@
 		"saveTemplate",
 		"deleteTemplate",
 		"linkToTemplates",
-		"deleteWorker"
+		"deleteWorker",
+		"linkedWorkers"
 	];
 	var UPLOAD_ACTIONS = [
 		"saveWorkerPage",
@@ -698,13 +699,18 @@
 				return { error: "The server returned an error (HTTP " + res.status + ")" };
 			}
 		}
+		const TELEMETRY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 		async function writeTelemetry(params) {
 			const items = params.action === "logBatch" ? (params.items || []).slice(0, 60) : [Object.assign({ type: params.action === "logTiming" ? "timing" : "error" }, params)];
 			const clip = (v, n) => String(v == null ? "" : v).slice(0, n);
-			const when = (/* @__PURE__ */ new Date()).toISOString();
-			const batch = F.writeBatch(db);
-			items.forEach((d) => {
-				if (d.type === "timing") batch.set(F.doc(F.collection(db, "timings")), {
+			const now = Date.now(), nowIso = new Date(now).toISOString();
+			const whenOf = (at) => {
+				const t = Date.parse(String(at || ""));
+				return ISO_RE.test(String(at || "")) && t <= now + 3e5 && t >= now - 6048e5 ? String(at) : nowIso;
+			};
+			const writes = items.map((d) => {
+				const name = d.type === "timing" ? "timings" : "errors", when = whenOf(d.at);
+				return [TELEMETRY_ID_RE.test(String(d.id || "")) ? F.doc(db, name, String(d.id)) : F.doc(F.collection(db, name)), d.type === "timing" ? {
 					when,
 					kind: clip(d.kind, 40),
 					totalMs: Math.max(0, Math.round(Number(d.totalMs) || 0)),
@@ -712,8 +718,7 @@
 					user: clip(d.user, 80),
 					role: clip(d.role, 40),
 					details: plain(d.details || {})
-				});
-				else batch.set(F.doc(F.collection(db, "errors")), {
+				} : {
 					when,
 					page: clip(d.page, 200),
 					role: clip(d.role, 40),
@@ -721,18 +726,26 @@
 					message: clip(d.message, 500),
 					source: clip(d.source, 300),
 					stack: clip(d.stack, 1200)
-				});
+				}];
 			});
-			await batch.commit();
+			try {
+				const batch = F.writeBatch(db);
+				writes.forEach(([ref, v]) => batch.set(ref, v));
+				await batch.commit();
+			} catch (e) {
+				const bad = (await Promise.allSettled(writes.map(([ref, v]) => F.setDoc(ref, v)))).find((r) => r.status === "rejected" && (r.reason && r.reason.code) !== "permission-denied");
+				if (bad) throw bad.reason || e;
+			}
 			return { ok: true };
 		}
 		const ISO_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
-		async function readLog(name, max, from, to) {
+		async function readLog(name, max, from, to, since) {
 			const parts = [F.collection(db, name)];
-			if (ISO_RE.test(String(from || ""))) parts.push(F.where("when", ">=", from));
+			const lo = [from, since].map((v) => String(v || "")).filter((v) => ISO_RE.test(v)).sort().pop();
+			if (lo) parts.push(F.where("when", ">=", lo));
 			if (ISO_RE.test(String(to || ""))) parts.push(F.where("when", "<", to));
 			parts.push(F.orderBy("when", "desc"), F.limit(max));
-			return { rows: (await F.getDocs(F.query(...parts))).docs.map((d) => d.data()) };
+			return { rows: (await F.getDocs(F.query(...parts))).docs.map((d) => Object.assign({ id: d.id }, d.data())) };
 		}
 		async function resetLogs() {
 			const out = {
@@ -1026,8 +1039,8 @@
 				return action === "deleteWorkerDoc" ? { ok: true } : { error: "File not found" };
 			}
 			switch (action) {
-				case "loadErrors": return ctx.role === "superadmin" ? readLog("errors", params.from ? 2e3 : 100, params.from, params.to) : { error: "Super-admin only" };
-				case "loadTimings": return ctx.role === "superadmin" ? readLog("timings", params.from ? 5e3 : 500, params.from, params.to) : { error: "Super-admin only" };
+				case "loadErrors": return ctx.role === "superadmin" ? readLog("errors", params.from ? 2e3 : 100, params.from, params.to, params.since) : { error: "Super-admin only" };
+				case "loadTimings": return ctx.role === "superadmin" ? readLog("timings", params.from ? 5e3 : 500, params.from, params.to, params.since) : { error: "Super-admin only" };
 				case "resetLogs": return ctx.role === "superadmin" ? resetLogs() : { error: "Super-admin only" };
 				case "loadSchedule": return loadSchedule(t, false);
 				case "loadPunchLog": return punchesOnce(t);

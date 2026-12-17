@@ -463,7 +463,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -507,7 +507,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -551,7 +551,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -594,7 +594,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -642,7 +642,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -686,7 +686,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -733,7 +733,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -777,7 +777,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -825,7 +825,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -872,7 +872,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -918,7 +918,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [
@@ -961,7 +961,7 @@
     "x-api-key": "KEY"
    },
    "payload": {
-    "max_tokens": 8000,
+    "max_tokens": 3000,
     "messages": [
      {
       "content": [

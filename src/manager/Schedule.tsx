@@ -74,18 +74,31 @@ function DayMarks({ w, start, today }: { w: SchedWorker; start: Date; today: str
 
 type ShiftEdit = { w: SchedWorker; di: number };
 
-function ShiftWindow({ edit, start, api, onClose }: { edit: ShiftEdit | null; start: Date; api: ManagerBridge; onClose: () => void }) {
+type ShiftWindowProps = { edit: ShiftEdit | null; start: Date; api: ManagerBridge; onClose: () => void };
+
+/**
+ * The shift window. Each new edit mounts a fresh body (its key), so the fields
+ * start from that edit's shift in the very first frame — never the previous
+ * edit's values for one frame. The key stays when the window closes (edit
+ * null), so the closing window keeps its content while it animates out.
+ */
+function ShiftWindow(props: ShiftWindowProps) {
+  const [prev, setPrev] = React.useState(props.edit);
+  const [n, setN] = React.useState(0);
+  if (props.edit !== prev) {
+    setPrev(props.edit);
+    if (props.edit) setN(n + 1);
+  }
+  return <ShiftWindowBody key={n} {...props} />;
+}
+
+function ShiftWindowBody({ edit, start, api, onClose }: ShiftWindowProps) {
   const date = edit ? addDays(start, edit.di) : start;
   const sh = edit ? shiftOn(edit.w, date) : null;
-  const [type, setType] = React.useState<'work' | 'off'>('work');
-  const [scope, setScope] = React.useState<'week' | 'date'>('week');
-  const [from, setFrom] = React.useState('09:00');
-  const [to, setTo] = React.useState('17:00');
-  React.useEffect(() => {
-    if (!sh) return;
-    setType(sh.type === 'off' ? 'off' : 'work'); setScope(sh.dated ? 'date' : 'week');
-    setFrom(sh.start || '09:00'); setTo(sh.end || '17:00');
-  }, [edit]);
+  const [type, setType] = React.useState<'work' | 'off'>(() => (sh?.type === 'off' ? 'off' : 'work'));
+  const [scope, setScope] = React.useState<'week' | 'date'>(() => (sh?.dated ? 'date' : 'week'));
+  const [from, setFrom] = React.useState(() => sh?.start || '09:00');
+  const [to, setTo] = React.useState(() => sh?.end || '17:00');
   const day = edit ? dayLabels()[edit.di] : '';
   const ymd = localYMD(date);
   const save = () => {

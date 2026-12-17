@@ -212,7 +212,9 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
     decoded = _verified(req)
     if not decoded:
         return _json({"error": E_SESSION}, 401)
-    caller = {"uid": decoded["uid"], "role": decoded.get("role"), "tenantId": decoded.get("tenantId")}
+    # own: an HR login with only its own workers (the token's claim, as firestore.rules hrMine) — core.linked_workers
+    caller = {"uid": decoded["uid"], "role": decoded.get("role"), "tenantId": decoded.get("tenantId"),
+              "own": decoded.get("own") is True}
     if caller["role"] == "superadmin":
         caller["tenantId"] = body.get("asTenantId") or None  # the firm it is viewing
     try:
@@ -322,9 +324,18 @@ def hours(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": str(e)}, 500)
 
 
+# 10 s to connect (a connect timeout is a connection error, tried again); 75 s for the answer (a reply is sent
+# whole, so this is the answer's time: never tried again — ai.AnswerTimeout). With ai.RETRY_WINDOW a call stays
+# under the app's 100 s abort (src/scan-process/ai.ts).
+ANTHROPIC_TIMEOUT = (10, 75)
+
+
 def _anthropic_post(url, payload, headers):
-    resp = requests.post(url, json=payload, headers=headers, timeout=90)
-    return resp.status_code, resp.text
+    try:
+        resp = requests.post(url, json=payload, headers=headers, timeout=ANTHROPIC_TIMEOUT)
+    except requests.exceptions.ReadTimeout as e:
+        raise ai.AnswerTimeout(str(e)) from e
+    return resp.status_code, resp.text, {"retry-after": resp.headers.get("retry-after")}
 
 
 # Pattern: a function that receives parallel AI calls (docs/backend.md →

@@ -143,24 +143,52 @@ export function showToast(msg: string) {
 
 // ── The device's punch log ──
 // The parsed log kept in memory, parsed again only when the stored text really changed (the manager app's copy,
-// src/manager/data/punches.ts, does the same); every write here goes through savePunchLog(), which drops it.
-let logMem: { raw: string; log: PunchEntry[] } | null = null;
+// src/manager/data/punches.ts, does the same); every write here goes through savePunchLog(), which keeps what it stored.
+// raw null: localStorage could not hold the log (a full storage), which then lives only here for this visit —
+// the same as the manager's copy; the stored text, older by the last writes, is left as it was.
+let logMem: { raw: string | null; log: PunchEntry[] } | null = null;
 export function getPunchLog(): PunchEntry[] {
+  if (logMem && logMem.raw === null) return logMem.log;
   let raw: string | null = null;
   try { raw = localStorage.getItem('punchLog'); } catch { return []; }
   if (logMem && raw !== null && logMem.raw === raw) return logMem.log;
   let log: PunchEntry[];
   try { log = JSON.parse(raw || '[]'); } catch { return []; }
+  if (!Array.isArray(log)) log = [];
   logMem = raw === null ? null : { raw, log };
   return log;
 }
-function savePunchLog(log: PunchEntry[]) {
-  const raw = JSON.stringify(log);
-  // a write that fails (a full storage) leaves nothing parsed in memory: the next read takes what is stored
-  // nothing is kept in memory after a write: the entry just saved is still the caller's object (the punch queue adds
-  // the link's token to it, which must never reach the stored log), so the next read parses what was stored
-  logMem = null;
-  localStorage.setItem('punchLog', raw);
+/** How long this device keeps its punches: about two months (this month and the last, for My Hours offline).
+ *  The manager app's cache is trimmed by its own rule (punchWindowStart(), src/manager/data/punches.ts). */
+export const PUNCH_LOG_KEEP_MS = 62 * 864e5;
+/** The log as it is stored: the punches of the last PUNCH_LOG_KEEP_MS, plus any older one still queued or being
+ *  sent, and each worker's latest punch (it decides the next IN / OUT). */
+export function trimPunchLog(log: PunchEntry[], now = Date.now()): PunchEntry[] {
+  const from = now - PUNCH_LOG_KEEP_MS, latest = new Map<string, PunchEntry>();
+  log.forEach(e => {
+    const b = latest.get(e.workerId);
+    if (!b || new Date(e.ts).getTime() > new Date(b.ts).getTime()) latest.set(e.workerId, e);
+  });
+  let unsent: Set<string> | null = null;
+  return log.filter(e => {
+    const t = new Date(e.ts).getTime();
+    if (!(t < from) || latest.get(e.workerId) === e) return true; // a bad ts is kept: it is never guessed old
+    unsent = unsent || new Set([...getQueue().map(punchKey), ..._sending]);
+    return unsent.has(punchKey(e));
+  });
+}
+/** Never throws: a punch goes on to the queue and the server whether or not the log could be written. */
+export function savePunchLog(log: PunchEntry[]) {
+  // the link's token the punch queue adds to an entry never reaches the stored log
+  const kept = trimPunchLog(log).map(e => { const { workerToken: _t, ...rest } = e; return rest as PunchEntry; });
+  try {
+    const raw = JSON.stringify(kept);
+    localStorage.setItem('punchLog', raw);
+    logMem = { raw, log: kept };
+  } catch (e) {
+    console.warn('Punch log write failed', e);
+    logMem = { raw: null, log: kept };
+  }
 }
 /** A punch's key on this device: its id and worker (the server's punch document is the id). */
 const punchKey = (e: { id?: unknown; workerId?: unknown }) => String(e.id) + '|' + String(e.workerId);
@@ -254,8 +282,18 @@ export function haversine(a: number, b: number, c: number, d: number) {
 
 // ── Offline queue ──
 const QUEUE_KEY = 'punchQueue';
-export function getQueue(): PunchEntry[] { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } }
-function saveQueue(q: PunchEntry[]) { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); }
+// The queue kept in memory when localStorage could not hold it (a full storage): it lives here for this visit and
+// is still sent (the punch itself, a flush on 'online'); a later write that succeeds stores it again.
+let queueMem: PunchEntry[] | null = null;
+export function getQueue(): PunchEntry[] {
+  if (queueMem) return queueMem.slice();
+  try { const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); return Array.isArray(q) ? q : []; } catch { return []; }
+}
+/** Never throws: a queue that can't be stored is kept in memory, and the punch is sent all the same. */
+function saveQueue(q: PunchEntry[]) {
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); queueMem = null; }
+  catch (e) { console.warn('Punch queue write failed', e); queueMem = q.slice(); }
+}
 // The firm of a punch comes from the worker's own link token; a queued entry
 // carries its own, so a flush after switching links still posts to the right firm.
 export function wpToken(): string | null { return (st.worker && st.worker.token) || URL_TOKEN || null; }

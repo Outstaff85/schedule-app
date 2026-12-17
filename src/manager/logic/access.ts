@@ -72,6 +72,9 @@ export function mayWriteWorkers(pay: boolean): boolean {
  *  Workers section and Edit workers. Also gates the scanner's early start (src/scan/open.tsx prepareScanEarly). */
 export function canAddWorkers(): boolean { return hasPermission('workers') && canChange('editWorkers'); }
 export function isHrSession(): boolean { const s = getSession(); return !!s && s.role === 'hr'; }
+/** An HR login with only its own workers (docs/hr.md): it loads only the workers whose hrId is its uid, so a client's or
+ *  supplier's delete first asks the server about the firm's other workers on it (linkedWorkers). */
+export function isOwnOnlyHr(): boolean { const s = getSession(); return !!s && s.role === 'hr' && s.ownOnly === true; }
 export function isFirmAdminSession(): boolean { const s = getSession(); return !!s && (s.role === 'tenant_admin' || s.role === 'superadmin'); }
 // An HR login (docs/hr.md) gets only the tabs of its sections: never Today,
 // Admin (the firm-wide punch log) or Accounting; it lands on its first tab.

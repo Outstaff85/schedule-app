@@ -8,6 +8,7 @@
 // phone) —, so the real camera path (tests/e2e/scanner.test.js: a canvas stream for the camera) runs whole:
 // the live frame, the green frame, Auto, the shot and its other documents, picked pictures, the readouts.
 import { keptSession } from './keep';
+import { feedbackQueue } from './feedback-queue';
 import { S, WHOLE_PAGE, docShape, warpRGBA } from './engine/geometry';
 import { analyzePicture, defaultFilesEnv, pickedPictures } from './engine/files';
 import { findInside, type Readouts, type ShotPage, type ShotRecord } from './engine/shot';
@@ -21,6 +22,10 @@ import type { Pt, Quad } from './engine/types';
 import type { ScanSession } from './engine/session';
 
 export const engine = { docShape, analyzePicture, findInside, failKind, pickedPictures, filesEnv: defaultFilesEnv };
+
+/** The page examples' queue on the phone (feedback-queue.ts): what waits, and whether it is kept in memory (no
+ *  IndexedDB). The site's send is window.ManagerScan.sendFeedback (open.tsx). */
+export const feedback = { queued: () => feedbackQueue().all(), inMemory: () => feedbackQueue().inMemory };
 
 /** The site's session kept now (open, or within 3 minutes of the window closing), or null. */
 export const session = (): ScanSession | null => keptSession();

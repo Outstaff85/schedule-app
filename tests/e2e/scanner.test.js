@@ -211,11 +211,12 @@ const READS = {
   // ── The site: the manager's scan window, signed in as the firm owner ──
   const ctx = await newCtx(); let p = await page(ctx);
   const feedback = [], readCalls = [];
-  let kindCalls = 0;
+  let kindCalls = 0, addStatus = 200;  // addStatus: what scan_feedback answers the page examples ('add') with
   await p.route(/cloudfunctions\.net\/scan_feedback$/, async r => {
     if (r.request().method() === 'OPTIONS') return r.fulfill({status: 204, headers: CORS});
     const body = JSON.parse(r.request().postData() || '{}');
     feedback.push(body);
+    if (body.action === 'add' && addStatus !== 200) return r.fulfill({status: addStatus, contentType: 'application/json', headers: CORS, body: JSON.stringify({ok: false, error: 'HTTP ' + addStatus})});
     if (body.action === 'attempt') return r.fulfill({status: 200, contentType: 'application/json', headers: CORS,
       body: JSON.stringify({ok: true, dirs: Object.fromEntries((body.attempts || []).map(a => [a.id, 'attempts/new/' + a.source + '/2026-10-24/' + a.id]))})});
     // Admin → Scanner in Mixed: the pages the document type model is sure of need no Haiku
@@ -638,6 +639,32 @@ const READS = {
     && url1 === url0 && backEnd.app && backEnd.worker === backOpen.workerUnder && backEnd.depth === 0 && !backEnd.scanner,
     'site, the phone\'s back: back closes the corner editor, then the page opened large, then the scan window — the worker window it was opened from as it was, the URL still the app\'s ' + JSON.stringify({back1, back2, back3, backEnd, url0, url1}));
   await p.evaluate(() => { if (document.getElementById('workerOverlay').classList.contains('open')) closeModal('workerOverlay'); });
+
+  // the page examples' queue on the phone (src/scan/feedback-queue.ts): IndexedDB 'scanFeedback', the old localStorage
+  // queue moved into it; a server error (5xx) keeps the batch, a refusal (4xx) drops it, so it never blocks the new ones
+  const fq = {};
+  const fx = n => ({source: 'page', doctypeModel: 'passport', doctypeFixed: 'passport', doctypeBy: 'haiku', sessionId: 'fq', n});
+  const queued = () => p.evaluate(async () => (await (await ManagerScan.hooks()).feedback.queued()).map(r => r.ex.n));
+  const addsOf = n => feedback.filter(c => c.action === 'add' && (c.examples || []).some(e => e.n === n)).length;
+  addStatus = 503;
+  fq.idb = await p.evaluate(async ([a, b]) => {
+    localStorage.setItem('scanFeedbackQueue', JSON.stringify([a]));
+    await ManagerScan.sendFeedback([b]);
+    const H = await ManagerScan.hooks();
+    const names = indexedDB.databases ? (await indexedDB.databases()).map(d => d.name) : ['scanFeedback'];
+    return {legacyGone: localStorage.getItem('scanFeedbackQueue') === null, inMemory: H.feedback.inMemory(), db: names.includes('scanFeedback')};
+  }, [fx(901), fx(902)]);
+  fq.kept503 = (await queued()).join(); fq.tried503 = addsOf(901);
+  addStatus = 400;
+  await p.evaluate(() => ManagerScan.sendFeedback());
+  fq.left400 = (await queued()).join(); fq.tried400 = addsOf(901);
+  addStatus = 200;
+  await p.evaluate(x => ManagerScan.sendFeedback([x]), fx(903));
+  fq.left200 = (await queued()).join(); fq.sent903 = addsOf(903);
+  ok(fq.idb.legacyGone && !fq.idb.inMemory && fq.idb.db && fq.kept503 === '901,902' && fq.tried503 === 1 && fq.left400 === '' && fq.tried400 === 2
+    && fq.left200 === '' && fq.sent903 === 1,
+    'site: the page examples wait in IndexedDB (the old localStorage queue moved in, its key removed); a 5xx keeps the batch, a 4xx drops it, the next examples go '
+    + JSON.stringify(fq));
   const siteLab = p.reqs.filter(u => u.includes('/scan-lab/')), siteOwn = p.reqs.filter(u => /\/scan\/(models\.json|ort(130)?\/)/.test(u));
   ok(siteLab.length === 0 && siteOwn.length > 0,
     'site: the scanner loads only its own files (/scan/) — no request to the lab\'s /scan-lab/ ' + JSON.stringify({lab: siteLab.slice(0, 5), own: [...new Set(siteOwn.map(u => u.replace(/^.*\/scan\//, '/scan/')))]}));

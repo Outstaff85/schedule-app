@@ -12,6 +12,7 @@ import { loadScript, XLSX_URL } from '@/lib/backend';
 import { isDailyPay, localYMD } from '@/lib/payroll';
 import { Figures, Section } from '@/components/shared/section';
 import { Plate } from '@/components/shared/plate';
+import { Window } from '@/components/shared/window';
 import { PagedList } from '@/components/shared/paged-list';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -20,7 +21,7 @@ import { Label } from '@/components/ui/label';
 import { Combobox } from '@/components/ui/combobox';
 import { DatePicker, MonthPicker, monthLabel, monthsBack } from '@/components/ui/date-picker';
 import { DataTable, type DataColumn } from '@/components/ui/data-table';
-import { SENT_KEY, queryClient, supplierCall, useSentHours, useSupplierData, type HoursBatch, type SupplierData, type SWorker } from './api';
+import { SENT_KEY, queryClient, supplierCall, useSentBatch, useSentHours, useSupplierData, type HoursBatch, type SupplierData, type SWorker } from './api';
 import { payRows, summaryRows, workerMonthShifts, type PayRow } from './money';
 import { parseTimesheetFile, timesheetRowIsFor } from './timesheet';
 import { getUi, setUi, useUi } from './store';
@@ -267,8 +268,12 @@ const status = () => ({
   rejected: { label: tr('Rejected'), variant: 'bad', color: 'var(--red)', icon: <IconCircleX /> },
 } as const);
 
+// The list is the newest 50 batches as summaries; a tap opens one and only then reads its rows.
+const batchTitle = (b: HoursBatch, name: string) => tr('{0} · {1} shift(s): {2}{3}', { 0: name, 1: b.count || 0, 2: b.firstDate || '', 3: (b.count || 0) > 1 ? ' – ' + (b.lastDate || '') : '' });
+
 function SentHours({ d }: { d: SupplierData }) {
   const q = useSentHours();
+  const [open, setOpen] = React.useState<HoursBatch | null>(null);
   const nameOf = (id?: string) => d.workers.find(w => w.id === id)?.name || '';
   const list: HoursBatch[] = q.data || [];
   return (
@@ -277,15 +282,34 @@ function SentHours({ d }: { d: SupplierData }) {
         {q.isError ? <div className="text-xs text-faint">{tr('Could not load')}</div>
           : !q.data ? null
           : <PagedList items={list} empty={<div className="text-xs text-faint">{tr('Nothing sent yet')}</div>} render={(b, i) => {
-            const rows = b.entries || [], all = status(), s = all[b.status || 'pending'] || all.pending;
+            const all = status(), s = all[b.status || 'pending'] || all.pending;
             const when = b.status === 'pending' || !b.status ? b.uploadedAt : b.decidedAt;
             return (
-              <Plate key={b.id || i} size="sm" color={s.color}
-                title={tr('{0} · {1} shift(s): {2}{3}', { 0: nameOf(rows[0] && rows[0].workerId), 1: rows.length, 2: (rows[0] || {}).date || '', 3: rows.length > 1 ? ' – ' + rows[rows.length - 1].date : '' })}
+              <Plate key={b.batchId || i} size="sm" color={s.color} data-batch-id={b.batchId}
+                title={batchTitle(b, nameOf(b.workerId))} onOpen={() => setOpen(b)}
                 right={<Badge variant={s.variant} className="font-sans">{s.icon}{s.label}{when ? ' · ' + new Date(when).toLocaleDateString('en-GB') : ''}</Badge>} />
             );
           }} />}
       </div>
+      <SentBatchWindow batch={open} name={open ? nameOf(open.workerId) : ''} onClose={() => setOpen(null)} />
     </Section>
+  );
+}
+
+function SentBatchWindow({ batch, name, onClose }: { batch: HoursBatch | null; name: string; onClose: () => void }) {
+  const q = useSentBatch(batch?.batchId || null);
+  const rows = q.data?.entries || [];
+  return (
+    <Window open={!!batch} onOpenChange={o => { if (!o) onClose(); }} title={batch ? batchTitle(batch, name) : ''}>
+      <div data-testid="sent-batch" className="grid gap-1 text-sm">
+        {q.isError ? <div className="text-xs text-faint">{(q.error as Error)?.message ? tr((q.error as Error).message) : tr('Could not load')}</div>
+          : !q.data ? <div className="text-xs text-faint">{tr('Loading…')}</div>
+          : <PagedList items={rows} render={(r, i) => (
+            <div key={i} data-sent-row className="flex justify-between gap-3 border-b border-border py-1.5 last:border-0">
+              <span>{r.date || ''}</span><span className="tabular-nums text-muted-foreground">{(r.inTime || '') + ' – ' + (r.outTime || '')}</span>
+            </div>
+          )} />}
+      </div>
+    </Window>
   );
 }
