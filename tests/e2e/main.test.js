@@ -1694,7 +1694,7 @@ let fsSeen = 0;
     if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
     const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
     visaCalls.push(body.action);
-    if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'YONAS', surname: 'TESFAY', passportNo: '462890479', dob: '01/02/1990', sex: 'M', expiry: '01/02/2031', nationality: 'ERI'}});
+    if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'YONAS', surname: 'TESFAY', passportNo: '462890479', dob: '01/02/1990', sex: 'M', expiry: '01/02/2031', nationality: 'ERI', mrzName: 'TESFAY<<YONAS<<<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '4628904797ERI9002010M3102013<<<<<<<<<<<<<<04'}});
     // the rescan's visa (the second read) is the paper temporary licence: not a work permit, with a birth date; the
     // fifth another person's visa (a new worker made from a visa alone), with the sex its zone gave
     const nVisa = visaCalls.filter(c => c === 'aiReadVisa').length;
@@ -1785,7 +1785,7 @@ let fsSeen = 0;
     const vdocs = (byId(wa.id).docs || []).filter(d => d.type === 'visa');
     r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the first visa a work permit (no field), the second not
     r.dobB = byId(wa.id).docDob;   // the passport's birth date kept: the licence's fills only an empty one
-    // (c) a worker whose passport is another: the visa's number differs — framed "check", a toast; the worker's kept
+    // (c) a worker whose passport is another: the visa's number differs — it replaces the worker's, framed "check", a toast (owner, 2026-12-17)
     const wc = {id: 'wvisa' + Date.now(), name: 'Other Passport', docType: 'passport', docGiven: 'OTHER', docSurname: 'PASSPORT', docId: 'X0000000', clientIds: [], schedule: []};
     workers.push(wc); render();
     openEditWorker(workers.length - 1); await T.until(() => document.querySelector('#workerModal [data-testid="worker-editor"]'), 5000);
@@ -1838,8 +1838,8 @@ let fsSeen = 0;
   ok(visa.kindsD === 'visa' && visa.formD === 'NEWVISA|ONLY|7777/12345|15/03/2028|07/08/1992|F|Maccabi' && visa.savedD
     && visa.recD === 'passport|7777/12345|15/03/2028|Maccabi|marital_single|2028-03-15' && visa.expF === '01/01/2033',
     'scan visa: a new worker from a visa alone — names, passport number as printed, birth date and sex from the visa, its valid-until date the document\'s expiry, Maccabi and single, the visa its document; a passport scanned later puts its own expiry ' + JSON.stringify(visa));
-  ok(visa.formC === 'OTHER|X0000000|check' && visa.toastC,
-    'scan visa: a visa whose passport number is not the worker\'s — the document number framed "check", a toast, the number kept ' + JSON.stringify(visa));
+  ok(visa.formC === 'OTHER|4628/90479|check' && visa.toastC,
+    'scan visa: a visa whose passport number is not the worker\'s — the visa\'s number replaces the worker\'s, framed "check", a toast ' + JSON.stringify(visa));
   // the training (docs/scan.md → Training examples): every visa page's example carries its copy (KEEP_ALL — not one in
   // five), Haiku's untouched Visa too; the full documents carry the visa's read, each page's read and what its
   // document was saved with — the passport's with its pages, the visa alone's with the visa's only
@@ -5063,7 +5063,7 @@ let fsSeen = 0;
       if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
       const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
       sAi.push(body.action);
-      if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'SUPVISA', surname: 'PERSON', passportNo: '55512345', dob: '03/04/1990', sex: 'M', expiry: '01/02/2031'}});
+      if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'SUPVISA', surname: 'PERSON', passportNo: '55512345', dob: '03/04/1990', sex: 'M', expiry: '01/02/2031', mrzName: 'PERSON<<SUPVISA<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '55512345<0ERI9004031M3102013<<<<<<<<<<<<<<04'}});
       if (body.action === 'aiReadVisa') return json({ok: true, parsed: {type: 'visa', given: 'SUPVISA', surname: 'PERSON', passportNo: '555/12345', validUntil: until, workAllowed: true}});
       if (body.action === 'aiDetectAlign') return json({ok: true, align: {kind: 'passport', rotate: 0}});
       if (body.action === 'aiVerifyFields') return json({ok: true, values: {}});

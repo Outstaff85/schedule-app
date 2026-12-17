@@ -238,7 +238,7 @@ const visaRun = async (pages, docOf) => {
   return { res, calls, ms: Date.now() - t0 };
 };
 const VISA_READ = { type: 'visa', given: 'SAMPLE', surname: 'TESFAY', passportNo: '1234/56789', visaNo: '123-4567890-12', visaType: 'Temp Working Permit', validUntil: '30/12/2027' };
-const PASS_READ = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '123456789', dob: '01/02/1990', expiry: '01/02/2030' };
+const PASS_READ = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '123456789', dob: '01/02/1990', expiry: '01/02/2030', mrzName: 'TESFAY<<SAMPLE<<<<<<<<<<<<<<<<<<<<<<<<', mrzLine2: '1234567897ERI9002010M3002016<<<<<<<<<<<<<<04' };
 await run('visa: with a passport, read beside it — the passport the primary, the visa its own, no ספח read', async () => {
   const { res, calls, ms } = await visaRun([{ b64: 'P', kind: 'passport' }, { b64: 'V', kind: 'visa', visa: VISA_READ }], () => PASS_READ);
   assert.ok(ms < 1500, 'the visa\'s read started beside the passport\'s, not after it: ' + ms + ' ms');
@@ -267,14 +267,43 @@ await run('visa: a page taken for a passport that the full read calls a visa is 
   assert.equal(res.visa.passportNo, '1234/56789');
   assert.equal(count(calls).aiReadVisa, 1);
 });
+await run('visa: a printed visa the full read calls a passport — a slashed number, no zone — is read as a visa', async () => {
+  const asPassport = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '628/90479', expiry: '02/05/2027' };
+  const { res, calls } = await visaRun([{ b64: 'V', kind: 'passport', visa: VISA_READ }], () => asPassport);
+  assert.equal(res.record, null, 'no passport record: the worker\'s number is not written over');
+  assert.equal(res.pages.map(p => p.kind).join(), 'visa');
+  assert.equal(count(calls).aiReadVisa, 1);
+  // a real passport — its zone read, or a number with no slash — stays a passport
+  assert.equal(SP.visaLike({ type: 'passport', passportNo: '628/90479', mrzLine2: 'X1234567<8ERI9001017M2705021<<<<<<<<<<<<<<04' }), false);
+  assert.equal(SP.visaLike({ type: 'passport', passportNo: 'EP1234567' }), false);
+  assert.equal(SP.visaLike({ type: 'visa' }), true);
+});
+await run('visa: a printed visa read as a passport with no slash and no zone — the visa\'s read decides', async () => {
+  const asPassport = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '462890479', expiry: '02/05/2027' };
+  let { res, calls } = await visaRun([{ b64: 'V', kind: 'passport', visa: VISA_READ }], () => asPassport);
+  assert.equal(res.record, null, 'the visa\'s read found a visa: no passport record');
+  assert.equal(res.pages.map(p => p.kind).join(), 'visa');
+  assert.equal(res.visa.visaNo, '123-4567890-12');
+  assert.equal(count(calls).aiReadVisa, 1);
+  // a real passport whose zone the read missed: the visa's read finds no visa — it stays the passport
+  ({ res } = await visaRun([{ b64: 'P', kind: 'passport', visa: { type: 'visa' } }], () => asPassport));
+  assert.equal(res.record && res.record.type, 'passport');
+  assert.equal(res.visa, null);
+  // a passport with its zone read: never sent to the visa's read
+  ({ res, calls } = await visaRun([{ b64: 'P', kind: 'passport', visa: VISA_READ }], () => ({ ...asPassport, mrzLine2: 'X1234567<8ERI9001017M2705021<<<<<<<<<<<<<<04' })));
+  assert.equal(res.record.type, 'passport');
+  assert.equal(count(calls).aiReadVisa || 0, 0);
+  assert.equal(SP.visaFound({ validUntil: '02/05/2027', visaType: 'Temp Working Permit' }), true);
+  assert.equal(SP.visaFound({ validUntil: '02/05/2027' }), false);
+});
 await run('visa: into the worker window — names only where empty, the passport number compared as letters and digits', () => {
   const plain = v => JSON.parse(JSON.stringify(v));
   // the same number written with a slash: no mark; empty names filled, a name kept
   let r = plain(SP.visaWorkerFields({ docType: 'passport', docId: '462890479', docGiven: 'YONAS', docSurname: '' }, { given: 'SAMPLE', surname: 'TESFAY', passportNo: '4628/90479' }));
   assert.deepEqual(r, { fields: { docSurname: 'TESFAY' }, mismatch: null, notWorkPermit: false });
-  // another number: the document number framed "check", the worker's number kept
+  // another number: the visa's replaces the worker's (a newer visa may name a new passport — owner, 2026-12-17), framed "check"
   r = plain(SP.visaWorkerFields({ docType: 'passport', docId: 'X0000000', __scanCheck: ['docDob'] }, { passportNo: '4628/90479' }));
-  assert.deepEqual(r, { fields: { __scanCheck: ['docDob', 'docId'] }, mismatch: { visa: '4628/90479', worker: 'X0000000' }, notWorkPermit: false });
+  assert.deepEqual(r, { fields: { docId: '4628/90479', __scanCheck: ['docDob', 'docId'] }, mismatch: { visa: '4628/90479', worker: 'X0000000' }, notWorkPermit: false });
   // no number yet: the visa's as printed, as a passport; an Israeli ID's number is never compared
   assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '' }, { passportNo: '4628/90479' })), { fields: { docId: '4628/90479', docType: 'passport' }, mismatch: null, notWorkPermit: false });
   // a new worker from a visa alone (owner, 2026-12-17): its names, number as printed, birth date, the zone's sex and

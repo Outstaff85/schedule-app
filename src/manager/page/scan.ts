@@ -95,7 +95,7 @@ export function openWorkerModalFromScan(p?: any,reads?: any[],visa?: any){
     applyWorkerDraft(); // a rescan started from the open window
     // the mismatch first (it asks for a check), then a document that is no work permit — each its own toast
     const notes: string[]=[];
-    if(v.mismatch) notes.push(tr("The visa's passport number ({0}) is not the worker's passport ({1}) — check it",{0:v.mismatch.visa,1:v.mismatch.worker}));
+    if(v.mismatch) notes.push(tr("The visa's passport number ({0}) replaced the worker's ({1}) — check it",{0:v.mismatch.visa,1:v.mismatch.worker}));
     if(v.notWorkPermit) notes.push(tr('This document is not a work permit'));
     if(notes.length) showToast(notes.join(' · '),6000);
     void autoFindMissingScanFields();
