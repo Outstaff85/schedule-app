@@ -716,6 +716,101 @@ def test_a_signature_kept_before_the_language_stays_on_b1():
     assert seen[-1]["builder"] == "b1"
 
 
+# ---- the worker's visa, attached to Form 101 (builder b5 on; docs/contracts.md → Signing) ----
+
+VISA_OLD, VISA_NEW = "tenants/t1/workers/w1/docs/1-visa.pdf", "tenants/t1/workers/w1/docs/2-visa.pdf"
+
+
+def _visa_pdf(text):
+    d = pymupdf.open()
+    d.new_page().insert_text((50, 50), text)
+    return d.tobytes()
+
+
+def _with_visa(db, bucket):
+    w = db.data[("tenants", "t1", "workers", "w1")]
+    w["docs"] = [{"id": "v1", "type": "visa", "fileId": VISA_OLD, "uploadedAt": "2026-01-01T00:00:00Z"},
+                 {"id": "v2", "type": "visa", "fileId": VISA_NEW, "uploadedAt": "2026-06-01T00:00:00Z"},
+                 {"id": "x", "type": "visa", "fileId": "tenants/t1/workers/w2/docs/9-visa.pdf", "uploadedAt": "2026-06-01T00:00:00Z"},
+                 {"id": "p", "type": "work_permit", "fileId": "tenants/t1/workers/w1/docs/3-permit.pdf", "uploadedAt": "2026-07-01T00:00:00Z"}]
+    bucket.store.update({VISA_OLD: _visa_pdf("OLD VISA"), VISA_NEW: _visa_pdf("NEW VISA"),
+                         "tenants/t1/workers/w2/docs/9-visa.pdf": _visa_pdf("ANOTHER WORKER"),
+                         "tenants/t1/workers/w1/docs/3-permit.pdf": _visa_pdf("PERMIT")})
+    return w
+
+
+def _visas(p):
+    return [base64.b64decode(e["b64"]) for e in p.get("extraPages") or [] if e.get("kind") == "visa"]
+
+
+def test_only_the_latest_visa_upload_is_the_current_one():
+    w = {"docs": [{"type": "visa", "fileId": "a", "uploadedAt": "2026-01-01"}, {"type": "visa", "fileId": "b", "uploadedAt": "2026-02-01"},
+                  {"type": "visa", "fileId": "c", "uploadedAt": "2026-02-01"}, {"type": "work_permit", "fileId": "d", "uploadedAt": "2026-03-01"},
+                  {"type": "visa", "fileId": "e", "uploadedAt": ""}, "junk"]}
+    assert [d["fileId"] for d in signing.current_visa(w)] == ["b", "c"]  # uploaded together: both; the older ones replaced
+    w["docs"].append({"type": "visa", "uploadedAt": "2026-04-01"})  # the newest with no file (as currentDocs): nothing current to attach
+    assert signing.current_visa(w) == []
+    assert signing.current_visa({}) == [] and signing.current_visa({"docs": [{"type": "other", "fileId": "x"}]}) == []
+
+
+def test_the_visa_is_shown_frozen_at_the_signature_and_built_after_the_pages():
+    db, bucket, t = _setup()
+    _with_visa(db, bucket)
+    _send(db, bucket, OWNER, t)
+    seen = []
+    build = _seen(seen)
+    assert _view(db, bucket, build, "en")["ok"]
+    # the current visa (the newest upload, the worker's own folder only), after the scanned pages
+    assert [e.get("kind") for e in seen[-1]["extraPages"]] == ["id_front", "visa"] and _visas(seen[-1]) == [bucket.store[VISA_NEW]]
+    assert signing.run_worker(db, bucket, {"action": "sign", "token": "tok-avi", "signaturePng": SIG, "lang": "en"}, build, finder=finder(db))["ok"]
+    r = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
+    assert r["frozen"]["visa"] == [{"fileId": VISA_NEW, "sha256": signing._sha(bucket.store[VISA_NEW])}] and r["frozen"]["builder"] == NOW
+    # a newer visa uploaded after the signature changes nothing of what is built
+    w = db.data[("tenants", "t1", "workers", "w1")]
+    bucket.store["tenants/t1/workers/w1/docs/4-visa.pdf"] = _visa_pdf("NEWER")
+    w["docs"].append({"id": "v3", "type": "visa", "fileId": "tenants/t1/workers/w1/docs/4-visa.pdf", "uploadedAt": "2026-09-01"})
+    assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": "form101"}, build, finder=finder(db))["part"]
+    assert _visas(seen[-1]) == [bucket.store[VISA_NEW]] and r["parts"]["form101"]["builder"] == NOW
+
+
+def test_a_frozen_visa_changed_after_the_signature_is_not_built():
+    db, bucket, t = _setup()
+    _with_visa(db, bucket)
+    _send(db, bucket, OWNER, t)
+    assert signing.run_worker(db, bucket, {"action": "sign", "token": "tok-avi", "signaturePng": SIG, "lang": "he"}, build101, finder=finder(db))["ok"]
+    bucket.store[VISA_NEW] = _visa_pdf("CHANGED")
+    assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": "form101"}, build101, finder=finder(db)) == {"error": signing.E_NOT_BUILT}
+
+
+def test_no_visa_no_visa_page_and_a_damaged_one_never_stops_the_signing():
+    db, bucket, t = _setup()
+    _send(db, bucket, OWNER, t)
+    seen = []
+    assert _view(db, bucket, _seen(seen), "en")["ok"] and _visas(seen[-1]) == []
+    w = _with_visa(db, bucket)
+    bucket.store[VISA_NEW] = b"%PDF-1.4 broken"
+    assert _view(db, bucket, _seen(seen), "en")["ok"] and _visas(seen[-1]) == []  # left out, not a refusal
+    assert signing.run_worker(db, bucket, {"action": "sign", "token": "tok-avi", "signaturePng": SIG, "lang": "en"}, _seen(seen), finder=finder(db))["ok"]
+    r = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
+    assert r["frozen"]["visa"] == [] and w["docs"]
+
+
+def test_a_signature_frozen_before_the_visa_is_built_without_it():
+    # a request signed on b4 (no `visa` in what it froze), or on b1 (no language): its Form 101 never takes the visa
+    for builder, lang in (("b4", "he"), ("b1", None)):
+        db, bucket, t = _setup()
+        _with_visa(db, bucket)
+        _send(db, bucket, OWNER, t)
+        assert signing.run_worker(db, bucket, dict({"action": "sign", "token": "tok-avi", "signaturePng": SIG}, **({"lang": lang} if lang else {})),
+                                  build101, finder=finder(db))["ok"]
+        r = next(v for k, v in db.data.items() if k[:3] == ("tenants", "t1", "signRequests"))
+        r["frozen"].pop("visa", None)
+        r["frozen"]["builder"] = builder
+        seen = []
+        assert signing.run_worker(db, bucket, {"action": "build", "token": "tok-avi", "which": "form101"}, _seen(seen), finder=finder(db))["part"]
+        assert _visas(seen[-1]) == [] and seen[-1]["builder"] == builder
+
+
 def test_the_values_sent_cannot_choose_a_builder():
     assert signing._clean_form101({"given": "Avi", "sheetLang": "he", "builder": "b1"}) == {"given": "Avi"}
 

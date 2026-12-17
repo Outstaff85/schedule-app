@@ -1,6 +1,6 @@
 """The worker's documents built on request (functions/workerdocs.py, the `worker_docs` function; docs/workers.md →
 Download data; docs/documents-plan.md → S2): who may ask (the rights matrix), every subset of the picker in its order,
-one A4 ID sheet with the photos once, a legacy signed Form 101 served whole, no pay without the right, a preview with
+one A4 ID sheet with the photos once, the worker's newest visa attached after the scans and never repeated, a legacy signed Form 101 served whole, no pay without the right, a preview with
 no mark and never a signing's signature, no file outside the worker's folder, the size cap — and the old device's
 `signing.bundle`, put together by the same code. On the in-memory stand-ins for Firestore and Storage."""
 
@@ -69,14 +69,14 @@ def setup(**over):
                        {"fileId": P + "pages/1-0-id_front.jpg", "kind": "id_front", "primary": True},
                        {"fileId": P + "pages/1-1-id_back.jpg", "kind": "id_back"},
                        {"fileId": P + "pages/1-3-other.jpg", "kind": "other"}],
-         "docs": [{"id": "d1", "type": "visa", "fileId": P + "docs/1-visa.pdf"},
+         "docs": [{"id": "d1", "type": "work_permit", "fileId": P + "docs/1-permit.pdf"},
                   {"id": "d2", "type": "contract", "fileId": P + "docs/2-c.pdf"}]}
     w.update(over)
     t.collection("workers").document("w1").set(w)
     t.collection("workers").document("w2").set({"name": "Dana", "hrId": "other"})
     bucket.store.update({P + "pages/1-0-id_front.jpg": CARD, P + "pages/1-1-id_back.jpg": jpeg(856, 540, "yellow"),
                          P + "pages/1-2-sefach.jpg": SEFACH, P + "pages/1-3-other.jpg": OTHER,
-                         P + "docs/1-visa.pdf": one_page("VISA"), P + "docs/2-c.pdf": one_page("CONTRACT"),
+                         P + "docs/1-permit.pdf": one_page("PERMIT"), P + "docs/1-visa.pdf": one_page("VISA"), P + "docs/2-c.pdf": one_page("CONTRACT"),
                          "tenants/t1/workers/w2/docs/x.pdf": one_page("OTHER WORKER"), "tenants/t2/workers/w1/docs/x.pdf": one_page("OTHER FIRM")})
     return db, bucket
 
@@ -133,7 +133,7 @@ def test_every_subset_in_order_with_its_pages():
             texts, _ = text(out)
             assert "Avi Cohen" in texts[0] and "55" not in texts[0]  # the summary first, never pay
     texts, _ = text(call(db, bucket, OWNER, ALL))
-    assert "F101 Avi" in texts[1] and "CONTRACT" in texts[3] and "VISA" in texts[6]
+    assert "F101 Avi" in texts[1] and "CONTRACT" in texts[3] and "PERMIT" in texts[6]
 
 
 def _placements(doc):
@@ -277,7 +277,7 @@ def test_a_path_outside_the_worker_is_not_read():
     db, bucket = setup(docs=[{"id": "a", "type": "visa", "fileId": "tenants/t1/workers/w2/docs/x.pdf"},
                              {"id": "b", "type": "other", "fileId": "tenants/t2/workers/w1/docs/x.pdf"},
                              {"id": "c", "type": "other", "fileId": P + "../w2/docs/x.pdf"},
-                             {"id": "d", "type": "visa", "fileId": P + "docs/1-visa.pdf"}],
+                             {"id": "d", "type": "work_permit", "fileId": P + "docs/1-permit.pdf"}],
                        scanPages=[{"fileId": "tenants/t1/workers/w2/pages/x.jpg", "kind": "id_front", "primary": True}])
     bucket.store["tenants/t1/workers/w2/pages/x.jpg"] = CARD
     out = call(db, bucket, OWNER, {"docs": True, "scans": True})
@@ -367,7 +367,7 @@ def test_the_preview_s_attached_sheet_follows_the_language():
 
 def test_another_document_s_caption_stays_hebrew():
     db, bucket = setup()
-    bucket.store[P + "docs/1-visa.pdf"] = OTHER  # a picture among the documents: a page of its own, captioned
+    bucket.store[P + "docs/1-permit.pdf"] = OTHER  # a picture among the documents: a page of its own, captioned
     pages = _sheet_text(call(db, bucket, OWNER, {"docs": True}, lang="en"))
     assert any("\u0590" <= c <= "\u05ff" for c in "".join(pages[1:]))
 
@@ -474,3 +474,104 @@ def test_download_data_is_named_as_form_101():
     assert workerdocs.file_name(w, 'אודינסון בע"מ') == "TORNIKE BUZALADZE - AB12345 - אודינסון בע״מ.pdf"
     assert workerdocs.file_name({"name": "Avi / Cohen"}, "") == "Avi Cohen.pdf"   # an empty part left out
     assert workerdocs.file_name({}, "Firm") == "worker - Firm.pdf"
+
+
+# ---- the worker's visa among Form 101's attached pages (owner, 2026-12-17) ----
+
+VISAS = [{"id": "v1", "type": "visa", "fileId": P + "docs/1-visa.pdf", "uploadedAt": "2026-01-01T00:00:00Z"},
+         {"id": "v2", "type": "visa", "fileId": P + "docs/5-visa.pdf", "uploadedAt": "2026-06-01T00:00:00Z"}]
+
+
+def _with_visa(**over):
+    db, bucket = setup(docs=VISAS + [{"id": "d2", "type": "contract", "fileId": P + "docs/2-c.pdf"}], **over)
+    bucket.store[P + "docs/5-visa.pdf"] = one_page("NEW VISA")
+    return db, bucket
+
+
+def _visa_pages(texts):
+    return [i for i, t in enumerate(texts) if "Visa" in t or "ויזה" in t or "הזיו" in t]
+
+
+def test_the_preview_attaches_the_newest_visa_after_the_scans_with_its_caption():
+    for lang, word in (("en", "Visa"), ("he", "ויזה"), ("ru", "Visa")):
+        db, bucket = _with_visa()
+        out = call(db, bucket, OWNER, action="form101", lang=lang)
+        texts, doc = text(out)
+        # the two form pages, the ID sheet, the other page, then the visa — the newest upload only, drawn as a picture
+        assert doc.page_count == 5 and out["parts"] == ["form101-preview"] and out["dropped"] == 0
+        assert _visa_pages(texts) == [4] and (word in texts[4] or word[::-1] in texts[4]) and len(doc[4].get_images()) == 1
+        assert not any("OLD" in t or "VISA" in t for t in texts)  # a picture of the page, not its text; the old one not at all
+    # the same Form 101 without a visa: as before
+    db, bucket = setup(docs=[])
+    texts, doc = text(call(db, bucket, OWNER, action="form101", lang="en"))
+    assert doc.page_count == 4 and _visa_pages(texts) == []
+
+
+def test_only_the_newest_visa_upload_is_attached():
+    db, bucket = _with_visa()
+    seen = []
+    real = idsheet.add_visa
+
+    def spy(doc, data, writer, lang="en"):
+        seen.append(data)
+        return real(doc, data, writer, lang)
+
+    idsheet.add_visa, before = spy, idsheet.add_visa
+    try:
+        call(db, bucket, OWNER, action="form101")
+    finally:
+        idsheet.add_visa = before
+    assert seen == [bucket.store[P + "docs/5-visa.pdf"]]
+
+
+def test_a_visa_picture_and_a_visa_alone_are_attached_too():
+    db, bucket = setup(scanPages=[], docs=[{"id": "v", "type": "visa", "fileId": P + "docs/v.jpg", "uploadedAt": "2026-02-01"}])
+    bucket.store[P + "docs/v.jpg"] = PASSPORT
+    texts, doc = text(call(db, bucket, OWNER, action="form101", lang="en"))
+    assert doc.page_count == 3 and _visa_pages(texts) == [2] and len(_placements(doc)) == 1
+
+
+def test_download_data_carries_the_visa_once():
+    db, bucket = _with_visa()
+    # the scans and the documents: the visa after the ID sheet, never again among the documents
+    out = call(db, bucket, OWNER, {"form101": True, "scans": True, "docs": True})
+    texts, _ = text(out)
+    assert out["parts"] == ["summary", "form101-preview", "id-sheet,scan,visa", "doc"] and len(_visa_pages(texts[1:])) == 1
+    assert "ויזה" in texts[0] or "הזיו" in texts[0]  # the summary's list names it
+    # Form 101 alone with the documents: in the preview, not repeated
+    out = call(db, bucket, OWNER, {"form101": True, "docs": True})
+    texts, _ = text(out)
+    assert out["parts"] == ["summary", "form101-preview", "doc"] and len(_visa_pages(texts[1:])) == 1
+    # the documents alone: the visa there, as a document (the older one too, as before)
+    out = call(db, bucket, OWNER, {"docs": True})
+    texts, _ = text(out)
+    assert out["parts"] == ["summary", "doc", "doc"] and any("NEW VISA" in t for t in texts)
+
+
+def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa_is_not_repeated():
+    stored = pymupdf.open()
+    stored.new_page().insert_text((50, 50), "STORED101")
+    # signed before the visa was attached: the stored copy whole, unchanged; the visa stays among the documents
+    db, bucket = _with_visa(signedAt="2026-09-01T10:00:00Z", docFileId=P + "form101/1-signed.pdf")
+    bucket.store[P + "form101/1-signed.pdf"] = stored.tobytes()
+    out = call(db, bucket, OWNER, {"form101": True, "scans": True, "docs": True})
+    texts, doc = text(out)
+    assert out["parts"] == ["summary", "form101-signed", "doc", "doc"] and "STORED101" in texts[1] and any("NEW VISA" in t for t in texts)
+    # a signing that froze the visa (b5): its Form 101 holds it, so the documents do not repeat it
+    db, bucket = _with_visa()
+    bucket.store[P + "form101/2-signed.pdf"] = stored.tobytes()
+    db.collection("tenants").document("t1").collection("signRequests").document("r1").set(
+        {"workerId": "w1", "status": "signed", "signedAtIso": "2026-09-02", "parts": {"form101": {"path": P + "form101/2-signed.pdf"}},
+         "frozen": {"visa": [{"fileId": P + "docs/5-visa.pdf", "sha256": "x"}]}})
+    out = call(db, bucket, OWNER, {"form101": True, "docs": True})
+    texts, _ = text(out)
+    assert out["parts"] == ["summary", "form101-stored", "doc"] and not any("NEW VISA" in t for t in texts) and "STORED101" in texts[1]
+
+
+def test_who_sees_the_visa_is_who_sees_the_worker():
+    db, bucket = _with_visa()
+    assert call(db, bucket, HR_OWN, action="form101")["pages"] == 5
+    db, bucket = _with_visa(hrId="someone-else")
+    assert call(db, bucket, HR_OWN, action="form101")["status"] == 404
+    assert call(db, bucket, OTHER_FIRM, action="form101")["status"] == 404
+    assert call(db, bucket, STAFF_NONE, action="form101")["status"] == 403

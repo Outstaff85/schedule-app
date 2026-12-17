@@ -24,7 +24,7 @@ if str(FN) not in sys.path:
     sys.path.append(str(FN))
 
 import builders  # noqa: E402
-from builders import contract_b1, form101_b1, form101_b2, form101_b3, form101_b4, manifest, selftest, sheets_b1, sheets_b2, sheets_b3  # noqa: E402
+from builders import contract_b1, form101_b1, form101_b2, form101_b3, form101_b4, form101_b5, manifest, selftest, sheets_b1, sheets_b2, sheets_b3, sheets_b4  # noqa: E402
 import idsheet  # noqa: E402
 
 sys.path.append(str(ROOT / "scripts"))
@@ -32,7 +32,8 @@ import builder_selfcheck  # noqa: E402
 
 GOLDEN = json.loads((ROOT / "tests" / "auth" / "builder_golden.json").read_text(encoding="utf-8"))
 FROZEN = {"b1": ("form101_b1.py", "contract_b1.py", "sheets_b1.py"), "b2": ("form101_b2.py", "contract_b1.py", "sheets_b2.py"),
-          "b3": ("form101_b3.py", "contract_b1.py", "sheets_b3.py"), "b4": ("form101_b4.py", "contract_b1.py", "sheets_b3.py")}
+          "b3": ("form101_b3.py", "contract_b1.py", "sheets_b3.py"), "b4": ("form101_b4.py", "contract_b1.py", "sheets_b3.py"),
+          "b5": ("form101_b5.py", "contract_b1.py", "sheets_b4.py")}
 ID_JPEG, TALL = base64.b64decode(selftest.ID_JPEG), base64.b64decode(selftest.TALL_JPEG)
 PNG = base64.b64decode(selftest.SIGNATURE_PNG)
 SHA = hashlib.sha256(b"a manifest").hexdigest()
@@ -441,18 +442,22 @@ def test_a_payload_names_its_builder_and_the_name_changes_no_byte():
     assert builders.build_form101(dict(p, sheetLang="en", builder="b2"))[0] == form101_b2.build_form101_pdf(dict(p, sheetLang="en"))[0]
     assert builders.build_form101(dict(p, sheetLang="en", builder="b3"))[0] == form101_b3.build_form101_pdf(dict(p, sheetLang="en"))[0]
     assert builders.build_form101(dict(p, sheetLang="en", builder="b4"))[0] == form101_b4.build_form101_pdf(dict(p, sheetLang="en"))[0]
-    assert builders.build_form101(dict(p, sheetLang="en"))[0] == form101_b4.build_form101_pdf(dict(p, sheetLang="en"))[0]  # none named: the current one
+    assert builders.build_form101(dict(p, sheetLang="en", builder="b5"))[0] == form101_b5.build_form101_pdf(dict(p, sheetLang="en"))[0]
+    assert builders.build_form101(dict(p, sheetLang="en"))[0] == form101_b5.build_form101_pdf(dict(p, sheetLang="en"))[0]  # none named: the current one
 
 
 def test_the_sheet_s_words_are_the_dictionary_s():
     he = json.loads((ROOT / "i18n" / "he.json").read_text(encoding="utf-8"))
-    assert sheets_b2.CAPTIONS == idsheet.CAPTIONS == sheets_b3.CAPTIONS
-    for key, english in sheets_b2.CAPTIONS["en"].items():
-        assert he[english] == sheets_b2.CAPTIONS["he"][key], english
+    assert sheets_b2.CAPTIONS == sheets_b3.CAPTIONS
+    assert idsheet.CAPTIONS == sheets_b4.CAPTIONS  # b4's sheet: b3's words and the visa's (owner, 2026-12-17)
+    for lang in ("en", "he"):
+        assert sheets_b4.CAPTIONS[lang] == dict(sheets_b3.CAPTIONS[lang], visa=sheets_b4.CAPTIONS[lang]["visa"])
+    for key, english in sheets_b4.CAPTIONS["en"].items():
+        assert he[english] == sheets_b4.CAPTIONS["he"][key], english
 
 
 def test_russian_lives_only_in_its_dictionary():
-    for path in (FN / "idsheet.py", FN / "builders" / "sheets_b2.py", FN / "builders" / "sheets_b3.py"):
+    for path in (FN / "idsheet.py", FN / "builders" / "sheets_b2.py", FN / "builders" / "sheets_b3.py", FN / "builders" / "sheets_b4.py"):
         assert not any("\u0400" <= c <= "\u04ff" for c in path.read_text(encoding="utf-8"))
 
 
@@ -512,3 +517,62 @@ def test_b4_fills_the_template_v3_and_changes_only_the_form():
     assert set(b4) == set(b3)
     assert {k: b4[k] for k in b3 if not k.startswith("form101")} == {k: v for k, v in b3.items() if not k.startswith("form101")}
     assert builders.BUILDERS["b4"]["contract"] is contract_b1.fill and builders.BUILDERS["b4"]["sheet"] is sheets_b3.sheet_pdf
+
+
+# ---- the worker's visa attached after the pages (builder b5, owner 2026-12-17) ----
+def _visa_entry(data):
+    return {"b64": base64.b64encode(data).decode(), "kind": "visa"}
+
+
+def test_b5_attaches_the_visa_after_every_page_captioned_in_the_sheet_s_language():
+    visa = selftest.visa_pdf()
+    two_pages = pymupdf.open(stream=visa, filetype="pdf")
+    two_pages.insert_pdf(pymupdf.open(stream=visa, filetype="pdf"))
+    for lang, word in (("en", "Visa"), ("he", "ויזה"), (None, "Visa")):
+        p = dict(selftest.FORM, signaturePngBase64=selftest.SIGNATURE_PNG, extraPages=_kinds(("id_front", ID_JPEG), ("other", TALL))
+                 + [_visa_entry(two_pages.tobytes())], **({"sheetLang": lang} if lang else {}))
+        d = _doc(form101_b5.build_form101_pdf(p, strict=True, manifest_sha256=SHA)[0])
+        # the two form pages, the ID sheet, the other page, then the visa's two pages, each on an A4 with its caption
+        assert d.page_count == 6
+        for i in (4, 5):
+            t = d[i].get_text()
+            assert (word in t or word[::-1] in t) and len(d[i].get_images()) == 1 and d[i].rect.width == 595
+        assert not any(word in d[i].get_text() or word[::-1] in d[i].get_text() for i in range(4))
+    # a visa that is a picture: one page; the form's own two pages are b4's
+    p = dict(selftest.PASSPORT, sheetLang="en", extraPages=_kinds(("passport", TALL)) + [_visa_entry(ID_JPEG)])
+    d = _doc(form101_b5.build_form101_pdf(p, strict=True)[0])
+    assert d.page_count == 4 and "Visa" in d[3].get_text()
+    b4 = _doc(form101_b4.build_form101_pdf(dict(p, extraPages=_kinds(("passport", TALL))))[0])
+    assert [d[i].get_pixmap(dpi=60, alpha=False).samples for i in (0, 1)] == [b4[i].get_pixmap(dpi=60, alpha=False).samples for i in (0, 1)]
+
+
+def test_b5_without_a_visa_is_b4_to_the_byte():
+    b4, b5 = selftest.run("b4"), selftest.run("b5")
+    assert all(b5[k] == b4[k] for k in b4)
+    assert set(b5) - set(b4) == {"form101_visa", "form101_visa_he_passport", "form101_visa_positional", "sheet_visa"}
+
+
+def test_a_damaged_visa_stops_a_strict_build_and_is_counted_in_a_lenient_one():
+    p = dict(selftest.FORM, signaturePngBase64=selftest.SIGNATURE_PNG, sheetLang="en", extraPages=_kinds(("id_front", ID_JPEG)) + [_visa_entry(b"%PDF-1.4 broken")])
+    with pytest.raises(form101_b5.NotPlaced):
+        form101_b5.build_form101_pdf(p, strict=True)
+    report = {}
+    assert _doc(form101_b5.build_form101_pdf(p, report=report)[0]).page_count == 3 and report["dropped"] == 1
+
+
+def test_a_version_before_the_visa_is_never_given_one():
+    p = dict(selftest.FORM, sheetLang="en", extraPages=_kinds(("id_front", ID_JPEG)) + [_visa_entry(selftest.visa_pdf())])
+    for version in ("b1", "b2", "b3", "b4"):
+        assert not builders.takes_visa(version)
+        got = builders.build_form101(dict(p, builder=version), strict=True)[0]
+        want = builders.BUILDERS[version]["form101"](dict(p, extraPages=_kinds(("id_front", ID_JPEG))), strict=True)[0]
+        assert got == want
+    assert builders.takes_visa("b5") and builders.takes_visa(builders.BUILDER_VERSION)
+
+
+def test_the_live_sheet_attaches_the_visa_as_b5_does():
+    out = pymupdf.open()
+    labels, keys, dropped = idsheet.add_scans(out, [{"kind": "visa", "data": selftest.visa_pdf()}, {"kind": "id_front", "data": ID_JPEG}],
+                                              False, FN / "assets" / "heebo-hebrew.ttf", "en")
+    assert keys == ["id-sheet", "visa"] and labels[-1] == "ויזה" and dropped == 0 and "Visa" in out[1].get_text()
+    assert idsheet.add_scans(pymupdf.open(), [{"kind": "visa", "data": b"%PDF broken"}], False, FN / "assets" / "heebo-hebrew.ttf")[2] == 1

@@ -106,7 +106,8 @@ type DocNote = {doc: Rec; level: 'error' | 'warn'; date: Date; text: string};
 /** The worker's documents that count for expiry: of a contract, a visa or a work permit only the latest upload
  * (the files uploaded together share their time) — a new one replaces the old, so the old one's date no longer
  * warns; every "other" document counts. (A contract has no expiry — its date starts the contract term,
- * workerExpiryStatus — so workerDocExpiries leaves contracts out.) */
+ * workerExpiryStatus — so workerDocExpiries leaves contracts out.) The server's copy of the rule for the visa attached
+ * to Form 101 is `current_visa` in functions/signing.py (kept equal by hand). */
 export function currentDocs(w: Rec): Rec[] {
   const docs = (w.docs || []) as Rec[], latest: Record<string, string> = {};
   for (const d of docs) if (d.type !== 'other') { const at = String(d.uploadedAt || ''); if (!(d.type in latest) || at > latest[d.type]) latest[d.type] = at; }

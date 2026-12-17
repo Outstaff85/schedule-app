@@ -373,6 +373,35 @@ def screen_bars(busy):
     return (t, b) if 1 - busy[t:b].mean() >= SHOT_WHITE else None
 
 
+SHEET_WHITE, SHEET_W, SHEET_H, SHEET_FILL, SHEET_OUT, SHEET_REST = 246, 0.7, 0.25, 0.5, 0.25, 0.03   # pictures.ts screenSheet
+
+
+def screen_sheet(small, t, b):
+    """The document's white sheet on a screenshot (owner, 2026-12-17: a printed visa on a chat's light-grey
+    background came out with the chat's grey date strip and an empty light area above it): inside the content rows
+    [t, b), the largest 4-connected piece of near-white (every channel >= SHEET_WHITE) whose box is at least SHEET_W
+    of the width and SHEET_H of the content's height, mostly near-white inside (>= SHEET_FILL), and clearly brighter
+    than what lies around it (at most SHEET_OUT of the content outside the box near-white, at least SHEET_REST of
+    the content outside it) -> its box (x0, y0, x1, y1) in the small picture's pixels; else None (the content all
+    white, or the document no lighter than its background). The phone's copy: src/scan/engine/pictures.ts
+    screenSheet."""
+    white = (small[t:b].min(axis=2) >= SHEET_WHITE).astype(np.uint8)
+    h, w = white.shape
+    if h <= 0 or w <= 0 or not white.any():
+        return None
+    n_lab, _, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=4)
+    k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    x0, y0 = int(stats[k, cv2.CC_STAT_LEFT]), int(stats[k, cv2.CC_STAT_TOP])
+    bw, bh = int(stats[k, cv2.CC_STAT_WIDTH]), int(stats[k, cv2.CC_STAT_HEIGHT])
+    if bw < SHEET_W * w or bh < SHEET_H * h:
+        return None
+    inside, total, n = int(white[y0:y0 + bh, x0:x0 + bw].sum()), int(white.sum()), w * h
+    rest = n - bw * bh
+    if inside / (bw * bh) < SHEET_FILL or rest < SHEET_REST * n or (total - inside) / rest > SHEET_OUT:
+        return None
+    return (x0, y0 + t, x0 + bw, y0 + bh + t)
+
+
 def photos_on_page(img):
     """The photos and printed documents on a white page as boxes (x0, y0, x1, y1) in pixels,
     in reading order: every band of rows where most of the page is not white, at least 12 %
@@ -381,13 +410,16 @@ def photos_on_page(img):
     not already in a photo. None when the picture is (nearly) one photo already. A band mostly
     dark (a screenshot's bar) is not a photo; a picture whose rest is not mostly white is not a
     white page (none). A phone's screenshot with its bars (screen_bars): the content between them
-    is the one part. The phone's copy: src/scan/engine/pictures.ts photosOnPage."""
+    is the one part, or the document's white sheet in it on a darker background (screen_sheet). The phone's copy: src/scan/engine/pictures.ts photosOnPage."""
     H, W = img.shape[:2]
     sc = 300 / max(W, H)
     w, h = max(1, round(W * sc)), max(1, round(H * sc))
     small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
     bars = screen_bars((small.min(axis=2) < 225).astype(np.float32))
     if bars:
+        sheet = screen_sheet(small, bars[0], bars[1])
+        if sheet:
+            return [(int(sheet[0] / sc), int(sheet[1] / sc), min(W, int(np.ceil(sheet[2] / sc))), min(H, int(np.ceil(sheet[3] / sc))))]
         return [(0, int(bars[0] / sc), W, min(H, int(np.ceil(bars[1] / sc))))]
     busy = (small.min(axis=2) < 225).astype(np.float32)
     rows = busy.mean(1) > 0.45
