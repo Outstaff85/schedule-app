@@ -551,12 +551,18 @@ def test_download_data_carries_the_visa_once():
 def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa_is_not_repeated():
     stored = pymupdf.open()
     stored.new_page().insert_text((50, 50), "STORED101")
-    # signed before the visa was attached: the stored copy whole, unchanged; the visa stays among the documents
+    # signed before the visa was attached: the stored copy whole, unchanged, then the current visa attached right after
+    # it, captioned (owner, 2026-12-17); the documents do not repeat it, the older visa stays among them
     db, bucket = _with_visa(signedAt="2026-09-01T10:00:00Z", docFileId=P + "form101/1-signed.pdf")
     bucket.store[P + "form101/1-signed.pdf"] = stored.tobytes()
     out = call(db, bucket, OWNER, {"form101": True, "scans": True, "docs": True})
     texts, doc = text(out)
-    assert out["parts"] == ["summary", "form101-signed", "doc", "doc"] and "STORED101" in texts[1] and any("NEW VISA" in t for t in texts)
+    assert out["parts"] == ["summary", "form101-signed", "visa", "doc"] and "STORED101" in texts[1]
+    assert _visa_pages(texts[2:3]) == [0] and len(doc[2].get_images()) == 1 and not any("NEW VISA" in t for t in texts)
+    assert "ויזה" in texts[0] or "הזיו" in texts[0]  # the summary's list names it
+    # Form 101 alone: the signed copy and the visa
+    out = call(db, bucket, OWNER, {"form101": True})
+    assert out["parts"] == ["summary", "form101-signed", "visa"]
     # a signing that froze the visa (b5): its Form 101 holds it, so the documents do not repeat it
     db, bucket = _with_visa()
     bucket.store[P + "form101/2-signed.pdf"] = stored.tobytes()
@@ -575,3 +581,22 @@ def test_who_sees_the_visa_is_who_sees_the_worker():
     assert call(db, bucket, HR_OWN, action="form101")["status"] == 404
     assert call(db, bucket, OTHER_FIRM, action="form101")["status"] == 404
     assert call(db, bucket, STAFF_NONE, action="form101")["status"] == 403
+
+
+def test_the_summary_names_the_current_visa_until():
+    rows = dict(workerdocs.summary_rows(FakeSummaryDb(), "t1", {"docs": [
+        {"type": "visa", "fileId": "a", "uploadedAt": "2026-01-01", "expiry": "2026-06-30"},
+        {"type": "visa", "fileId": "b", "uploadedAt": "2026-06-01", "expiry": "2027-05-02"}]}))
+    assert rows["ויזה בתוקף עד"] == "02/05/2027"  # the newest upload's end date
+    assert dict(workerdocs.summary_rows(FakeSummaryDb(), "t1", {}))["ויזה בתוקף עד"] == ""
+
+
+class FakeSummaryDb:
+    """Just enough of Firestore for summary_rows: no client or supplier names."""
+
+    def collection(self, _name):
+        return self
+
+    def document(self, _id):
+        return self
+
