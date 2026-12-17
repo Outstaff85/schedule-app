@@ -679,6 +679,11 @@ test('shiftRequests: the punch function writes; managers read; a schedule writer
   await assertSucceeds(getDoc(r('hrOwn', 's2')));
   await assertFails(getDoc(r('hrOwn', 's1')));
   for (const u of ['supplierA', 'clientA', 'ownerB', 'anon']) await assertFails(getDoc(r(u, 's1')));
+  // The Schedule tab's read (loadShiftRequests): from today on — the date bound keeps an own-workers hr's hrId filter enough.
+  const reqs = u => collection(db(u), 'tenants', A, 'shiftRequests');
+  await assertSucceeds(getDocs(query(reqs('ownerA'), where('date', '>=', '2026-11-01'))));
+  await assertSucceeds(getDocs(query(reqs('hrOwn'), where('hrId', '==', 'u-hrOwn'), where('date', '>=', '2026-11-01'))));
+  await assertFails(getDocs(query(reqs('hrOwn'), where('date', '>=', '2026-11-01'))));
   // Nobody creates or deletes one directly (the worker's link goes through the punch function).
   for (const u of ['ownerA', 'superadmin', 'staffSched']) {
     await assertFails(setDoc(r(u, 'new'), swap));
@@ -718,6 +723,10 @@ test('the edit ticks (claim ed): shifts, worker records and punches', async () =
   await assertSucceeds(setDoc(w('staffRecords'), phone));
   await assertFails(setDoc(w('staffRecords'), Object.assign({}, phone, { schedule: [] })));
   await assertSucceeds(setDoc(doc(db('staffRecords'), 'tenants', A, 'workers', 'wn'), { name: 'New' }));
+  // Only the place in the list moved (saveSchedule writes sortIndex alone): Edit shifts or Edit workers, no Edit pay needed.
+  await assertSucceeds(updateDoc(w('staffShifts'), { sortIndex: 5 }));
+  await assertSucceeds(updateDoc(w('staffRecords'), { sortIndex: 6 }));
+  await assertFails(updateDoc(w('staffView'), { sortIndex: 7 }));
   // No edit tick: reads only.
   await assertSucceeds(getDoc(w('staffView')));
   await assertFails(setDoc(w('staffView'), phone));

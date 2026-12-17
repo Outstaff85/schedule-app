@@ -132,8 +132,12 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
   const pages = await Promise.all(prepared);
   // the following pages' reads: started as soon as the primary's read says which are wanted
   const extraReads = new Map<number, Promise<Rec | null>>();
+  // A contract or other page is read only while the ID card still lacks core fields; when the scan has a ספח or a card
+  // back, those usually fill them, so such a page is not read ahead (2-3 ספח reads each) but in its turn, if still wanted.
+  const hasAppendix = pages.some(pg => pg.kind === 'sefach' || pg.kind === 'id_back');
   const prefetchFrom = (start: number, p: Rec) => {
     for (let j = start; j < pages.length; j++) {
+      if (hasAppendix && (pages[j].kind === 'contract' || pages[j].kind === 'other')) continue;
       if (pages[j].kind === 'visa' || !extraReadWanted(p, pages[j].kind) || extraReads.has(j) || !deps.extraPageReader(pages[j].kind)) continue;
       extraReads.set(j, extraRead(pages[j], pages[j].kind));
     }

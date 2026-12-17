@@ -213,6 +213,35 @@ await run('a page read as no ID card or passport is asked again, never answered 
     assert.equal(asked, 2, 'a passport read is kept');
   } finally { con.warn = warn; }
 });
+// An ID card short of core fields with a ספח in the scan: a contract or other page is not read ahead as a ספח — the
+// ספח fills the fields, and the page is then not read at all; with no ספח or card back it is still read (ahead).
+const appendixRun = async pages => {
+  const imgs = Object.fromEntries(pages.map(p => [p.b64, p])), calls = [];
+  const call = async (action, body) => {
+    calls.push(action + ':' + body.image);
+    if (action === 'aiReadDoc') return { parsed: { type: 'israeli_id', given: 'דוד', surname: 'כהן', idNo: '123456782' } };
+    if (action === 'aiReadSefach') return { parsed: clone(imgs[body.image].read || { type: 'israeli_id' }) };
+    return { error: 'unexpected ' + action };
+  };
+  const rd = SP.readers(call, () => async () => ({}));
+  const res = await SP.readPages(pages.map(p => ({ b64: p.b64, mediaType: 'image/jpeg', kind: p.kind, upright: true })), {
+    readDoc: rd.readDoc, extraPageReader: rd.extraPageReader, verifierFor: () => async () => ({}),
+    verifyOneFor: () => async () => null, detect: async () => { throw new Error('no page needs turning here'); },
+  });
+  return { res, calls };
+};
+const SEFACH_READ = { type: 'israeli_id', dob: '01/02/1990', sex: 'M', address: 'הרצל', city: 'תל אביב' };
+await run('an ID card with a ספח: the contract and other pages are not read ahead as a ספח', async () => {
+  const { res, calls } = await appendixRun([{ b64: 'I', kind: 'id_front' }, { b64: 'C', kind: 'contract' }, { b64: 'S', kind: 'sefach', read: SEFACH_READ }, { b64: 'O', kind: 'other' }]);
+  assert.equal(res.record.city, 'תל אביב');
+  assert.ok(calls.some(c => c.endsWith(':S')), 'the ספח read');
+  assert.ok(!calls.some(c => c.endsWith(':O')), 'the other page after the ספח not read: ' + calls.join());
+  // the contract before the ספח: read in its turn (the core still missing then), never ahead of it
+  const a = await appendixRun([{ b64: 'I', kind: 'id_front' }, { b64: 'S', kind: 'sefach', read: SEFACH_READ }, { b64: 'C', kind: 'contract' }]);
+  assert.ok(!a.calls.some(c => c.endsWith(':C')), 'the contract after the ספח not read: ' + a.calls.join());
+  const b = await appendixRun([{ b64: 'I', kind: 'id_front' }, { b64: 'C', kind: 'contract' }]);
+  assert.ok(b.calls.some(c => c.endsWith(':C')), 'with no ספח the contract is still read: ' + b.calls.join());
+});
 // A visa (docs/scan.md → Visas): a visa page is read on its own (aiReadVisa) beside the other pages — never as the
 // primary, never by the ספח reader — and its reads make the scan's visa; a scan of a visa alone gives the visa and no
 // record. The old code had no visa: these are the scan process's own checks, on the same stand-in AI.

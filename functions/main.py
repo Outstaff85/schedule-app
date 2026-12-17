@@ -117,8 +117,23 @@ SITE_VERSION = MODEL_PREFIX.rstrip("/").rsplit("/", 1)[-1]  # the site's version
 MODEL_BUCKETS = ("schedule-odinson.firebasestorage.app", "schedule-odinson.appspot.com")
 
 
+_bucket_found = None
+_bucket_lock = threading.Lock()
+
+
 def _model_bucket(storage):
-    """The project's default bucket (one of its two possible names)."""
+    """The project's default bucket (one of its two possible names): found once per instance (its probe, a Storage list,
+    is not paid again on every contract, signing or worker_docs call); a failed probe is not kept — the next call tries
+    again."""
+    global _bucket_found
+    if _bucket_found is None:
+        with _bucket_lock:
+            if _bucket_found is None:
+                _bucket_found = _probe_bucket(storage)
+    return _bucket_found
+
+
+def _probe_bucket(storage):
     _init_app()
     last = None
     for name in MODEL_BUCKETS:

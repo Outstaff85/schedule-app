@@ -6159,6 +6159,7 @@ let fsSeen = 0;
     && /"type":"off"/.test(JSON.stringify((st.dateShifts.w1 || {})[rqKey])) && /"type":"work"/.test(JSON.stringify((st.dateShifts.w2 || {})[rqKey])))) || await srv('/swapState');
   mgr.status = (st5.requests['s_w1_' + rqKey] || {}).status;
   mgr.avi = JSON.stringify((st5.dateShifts.w1 || {})[rqKey]); mgr.dana = JSON.stringify((st5.dateShifts.w2 || {})[rqKey]);
+  // (mgr.list: exactly the two upcoming requests — the day off seeded in 2020 is not shown: the query reads from today on)
   ok(mgr.list && /Avi Cohen → Dana Levi/.test(mgr.text) && /Can't work/.test(mgr.text) && (/Can't work/.test(mgr.dayLine) || mgr.dayLine === 'not this week') && mgr.toast && mgr.status === 'confirmed'
     && /"type":"off"/.test(mgr.avi) && /"type":"work"/.test(mgr.dana) && /08:00/.test(mgr.dana) && /16:00/.test(mgr.dana),
     'schedule: the manager sees the day off and the offer, one tap hands the shift over (Avi off, Dana works that date) ' + JSON.stringify(mgr));
@@ -6269,6 +6270,41 @@ let fsSeen = 0;
       return {before, ok: !!r.ok, after, status: ((q.batches || []).find(x => x.batchId === s.batchId) || {}).status};
     });
     ok(rj.before === 1 && rj.ok && rj.after === 0 && rj.status === 'rejected', 'hours: rejecting a batch after a partial approve deletes its imported punches ' + JSON.stringify(rj));
+    // Only a position moved (a record deleted or moved above it): the position alone is written (an update of sortIndex),
+    // so a field another device changed meanwhile is kept; a moved record another device deleted is not brought back.
+    const direct = body => fetch(FN_URL + '/clientDirect', {method: 'POST', body: JSON.stringify(body)});
+    await pa.evaluate(async () => {
+      const b = await loadFirestoreBackend();
+      const d = await b.loadSchedule(fsTenantId(), false);
+      d.clients.push({id: 'cMv1', name: 'Move One'}, {id: 'cMv2', name: 'Move Two'});
+      await b.saveSchedule(fsTenantId(), d);
+      window.__mvD = d;
+    });
+    await direct({id: 'cMv1', fields: {e2eDirect: 'other device'}});
+    const mv = await pa.evaluate(async () => {
+      const b = await loadFirestoreBackend(), d = window.__mvD, t = fsTenantId();
+      const swap = x => { const i = x.clients.findIndex(c => c.id === 'cMv1'), j = x.clients.findIndex(c => c.id === 'cMv2'); [x.clients[i], x.clients[j]] = [x.clients[j], x.clients[i]]; };
+      swap(d);
+      const r = await b.saveSchedule(t, d);
+      const after = await b.loadSchedule(t, false);
+      const ids = after.clients.map(c => c.id);
+      window.__mvD = after;
+      return {written: r.written, order: ids.indexOf('cMv2') < ids.indexOf('cMv1'), kept: (after.clients.find(c => c.id === 'cMv1') || {}).e2eDirect};
+    });
+    await direct({id: 'cMv2', delete: true});
+    const mvGone = await pa.evaluate(async () => {
+      const b = await loadFirestoreBackend(), d = window.__mvD, t = fsTenantId();
+      const i = d.clients.findIndex(c => c.id === 'cMv1'), j = d.clients.findIndex(c => c.id === 'cMv2');
+      [d.clients[i], d.clients[j]] = [d.clients[j], d.clients[i]];
+      const r = await b.saveSchedule(t, d).catch(e => ({error: String(e && (e.code || e.message))}));
+      const after = await b.loadSchedule(t, false);
+      const ids = after.clients.map(c => c.id);
+      after.clients = after.clients.filter(c => c.id !== 'cMv1');
+      await b.saveSchedule(t, after);   // the check's own client gone again
+      return {ok: r.ok === true, written: r.written, error: r.error, back: ids.includes('cMv2'), one: ids.includes('cMv1')};
+    });
+    ok(mv.written === 2 && mv.order && mv.kept === 'other device' && mvGone.ok && mvGone.written === 1 && !mvGone.back && mvGone.one,
+      'save: a move writes only the positions (a field changed elsewhere kept); a moved record deleted elsewhere stays deleted ' + JSON.stringify({mv, mvGone}));
     // A cache from before the save base (_unsaved, no _base) while another device edited a worker: the server's copy of
     // every worker it has is kept (nothing overwritten or deleted), a worker only on this device is saved.
     await pa.evaluate(async () => {

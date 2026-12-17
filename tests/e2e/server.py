@@ -183,6 +183,18 @@ class H(BaseHTTPRequestHandler):
             wc = DB.collection('tenants').document(T1).collection('workers')
             wc.document('w1').update({'schedule': [{'type': 'work', 'start': '08:00', 'end': '16:00'}] * 7})
             wc.document('w2').update({'clientIds': ['c2', 'c1']})
+            # a day off long past: the Schedule tab reads only today's and later requests (a date bound on the query)
+            DB.collection('tenants').document(T1).collection('shiftRequests').document('u_w1_2020-01-02').set(
+                {'kind': 'unavailable', 'workerId': 'w1', 'workerName': 'Avi Cohen', 'date': '2020-01-02', 'status': 'active'})
+            status, data = 200, b'{"ok":true}'
+        elif self.path == '/clientDirect':
+            # Another device's write to a client of Firm One, not seen by the page: a field changed, or the client deleted.
+            b = json.loads(raw or b'{}')
+            ref = DB.collection('tenants').document(T1).collection('clients').document(str(b.get('id')))
+            if b.get('delete'):
+                ref.delete()
+            else:
+                ref.update(b.get('fields') or {})
             status, data = 200, b'{"ok":true}'
         elif self.path == '/swapState':
             t1 = DB.collection('tenants').document(T1)
