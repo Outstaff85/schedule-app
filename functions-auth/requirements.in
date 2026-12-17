@@ -1,0 +1,10 @@
+# What the `functions-auth/` codebase imports directly. Not read by any install: the installs use requirements.lock, the
+# full resolved set with hashes, made from this file universal from Python 3.12 up, with every package both codebases
+# share held at the version of functions/requirements.lock (the test venvs hold both locks, and functions/'s fixes the
+# PDFs' bytes), never from a PC's own environment (docs/backend.md → The lock file):
+#   grep -E '^[A-Za-z0-9_.-]+==' functions/requirements.lock | sed 's/ .*//' > fn-pins.txt
+#   uv pip compile functions-auth/requirements.in --universal --python-version 3.12 --generate-hashes -c fn-pins.txt --output-file functions-auth/requirements.lock
+firebase-functions
+firebase-admin
+requests
+Pillow

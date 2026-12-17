@@ -105,6 +105,13 @@ export function openMapPicker(start?: any, onPick?: any){
 export function workersMonthHours(){
   const now=new Date(), y=now.getFullYear(), m=now.getMonth(), out: any={}, byWorker: any={};
   getPunchLog().forEach((e?: any)=>{ (byWorker[e.workerId]||(byWorker[e.workerId]=[])).push(e); });
-  workers.forEach((w?: any)=>{ out[w.id]=getWorkerMonthShifts(w.id,y,m,byWorker[w.id]||[]).reduce((s?: any,x?: any)=>s+x.hours,0); });
+  workers.forEach((w?: any)=>{ out[w.id]=workerMonthHours(w.id,byWorker[w.id]||[],y,m); });
   return out;
+}
+// One worker's hours this calendar month (the worker card, the notices sheet, the worker window's head): the
+// same figure as workersMonthHours()[id] — the same function on the same entries in the same order — without
+// pairing every other worker's punches. `own` = that worker's punch log entries (read from the log when left out).
+export function workerMonthHours(id?: any, own?: any, y?: number, m?: number){
+  const now=new Date();
+  return getWorkerMonthShifts(id,y??now.getFullYear(),m??now.getMonth(),own||getPunchLog().filter((e?: any)=>e.workerId===id)).reduce((s?: any,x?: any)=>s+x.hours,0);
 }

@@ -35,7 +35,7 @@ while IFS= read -r f; do
     tests/e2e/*) web=true; fn=true ;;
     # the site's scanner mirrors the training's code (CLAUDE.md → Duplicated on purpose): both sides' checks
     src/scan/*|src/scan-process/*) web=true; train=true ;;
-    tests/payroll/*|tests/accounting/*|tests/i18n/*|tests/icons/*|tests/design/*|tests/build/*) web=true ;;
+    tests/payroll/*|tests/accounting/*|tests/shared/*|tests/i18n/*|tests/icons/*|tests/design/*|tests/build/*) web=true ;;
     src/*|i18n/*|icons/*|scan/*|next/*|*.html|og.css|*.js|*.mjs|*.ts|*.json|*.css|public/*|scripts/*) web=true ;;
     *) all ;;
   esac

@@ -76,8 +76,9 @@ jobs:
           npm ci --no-audit --no-fund --prefer-offline
           npm run build
           node tests/build/check.js
+          node tests/build/sw.test.mjs
 
-      - name: Payroll, Accounting, the scan process, the scanner engine
+      - name: Payroll, Accounting, the scan process, the scanner engine, the Undo snack
         run: |
           node tests/payroll/compare.test.mjs
           node tests/accounting/compare.test.mjs
@@ -94,6 +95,7 @@ jobs:
           node tests/scan/quad-edit.test.mjs
           node tests/scan/back.test.mjs
           node tests/scan/scan-read.test.mjs
+          node tests/shared/undo.test.mjs
 
   # The rules, on their own emulator ports.
   rules:
@@ -246,6 +248,14 @@ jobs:
 
       - name: The lock installs in a clean venv, as the deploy workflow does
         working-directory: functions
+        run: |
+          python -m venv venv
+          venv/bin/pip install -q --upgrade pip
+          venv/bin/pip install -q -r requirements.txt
+          venv/bin/python -c "import main"
+
+      - name: functions-auth's lock installs in a clean venv, as the deploy workflow does
+        working-directory: functions-auth
         run: |
           python -m venv venv
           venv/bin/pip install -q --upgrade pip

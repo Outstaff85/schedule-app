@@ -2,7 +2,11 @@
 // Delete never asks — the item goes at once and the snack offers Undo for 5 s
 // (the gradient timer line runs out). The real delete (`commit`) is sent when
 // the timer ends or when another delete replaces the snack; Undo calls
-// `restore` instead. The old pages' undoDelete / finishUndo.
+// `restore` instead. The old pages' undoDelete / finishUndo. A delete still
+// waiting is also made when the page is hidden or goes away (visibilitychange →
+// hidden, pagehide: a phone app swiped away within the 5 s) and on a firm switch
+// or sign-out (the manager page calls finishUndo('commit') first), so it is
+// never lost.
 import * as React from 'react';
 import { tr } from '@/lib/i18n';
 
@@ -27,6 +31,16 @@ function finish(run: 'commit' | 'restore') {
  *  Done), so no Undo is offered for a page that is already gone. Nothing when no snack is shown. */
 export function finishUndo(run: 'commit' | 'restore' = 'commit') {
   finish(run);
+}
+
+// Hidden (a phone's app switch, a closed tab: fired before pagehide) or the page going away: the delete waiting
+// is made now. pagehide is listened to in the capture phase, so it runs before the store's own pagehide
+// listener (keepPendingOnDevice, src/manager/data/store.ts), which then keeps the save the commit started.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => finish('commit'), true);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') finish('commit');
+  });
 }
 
 /** Shows "<text> · Undo" for 5 s; `commit` runs after, `restore` on Undo. */

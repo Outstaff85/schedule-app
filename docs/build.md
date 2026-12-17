@@ -72,7 +72,7 @@ The scanner (docs/scan.md, docs/scan-plan.md → S9) is built into two pages, ea
 
 ## Hosting and CI
 
-What Hosting serves (`firebase.json` → `hosting.public` is `dist`, the rewrites, the `no-cache` headers, the `ignore` list) and every workflow — `deploy.yml` builds, checks `dist/` and deploys it on a push to `main` (a failed build or check deploys nothing), `tests.yml` runs every suite on a pull request — are in [backend.md](backend.md) → Deploys; the suites themselves in [tests.md](tests.md). The service worker (`service-worker.js`) is copied as is; it is network-first for every same-origin GET and keeps a copy of each file it fetched, so a new page opened once online also opens offline with its hashed files (the punch page relies on it — keep its code free of lazy chunks).
+What Hosting serves (`firebase.json` → `hosting.public` is `dist`, the rewrites, the `no-cache` headers, the `ignore` list) and every workflow — `deploy.yml` builds, checks `dist/` and deploys it on a push to `main` (a failed build or check deploys nothing), `tests.yml` runs every suite on a pull request — are in [backend.md](backend.md) → Deploys; the suites themselves in [tests.md](tests.md). The service worker (`service-worker.js`) is copied as is; it is network-first for the pages and the unhashed files and **cache-first for the hashed built files of `/assets/`** (their own cache, pruned to the live build's `asset-list.json`, which `scripts/copy-static.mjs` writes after Vite — [app-core.md](app-core.md) → PWA), and keeps a copy of each file it fetched, so a new page opened once online also opens offline with its hashed files (the punch page relies on it — keep its code free of lazy chunks).
 
 ## The manager's React pieces
 

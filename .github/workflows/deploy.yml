@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
 
+# One deploy of this kind at a time, in the order they started: two quick merges never deploy out of order, and a
+# deploy under way is never cancelled half-way (cancel-in-progress: false; docs/backend.md → Deploys).
+concurrency:
+  group: deploy-hosting
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest

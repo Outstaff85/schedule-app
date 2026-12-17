@@ -16,6 +16,12 @@ permissions:
   contents: read
   issues: write
 
+# One deploy of this kind at a time, in the order they started: two quick merges never deploy out of order, and a
+# deploy under way is never cancelled half-way (cancel-in-progress: false; docs/backend.md → Deploys).
+concurrency:
+  group: deploy-functions
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -61,7 +67,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-deploy-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.txt') }}
+          key: pip-deploy-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.lock') }}
 
       # A failing functions test stops the deploy. pytest goes into a separate venv so it never reaches the deployed
       # functions. Only the server's tests run here: the scanner's training checks (tests/auth/test_scan_train_*.py —
@@ -71,9 +77,10 @@ jobs:
       - name: Test the functions on the emulators
         run: |
           python -m venv "$RUNNER_TEMP/testvenv"
-          # the lock alone in its own pip call: with hashes, pip refuses anything else in the same call without one
+          # each lock alone in its own pip call: with hashes, pip refuses anything else in the same call without one
           "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions/requirements.lock
-          "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions-auth/requirements.txt pytest flask
+          "$RUNNER_TEMP/testvenv/bin/pip" install -q -r functions-auth/requirements.lock
+          "$RUNNER_TEMP/testvenv/bin/pip" install -q pytest flask
           firebase emulators:exec --only firestore,auth --project demo-schedule "$RUNNER_TEMP/testvenv/bin/python -m pytest tests/auth --ignore-glob='tests/auth/test_scan_train_*' -q"
 
       - name: Write service account credentials

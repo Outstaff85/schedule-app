@@ -28,6 +28,7 @@ expect tests/e2e/main.test.js                true  true  false
 # read by tests/auth (the ID sheet's words, addresses, migrations, the builders' self-check)
 expect i18n/he.json                          true  true  false
 expect i18n/ru.json                          true  false false
+expect tests/shared/undo.test.mjs           true  false false
 expect addresses/cities.json                 true  true  false
 expect scripts/addresses/build.py            true  true  false
 expect src/lib/addresses.ts                  true  true  false
@@ -43,6 +44,7 @@ expect functions/scan_models_version.txt     false true  true
 expect functions/assets/form101/v1.pdf       false true  true
 expect functions/requirements.lock           false true  true
 expect functions-auth/requirements.txt       false true  true
+expect functions-auth/requirements.lock      false true  true
 expect functions/assets/heebo-hebrew.ttf     false true  false
 expect tests/auth/test_core.py               false true  false
 expect tests/auth/test_scan_train_real.py    false false true
@@ -162,6 +164,17 @@ done
 printf "const BASE = 'http://127.0.0.1:8765/';\n" | grep -qE '127\.0\.0\.1:[0-9]{4}|:(8080|9099|9199|5055|8765|8766)\b' || bad "the port search finds nothing"
 # the page takes the emulators' ports from localStorage fsEmulatorPorts, the usual ones without it
 grep -q "localStorage.getItem('fsEmulatorPorts')" "$ROOT/src/lib/firestore-backend.ts" || bad "firestore-backend.ts: no fsEmulatorPorts"
+
+# ---------- 6. the deploys in order ----------
+# each deploy workflow in its own concurrency group, never cancelled half-way: two quick merges deploy one after the
+# other, in the order they started (docs/backend.md → Deploys)
+for w in deploy deploy-functions deploy-rules; do
+  DW="$ROOT/.github/workflows/$w.yml"
+  top="$(awk '/^jobs:/{exit} 1' "$DW")"
+  printf '%s\n' "$top" | grep -qE '^concurrency:' || bad "$w.yml: no workflow-level concurrency group"
+  printf '%s\n' "$top" | grep -qE "^  group: $w(-hosting)?$" || bad "$w.yml: its concurrency group is not its own"
+  printf '%s\n' "$top" | grep -qE '^  cancel-in-progress: false$' || bad "$w.yml: a deploy under way may be cancelled"
+done
 
 [ "$fail" = 0 ] && echo "CI checks: ok"
 exit "$fail"
