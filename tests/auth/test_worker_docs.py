@@ -548,6 +548,32 @@ def test_download_data_carries_the_visa_once():
     assert out["parts"] == ["summary", "doc"] and any("NEW VISA" in t for t in texts)
 
 
+def test_a_visa_that_cannot_be_drawn_goes_among_the_documents_and_is_dropped_once():
+    # perf review form101-builders-9: a visa counts as attached only when its pages were placed. One the form or the
+    # scans could not draw (its pages not made into pictures) is not lost: the documents part takes it as it is,
+    # and its drop is taken back; one that cannot be added anywhere is counted dropped once.
+    stored = pymupdf.open()
+    stored.new_page().insert_text((50, 50), "STORED101")
+    real = idsheet.visa_pictures
+    idsheet.visa_pictures = lambda data: None  # the visa's pages cannot be drawn as pictures
+    try:
+        for picked, part in (({"form101": True, "docs": True}, "form101-preview"), ({"scans": True, "docs": True}, "id-sheet,scan"),
+                             ({"form101": True, "docs": True}, "form101-signed")):
+            over = {"signedAt": "2026-09-01T10:00:00Z", "docFileId": P + "form101/1-signed.pdf"} if part == "form101-signed" else {}
+            db, bucket = _with_visa(**over)
+            bucket.store[P + "form101/1-signed.pdf"] = stored.tobytes()
+            out = call(db, bucket, OWNER, picked)
+            texts, _ = text(out)
+            assert out["parts"] == ["summary", part, "doc"] and any("NEW VISA" in t for t in texts) and out["dropped"] == 0, (part, out["parts"], out["dropped"])
+        # a visa that cannot be added at all: dropped once, not once per part that tried it
+        db, bucket = _with_visa()
+        bucket.store[P + "docs/5-visa.pdf"] = b"%PDF broken"
+        out = call(db, bucket, OWNER, {"scans": True, "docs": True})
+        assert out["parts"] == ["summary", "id-sheet,scan"] and out["dropped"] == 1, (out["parts"], out["dropped"])
+    finally:
+        idsheet.visa_pictures = real
+
+
 def test_a_form101_signed_before_is_served_as_it_was_and_one_that_froze_the_visa_is_not_repeated():
     stored = pymupdf.open()
     stored.new_page().insert_text((50, 50), "STORED101")

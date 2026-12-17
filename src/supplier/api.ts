@@ -89,6 +89,8 @@ async function loadData(): Promise<SupplierData> {
     supplierCall<{ entries?: SPunch[] }>({ action: 'loadPunchLog' }),
   ]);
   if (sch.error) throw new Error(sch.error);
+  // a failed punch log is an error (the Retry state), never "no punches": ₪0 pay and false No punch alerts
+  if (pl.error) throw new Error(pl.error);
   return {
     workers: sch.workers || [],
     clients: sch.clients || [],

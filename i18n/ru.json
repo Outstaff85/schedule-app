@@ -1283,6 +1283,7 @@
   "New token": "Новый токен",
   "The name is empty — the changes were not saved": "Имя пустое — изменения не сохранены",
   "The punch was not saved on the server — {0}": "Отметка не сохранена на сервере — {0}",
+  "The punches were not deleted — {0}": "Отметки не удалены — {0}",
   "Reading with AI…": "Чтение с помощью AI…",
   "Parsing spreadsheet…": "Разбор таблицы…",
   "The client's name is empty — changes were not saved": "Название клиента пустое — изменения не сохранены",

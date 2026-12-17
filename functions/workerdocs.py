@@ -177,10 +177,12 @@ def _pages_of(w, reader):
     return []
 
 
-def _visa_of(w, reader):
+def _visa_of(w, reader, seen=None):
     """The worker's current visa (signing.current_visa) as attached pages [{kind: visa, data, fileId}]: only a file under
-    the worker's folder (the reader's rule) that is there."""
+    the worker's folder (the reader's rule) that is there. `seen` (a set, when given) gets every file asked for."""
     files = [str(d.get("fileId")) for d in _current_visa(w)]
+    if seen is not None:
+        seen.update(files)
     got = reader.read(files) if files else {}
     return [{"kind": "visa", "data": got[f], "fileId": f} for f in files if got.get(f)]
 
@@ -254,10 +256,11 @@ def _mark_preview(pdf_bytes):
     return pymupdf.open(stream=pdf_bytes, filetype="pdf")
 
 
-def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=None):
+def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=None, visas=None, seen=None):
     """→ (pymupdf document of the preview, dropped count): the sent values, the stored pages and the current visa (with_pages) and a scan's
     signature when allowed, built by build101 (builders/form101_b1.py build_form101_pdf, not strict: a signature it
-    could not place is counted) and marked as a preview."""
+    could not place is counted) and marked as a preview. `visas` (a dict, when given) gets each visa file's
+    (placed, dropped) — idsheet.add_scans; `seen` every visa file asked for (_visa_of)."""
     import pymupdf
     p = dict(payload, extraPages=[])
     sig = preview_signature(w, requests, reader)
@@ -268,10 +271,10 @@ def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=No
     doc = _mark_preview(data)
     dropped = report.get("dropped", 0)
     if with_pages:
-        pages = _pages_of(w, reader) + _visa_of(w, reader)
+        pages = _pages_of(w, reader) + _visa_of(w, reader, seen)
         if pages:
             tail = pymupdf.open()
-            _l, _k, lost = idsheet.add_scans(tail, pages, w.get("docType") == "passport", FONT, lang)
+            _l, _k, lost = idsheet.add_scans(tail, pages, w.get("docType") == "passport", FONT, lang, visa_out=visas)
             dropped += lost
             doc.insert_pdf(tail)
     return doc, dropped
@@ -438,6 +441,10 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     dropped = 0
     stored_101 = False
     attached = set()  # the visa files already in the bundle: never repeated among the other documents
+    # each visa file the form or the scans tried to place → (placed, pages dropped): only a placed one counts as attached;
+    # one that could not be drawn goes on to the other documents (and its drop is not counted twice)
+    visa_tried = {}
+    visa_seen = set()  # every visa file the form or the scans asked for: one not there is already counted dropped by the reader
 
     if include.get("form101"):
         stored = _signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)
@@ -468,23 +475,23 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                 # A Form 101 signed before its signing froze the visa (or a newer visa since): the worker's current visa
                 # is attached right after it, its own pages captioned Visa — the signed file itself never changes
                 # (owner, 2026-12-17: the downloaded Form 101 carries the visa, no new signature needed).
-                visa = [p for p in _visa_of(w, reader) if p["fileId"] not in attached]
+                visa = [p for p in _visa_of(w, reader, visa_seen) if p["fileId"] not in attached]
                 if visa:
                     one = pymupdf.open()
                     for p in visa:
-                        dropped += idsheet.add_visa(one, p["data"], writer, idsheet.lang_of(lang))
+                        before = one.page_count
+                        lost = idsheet.add_visa(one, p["data"], writer, idsheet.lang_of(lang))
+                        dropped += lost
+                        visa_tried[p["fileId"]] = (one.page_count > before, lost)
                     if one.page_count:
                         sections.append(("ויזה", "visa", one))
-                        attached |= {p["fileId"] for p in visa}
         elif _signed(w):
             dropped += 1  # signed, but its signed copy is not found: never a preview in its place
         else:
             if payload is None:
                 raise Refused(400, E_NO_FORM101)
-            doc, d = _form101_preview(w, payload, requests, reader, build101, with_pages=not include.get("scans"), lang=lang)
+            doc, d = _form101_preview(w, payload, requests, reader, build101, with_pages=not include.get("scans"), lang=lang, visas=visa_tried, seen=visa_seen)
             dropped += d
-            if not include.get("scans"):
-                attached |= {str(x.get("fileId")) for x in _current_visa(w)}
             sections.append(("טופס 101 (טיוטה)", "form101-preview", doc))
 
     docs = [d for d in (w.get("docs") if isinstance(w.get("docs"), list) else []) if isinstance(d, dict)]
@@ -509,14 +516,17 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                     sections.append(("חוזה" + (" (חתום)" if d.get("signed") else ""), "contract", one))
 
     if include.get("scans") and not stored_101:
-        pages = _pages_of(w, reader) + _visa_of(w, reader)
-        attached |= {str(x.get("fileId")) for x in _current_visa(w)}
+        pages = _pages_of(w, reader) + _visa_of(w, reader, visa_seen)
         if pages:
             one = pymupdf.open()
-            labels, keys, d = idsheet.add_scans(one, pages, w.get("docType") == "passport", FONT, lang)
+            labels, keys, d = idsheet.add_scans(one, pages, w.get("docType") == "passport", FONT, lang, visa_out=visa_tried)
             dropped += d
             if one.page_count:
                 sections.append((" · ".join(labels), ",".join(keys), one))
+
+    # attached: a visa whose pages were placed, and one asked for but not there (the reader counted it; the documents
+    # would only read it again); one there but not drawn goes on to the documents
+    attached |= {f for f, (placed, _lost) in visa_tried.items() if placed} | (visa_seen - set(visa_tried))
 
     if include.get("docs"):
         # only each type's latest upload (an older one is replaced — owner, 2026-12-17: no duplicates; currentDocs in
@@ -530,7 +540,15 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                 continue
             one = pymupdf.open()
             label = HE_DOC_TYPES.get(d.get("type"), "מסמך")
-            dropped += _pdf_or_page(one, data, writer, label)
+            lost = _pdf_or_page(one, data, writer, label)
+            tried = visa_tried.get(str(d.get("fileId") or ""))
+            if tried:
+                # a visa the form or the scans could not draw: its drop is already counted — once; drawn here after all,
+                # that drop is taken back
+                lost = lost if one.page_count else 0
+                if one.page_count:
+                    dropped -= tried[1]
+            dropped += lost
             if one.page_count:
                 sections.append((label, "doc", one))
 

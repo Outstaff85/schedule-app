@@ -33,7 +33,7 @@ import { undoDelete } from '@/components/shared/undo';
 import type { AccountingSnapshot, ManagerBridge, PendingBatch } from './bridge';
 import {
   accAlerts, approvalDocsShown, clientBillable, clientBillDetail, daysByHand, hourApprovalSummary, hrCommission, hrPayable,
-  HOUR_KINDS, HOUR_STATES, periodOptions, periodPunches, rateShown, salaryEntriesFor, salaryMonthOf, salaryTotals, searchRows, supplierPayable, supplierPayDetail,
+  HOUR_KINDS, HOUR_STATES, periodOptions, periodShiftIds, rateShown, salaryEntriesFor, salaryMonthOf, salaryTotals, searchRows, supplierPayable, supplierPayDetail,
   type AccAlert, type AccData, type ApprovalDoc, type SalaryEntry,
 } from './accounting-core';
 import { exportAccountant, exportPayable, exportSalary } from './acc-export';
@@ -247,9 +247,11 @@ function SalaryTab({ snap, api, d, entries, onHelp, onExport }: {
   const warnIcon = (e: SalaryEntry) => e.warns.length > 0 && <IconAlertTriangle data-testid="sal-warn" className="size-3.5 shrink-0 text-warn" aria-label={e.warns.join('\n')}><title>{e.warns.join('\n')}</title></IconAlertTriangle>;
   const barOf = (e: SalaryEntry) => (e.warns.length ? 'var(--warn)' : e.total + e.travel > 0 ? 'var(--ok)' : 'var(--neutral)');
 
-  // Delete on a row: the worker's punches of the period shown and the days set by hand for it (owner, 2026-10-31), through
+  // Delete on a row: the punches of the worker's shifts of the period shown — whole shifts, a shift across the period's
+  // bound with its IN and its OUT (periodShiftIds) — and the days set by hand for it (owner, 2026-10-31), through
   // the Undo snack. The punches need Edit punches, the days the right to edit that worker's pay.
-  const punchesOf = (id: string) => periodPunches(d.log, snap.period).filter(p => String(p.workerId) === id).map(p => String(p.id));
+  const shiftIds = React.useMemo(() => periodShiftIds(d.log, snap.period), [d, snap.period]);
+  const punchesOf = (id: string) => shiftIds.get(id) || [];
   const handDays = (id: string) => {
     const e = entries.find(x => String(x.workerId) === id);
     return !!e && !!snap.canPay[id] && daysByHand(d, e, snap.period);

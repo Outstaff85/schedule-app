@@ -31,10 +31,21 @@ import workerdocs
 options.set_global_options(region="europe-west3")
 
 
+_app_lock = threading.Lock()
+
+
+def _init_app():
+    """The default Firebase app, made once: two first requests on a cold instance (concurrency 20) never both make it
+    (the second would raise ValueError) — the check is repeated under the lock, as functions-auth's `_db()` does."""
+    if not firebase_admin._apps:
+        with _app_lock:
+            if not firebase_admin._apps:
+                firebase_admin.initialize_app()
+
+
 def _verify_token(token):
     """The claims of a verified, not revoked Firebase ID token (gate.claims_of)."""
-    if not firebase_admin._apps:
-        firebase_admin.initialize_app()
+    _init_app()
     return fb_auth.verify_id_token(token, check_revoked=True)
 
 
@@ -108,8 +119,7 @@ MODEL_BUCKETS = ("schedule-odinson.firebasestorage.app", "schedule-odinson.appsp
 
 def _model_bucket(storage):
     """The project's default bucket (one of its two possible names)."""
-    if not firebase_admin._apps:
-        firebase_admin.initialize_app()
+    _init_app()
     last = None
     for name in MODEL_BUCKETS:
         try:
@@ -478,8 +488,7 @@ def sign_documents(req: https_fn.Request) -> https_fn.Response:
         if pong:
             return pong
         from firebase_admin import firestore, storage
-        if not firebase_admin._apps:
-            firebase_admin.initialize_app()
+        _init_app()
         db, bucket = firestore.client(), _model_bucket(storage)
         build101 = build_form101_pdf
         bearer = (req.headers.get("Authorization") or "").startswith("Bearer ")

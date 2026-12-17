@@ -20,7 +20,7 @@
 //                               passes the start of this month minus a week);
 //                               resolves with the first snapshot's entries
 //   punchesBetween(t, from, to) one-time read of older punches, on demand
-//   savePunch / updatePunch / deletePunch  (a punch gets its worker's hrId)
+//   savePunch / updatePunch / deletePunch / deletePunches  (a punch gets its worker's hrId)
 //   idToken()                   the signed-in user's ID token (supplier portal)
 //   uploadWorkerFile(t, body, onProgress)   saveWorkerPage / saveWorkerSignature /
 //                               saveWorkerFile into Storage, replying {ok,id} (no link: a file opens through worker_docs;
@@ -584,6 +584,35 @@ export async function initFirestoreBackend() {
     await F.deleteDoc(F.doc(db,'tenants',t,'punches',String(id)));
     return {ok: true};
   }
+  /** Several punches deleted in batch writes of BATCH_LIMIT, all sent at once (so a live snapshot between two of them
+   *  never brings back rows still to be deleted) and awaited. A batch that is refused (an own-workers HR's batch holding
+   *  a punch gone from the server or no longer its own) is tried one punch at a time, so the rest still go. A failure
+   *  throws the first error, with `done` on it: the ids deleted (the rest are still there). */
+  async function deletePunches(t: string, ids: unknown[]): Promise<Reply> {
+    const list = [...new Set((ids || []).map(String))];
+    const ref = (id: string) => F.doc(db,'tenants',t,'punches',id);
+    const parts: string[][] = [];
+    for (let i = 0; i < list.length; i += BATCH_LIMIT) parts.push(list.slice(i, i + BATCH_LIMIT));
+    const done: string[] = [];
+    let first: any = null;
+    await Promise.all(parts.map(async part => {
+      try {
+        const batch = F.writeBatch(db);
+        part.forEach(id => batch.delete(ref(id)));
+        await batch.commit();
+        done.push(...part);
+      } catch (e) {
+        const one = await Promise.allSettled(part.map(id => F.deleteDoc(ref(id))));
+        one.forEach((r, k) => { if (r.status === 'fulfilled') done.push(part[k]); else if (!first) first = r.reason || e; });
+      }
+    }));
+    if (first) {
+      const err: any = first && typeof first === 'object' ? first : new Error(String(first));
+      err.done = done;
+      throw err;
+    }
+    return {ok: true, deleted: list.length};
+  }
 
   // ── Named data actions (handleAction) ────────────────────────────────
   // params: the action's request body (POST) or query (GET), as the app
@@ -947,7 +976,7 @@ export async function initFirestoreBackend() {
   }
 
   return {
-    login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, readWorker, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, handleAction,
+    login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, readWorker, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, deletePunches, handleAction,
     uploadWorkerFile, UPLOAD_ACTIONS, isStoragePath,
     // A link to open a firm's file outside its workers (storage.rules: the firm's
     // managers read; never a worker's file — those go through the server), e.g. a

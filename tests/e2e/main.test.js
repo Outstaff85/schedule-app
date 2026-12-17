@@ -360,6 +360,31 @@ let fsSeen = 0;
   });
   ok(tf.figs === 'On shift,Late,No punch,Notices' && tf.tiles && /notices/.test(tf.all) && /log/.test(tf.all) && tf.noticeN >= 1 && tf.only && tf.back && tf.folded && tf.open && tf.emptyFrame && tf.sheet && tf.hidden && tf.shown && tf.closed,
     'today (React): figures as glass tiles, a figure filters to its section and Show all brings the rest back, the arrow folds a section (kept), the empty log in a dashed frame, a chip opens the notices; salary search opens from its icon ' + JSON.stringify(tf));
+  // Today keeps up by itself (perf review tabs-today-schedule-workers-7): the minute tick draws it again with the time
+  // now while it is shown. New punches redraw Workers too (…-8), a burst of them once (debounced with the other tabs).
+  const tick = {};
+  await p.evaluate(async () => {
+    const I = window.ManagerIsland; window.__draws = {today: 0, workers: 0};
+    const t = I.renderToday, w = I.renderWorkers;
+    I.renderToday = () => { window.__draws.today++; return t(); };
+    I.renderWorkers = () => { window.__draws.workers++; return w(); };
+    switchTab('dashboard'); await T.until(() => document.querySelector('#todayRoot [data-slot=figures]'), 3000);
+    window.__draws.today = 0;
+  });
+  await p.clock.fastForward(61000);
+  tick.today = await waitFor(p, () => window.__draws.today >= 1, 3000);
+  Object.assign(tick, await p.evaluate(async () => {
+    switchTab('workers'); await T.until(() => document.querySelector('#workersRoot [data-testid]'), 3000);
+    // quiet first: the tab's own loads (its sign requests) redraw it once more when they answer
+    for (let i = 0, n = -1; i < 16 && n !== window.__draws.workers; i++) { n = window.__draws.workers; await T.tick(700); }
+    window.__draws.workers = 0;
+    const log = getPunchLog(); mergeRemotePunches(log); mergeRemotePunches(log); mergeRemotePunches(log);
+    const now = window.__draws.workers;
+    await T.until(() => window.__draws.workers >= 1, 3000); await T.tick(400);
+    return {workersNow: now, workers: window.__draws.workers};
+  }));
+  ok(tick.today && tick.workersNow === 0 && tick.workers === 1, 'today redraws itself on the minute tick; new punches redraw Workers, a burst once ' + JSON.stringify(tick));
+  await p.evaluate(() => switchTab('dashboard'));
   // Today's hours and who is on shift: a shift open since 4 hours ago shows 4h (not twice that), and a
   // forgotten IN 20 hours ago (yesterday's or a double tap today) adds nothing — only the last shift runs;
   // a night shift opened yesterday at 23:00 is still on shift after midnight (its IN only in the last 24 hours)
@@ -3283,6 +3308,22 @@ let fsSeen = 0;
   pls.back = await count();
   ok(pls.box0 && pls.menu === 'Edit,Delete' && pls.shown && pls.count === '2 selected' && pls.noWindow && pls.snack && pls.hidden === '2 records' && pls.kept && pls.back === '4 records',
     'punch log: ⋮ (Edit, Delete); no boxes until Select, then a tap ticks a plate, Delete two through Undo ' + JSON.stringify(pls));
+  // A delete is awaited on the server (batch writes): a failure puts back the punches not deleted and says so
+  // (perf review admin-tab-6). The server's delete is stood in for (nothing is really deleted), the cache restored after.
+  const pdf = await p.evaluate(async () => {
+    const b = await window.__fsBackendLoad, real = b.deletePunches, keep = getPunchLog().map(e => ({...e}));
+    const two = keep.slice(0, 2).map(e => String(e.id)), calls = [];
+    b.deletePunches = async (t, ids) => { calls.push(ids.map(String)); const e = new Error('stand-in failure'); e.done = [ids[0]]; throw e; };
+    window.ManagerBridge.deletePunches(two);
+    const hidden = getPunchLog().filter(e => two.includes(String(e.id))).length;
+    await T.until(() => /not deleted/.test(document.body.innerText), 3000);
+    const r = {hidden, calls, toast: /The punches were not deleted — stand-in failure/.test(document.body.innerText),
+      first: getPunchLog().some(e => String(e.id) === two[0]), second: getPunchLog().some(e => String(e.id) === two[1])};
+    b.deletePunches = real; savePunchLog(keep); render();
+    return r;
+  });
+  ok(pdf.hidden === 0 && pdf.calls.length === 1 && pdf.calls[0].length === 2 && pdf.toast && !pdf.first && pdf.second,
+    'punch log: a delete is one awaited batch call; a failure brings back the punches not deleted and says so ' + JSON.stringify(pdf));
   // The punch window: a tap opens it; the notes and the type are saved, marked edited by admin.
   const pid = await p.evaluate(sel => document.querySelector(sel + ' [data-testid="punch-row"]').dataset.pid, PL);
   const pw = {};
@@ -4944,7 +4985,7 @@ let fsSeen = 0;
   ctx = await newCtx(); p = await page(ctx);
   const supReplies = [];
   // The supplier function's replies; `supTweak` (when set) rewrites a loadSchedule reply on its way to the page.
-  let supTweak = null, supAuth = '';
+  let supTweak = null, supAuth = '', supPlFail = false;
   await p.route(/cloudfunctions\.net\/supplier$/, async r => {
     if (r.request().method() === 'OPTIONS') return r.fallback();
     const h = r.request().headers(), body = r.request().postData() || '{}';
@@ -4953,6 +4994,7 @@ let fsSeen = 0;
     let text = await res.text();
     supReplies.push({action: JSON.parse(body).action, text});
     if (supTweak && JSON.parse(body).action === 'loadSchedule') { const j = JSON.parse(text); supTweak(j); text = JSON.stringify(j); }
+    if (supPlFail && JSON.parse(body).action === 'loadPunchLog') text = JSON.stringify({error: 'stand-in punch log failure'});
     return r.fulfill({status: res.status, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: text});
   });
   await login(p, BASE + 'supplier-portal.html', 'sup1', 'sup-pass-11');
@@ -5240,6 +5282,14 @@ let fsSeen = 0;
   await p.waitForFunction(() => !document.querySelector('[data-testid="worker-form"]'), null, {timeout: 5000}).catch(() => {});
   await p.setViewportSize({width: 1280, height: 720});
   ok(s_ph.cards && /Avi Cohen 8\.0h · 1 day · ₪50\/h · Pay ₪400 ₪40/.test(s_ph.plate) && s_ph.sheet === 'sheet', 'supplier portal: on a phone the pay table is plates and a window opens from the bottom ' + JSON.stringify(s_ph));
+  // A punch log that fails to load is the Retry state, never "no punches" (₪0 pay, false No punch alerts — perf review portals-6).
+  supPlFail = true;
+  await p.reload();
+  const spf = {retry: await waitFor(p, () => /Could not load/.test(document.body.innerText) && [...document.querySelectorAll('button')].some(b => b.textContent === 'Retry'), 15000)};
+  supPlFail = false;
+  await p.click('button:has-text("Retry")');
+  spf.back = await waitFor(p, () => !!document.querySelector('[data-testid="supplier-portal"][data-ready="1"]') && !/Could not load/.test(document.body.innerText), 15000);
+  ok(spf.retry && spf.back, 'supplier: a failed punch log shows Retry (not an empty portal), and Retry loads it ' + JSON.stringify(spf));
   // The account menu: the name, "Supplier", Sign out.
   await p.click('[data-testid="account-btn"]'); await p.waitForSelector('[data-testid="account-menu"]');
   const am = await p.evaluate(() => document.querySelector('[data-testid="account-menu"]').innerText);
@@ -5555,6 +5605,27 @@ let fsSeen = 0;
     return {href, id: m.id, start: m.start_url, startSt: await st(m.start_url), icons: await Promise.all(m.icons.map(i => st(i.src)))}; });
   ok(/^\/assets\/manifest-punch-.+\.json$/.test(mfc.href) && mfc.id === '/worker-punch.html' && mfc.start === '/worker-punch.html' && mfc.startSt === 200 && mfc.icons.length && mfc.icons.every(s => s === 200),
     'punch: the manifest is a built file with absolute paths and an id; its icons and start page load ' + JSON.stringify(mfc));
+  // The background verify (the cached link opened online) keeps the GPS reading when the site's geofence is the same:
+  // one reading for the visit, and the punch stays unlocked after the load answers (perf review punch-page-3).
+  const gvp = await page(ctx);
+  await gvp.addInitScript(() => {
+    window.__gps = 0; window.__loads = 0;
+    const g = navigator.geolocation.getCurrentPosition;
+    navigator.geolocation.getCurrentPosition = (...a) => { window.__gps++; return g(...a); };
+    const f = window.fetch;
+    window.fetch = (u, o) => {
+      const isLoad = /\/punch(\?|$)/.test(String(u)) && /"action":"load"/.test(String(o && o.body || ''));
+      // the load answers after the first reading (900 ms), so a second reading would relock a punch already unlocked
+      return isLoad ? new Promise(r => setTimeout(r, 1500)).then(() => f(u, o)).then(r => { window.__loads++; return r; }) : f(u, o);
+    };
+  });
+  await gvp.goto(BASE + 'worker-punch.html?t=tok-avi');
+  const gv = {loaded: await waitFor(gvp, () => window.__loads >= 1, 15000)};
+  // negative: nothing more within 1.5 s after the load answered (a second reading would have started at once)
+  await sleep(1500);
+  Object.assign(gv, await gvp.evaluate(() => ({gps: window.__gps, chip: document.getElementById('locChip').textContent})));
+  ok(gv.loaded && gv.gps === 1 && !/Checking/.test(gv.chip), 'punch: the background verify does not read the GPS again when the geofence is unchanged ' + JSON.stringify(gv));
+  await gvp.close();
   // Hold to punch: a short press rolls back and sends nothing; about a second punches.
   const pbb = await (await p.$('#bigPunchBtn')).boundingBox(), cx = pbb.x + pbb.width / 2, cy = pbb.y + pbb.height / 2;
   // the presses are held for a set time on purpose (that is what is tested); after the short one, a negative: nothing
