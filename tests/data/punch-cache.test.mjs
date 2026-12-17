@@ -42,6 +42,8 @@ const el = () => ({ style: {}, dataset: {}, setAttribute() {}, appendChild() {},
 const head = el();
 globalThis.document = { head, createElement: el, createTextNode: () => ({}), getElementsByTagName: () => [head], getElementById: () => null,
   addEventListener() {}, removeEventListener() {}, documentElement: el(), body: el(), querySelector: () => null, querySelectorAll: () => [] };
+// node 20 has no navigator (21+ has one, read only): the punch page reads it at load
+if (typeof globalThis.navigator === 'undefined') globalThis.navigator = { onLine: true, userAgent: 'node', standalone: false };
 globalThis.addEventListener = globalThis.addEventListener || (() => {});
 
 const res = await build({
