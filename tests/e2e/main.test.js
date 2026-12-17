@@ -1783,7 +1783,7 @@ let fsSeen = 0;
     r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore + 1;
     r.pagesB = (byId(wa.id).scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join();
     const vdocs = (byId(wa.id).docs || []).filter(d => d.type === 'visa');
-    r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the first visa a work permit (no field), the second not
+    r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the licence replaced the first visa (owner, 2026-12-17): one left, not a work permit
     r.dobB = byId(wa.id).docDob;   // the passport's birth date kept: the licence's fills only an empty one
     // (c) a worker whose passport is another: the visa's number differs — it replaces the worker's, framed "check", a toast (owner, 2026-12-17)
     const wc = {id: 'wvisa' + Date.now(), name: 'Other Passport', docType: 'passport', docGiven: 'OTHER', docSurname: 'PASSPORT', docId: 'X0000000', clientIds: [], schedule: []};
@@ -1831,7 +1831,7 @@ let fsSeen = 0;
     && visa.docA === 'visa|2027-12-30|Visa YONAS TESFAY.pdf|application/pdf|true' && visa.pagesA === 'passport*' && visa.cardA,
     'scan visa: with the passport of a new worker — the passport the primary, the visa (typed Visa) its document of type visa, its expiry the valid-until date, on the card ' + JSON.stringify(visa));
   ok(visa.kindsB === 'visa' && visa.formB === 'YONAS|TESFAY|462890479|' && visa.savedB && visa.sameB && visa.pagesB === 'passport*'
-    && visa.toastB && visa.workB === 'false,undefined' && visa.dobB === '01/02/1990',
+    && visa.toastB && visa.workB === 'false' && visa.dobB === '01/02/1990',
     'scan visa: alone on Rescan of an existing worker — no "no document", the visa document added, the worker\'s names, number, birth date and pages as they were; a document that is no work permit said in a toast and kept on its document (workAllowed: false) ' + JSON.stringify(visa));
   ok(visa.expA === '01/02/2031', 'scan visa: with a passport the document\'s expiry is the passport\'s, the visa only its own document ' + JSON.stringify(visa));
   ok(visa.kindsE === 'visa' && visa.dupE, 'scan visa: a new scan of a visa alone whose passport number is a worker\'s (as letters and digits) opens that worker ' + JSON.stringify(visa));
@@ -1989,10 +1989,12 @@ let fsSeen = 0;
     ManagerBridge.addDocs(w.id, [{id: 'dx3', type: 'visa', name: 'new.pdf', fileId: 'f3', url: 'u', mediaType: 'application/pdf', uploadedAt: new Date().toISOString(), expiry: day(300)}]);
     r.after = expired().join();
     r.level = workerDocStatus(w).level;
+    // the older visa's entry is gone (its file deleted), the other document and the contract stay (owner, 2026-12-17)
+    r.kept = w.docs.map(d => d.id).join();
     w.docs = keepDocs; render();
     return r;
   });
-  ok(dx.before === 'Visa,Other' && dx.after === 'Other' && dx.level === 'error',
+  ok(dx.before === 'Visa,Other' && dx.after === 'Other' && dx.level === 'error' && dx.kept === 'dx2,dx4,dx3',
     'documents: a new visa uploaded replaces the old one — the old one\'s expiry no longer warns; another document still does; a contract\'s old expiry never warns ' + JSON.stringify(dx));
   // The contract term (owner, 2026-10-25): a contract has no end date; the worker's term option (months, warn ahead)
   // counts from the latest contract's date — a new contract restarts it — or from the start date with no contract.
