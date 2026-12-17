@@ -603,6 +603,27 @@
 			await F.deleteDoc(F.doc(db, "tenants", t, "punches", String(id)));
 			return { ok: true };
 		}
+		/** Several punches deleted in batch writes of BATCH_LIMIT, one after another and awaited. A failure throws, with
+		*  `done` on the error: the ids of the batches already deleted (the rest are still there). */
+		async function deletePunches(t, ids) {
+			const list = [...new Set((ids || []).map(String))];
+			let done = 0;
+			try {
+				for (let i = 0; i < list.length; i += BATCH_LIMIT) {
+					const part = list.slice(i, i + BATCH_LIMIT), batch = F.writeBatch(db);
+					part.forEach((id) => batch.delete(F.doc(db, "tenants", t, "punches", id)));
+					await batch.commit();
+					done += part.length;
+				}
+			} catch (e) {
+				if (e && typeof e === "object") e.done = list.slice(0, done);
+				throw e;
+			}
+			return {
+				ok: true,
+				deleted: list.length
+			};
+		}
 		async function callUsersAdmin(params, url = USERS_ADMIN_URL) {
 			const idToken = await auth.currentUser.getIdToken();
 			const res = await fetch(url, {
@@ -1053,6 +1074,7 @@
 			savePunch,
 			updatePunch,
 			deletePunch,
+			deletePunches,
 			handleAction,
 			uploadWorkerFile,
 			UPLOAD_ACTIONS,

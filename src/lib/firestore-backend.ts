@@ -20,7 +20,7 @@
 //                               passes the start of this month minus a week);
 //                               resolves with the first snapshot's entries
 //   punchesBetween(t, from, to) one-time read of older punches, on demand
-//   savePunch / updatePunch / deletePunch  (a punch gets its worker's hrId)
+//   savePunch / updatePunch / deletePunch / deletePunches  (a punch gets its worker's hrId)
 //   idToken()                   the signed-in user's ID token (supplier portal)
 //   uploadWorkerFile(t, body, onProgress)   saveWorkerPage / saveWorkerSignature /
 //                               saveWorkerFile into Storage, replying {ok,id} (no link: a file opens through worker_docs;
@@ -584,6 +584,24 @@ export async function initFirestoreBackend() {
     await F.deleteDoc(F.doc(db,'tenants',t,'punches',String(id)));
     return {ok: true};
   }
+  /** Several punches deleted in batch writes of BATCH_LIMIT, one after another and awaited. A failure throws, with
+   *  `done` on the error: the ids of the batches already deleted (the rest are still there). */
+  async function deletePunches(t: string, ids: unknown[]): Promise<Reply> {
+    const list = [...new Set((ids || []).map(String))];
+    let done = 0;
+    try {
+      for (let i = 0; i < list.length; i += BATCH_LIMIT) {
+        const part = list.slice(i, i + BATCH_LIMIT), batch = F.writeBatch(db);
+        part.forEach(id => batch.delete(F.doc(db,'tenants',t,'punches',id)));
+        await batch.commit();
+        done += part.length;
+      }
+    } catch (e: any) {
+      if (e && typeof e === 'object') e.done = list.slice(0, done);
+      throw e;
+    }
+    return {ok: true, deleted: list.length};
+  }
 
   // ── Named data actions (handleAction) ────────────────────────────────
   // params: the action's request body (POST) or query (GET), as the app
@@ -947,7 +965,7 @@ export async function initFirestoreBackend() {
   }
 
   return {
-    login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, readWorker, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, handleAction,
+    login, loadSchedule, saveSchedule, scheduleBaseOf, listenWorkers, readWorker, listenPendingHours, listenPunches, punchesBetween, punchesOfBatch, savePunch, updatePunch, deletePunch, deletePunches, handleAction,
     uploadWorkerFile, UPLOAD_ACTIONS, isStoragePath,
     // A link to open a firm's file outside its workers (storage.rules: the firm's
     // managers read; never a worker's file — those go through the server), e.g. a

@@ -1283,6 +1283,7 @@
   "New token": "טוקן חדש",
   "The name is empty — the changes were not saved": "השם ריק — השינויים לא נשמרו",
   "The punch was not saved on the server — {0}": "הדיווח לא נשמר בשרת — {0}",
+  "The punches were not deleted — {0}": "הדיווחים לא נמחקו — {0}",
   "Reading with AI…": "קורא עם AI…",
   "Parsing spreadsheet…": "מנתח את הגיליון…",
   "The client's name is empty — changes were not saved": "שם הלקוח ריק — השינויים לא נשמרו",

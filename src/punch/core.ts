@@ -413,11 +413,19 @@ function verifyAndRefresh() {
     set({ worker: fresh });
     checkScheduleChange();
     if (!_urlHasGeo && !_geoLocked) {
+      const before = { lat: SITE.lat, lng: SITE.lng, radius: SITE.radius };
       SITE.lat = null; SITE.lng = null;
       resolveSiteFromWorker(fresh);
-      getLocation();
+      // A new reading only when the geofence moved: the reading in flight (and the unlocked button) stay otherwise.
+      if (siteMoved(before, SITE)) getLocation();
     }
   }).catch(() => {});
+}
+
+type Fence = { lat: number | null; lng: number | null; radius: number };
+/** Whether the background verify changed the site's geofence (lat, lng or radius) — only then is GPS read again. */
+export function siteMoved(a: Fence, b: Fence): boolean {
+  return a.lat !== b.lat || a.lng !== b.lng || a.radius !== b.radius;
 }
 
 export function showInvalidLink(title?: string, msg?: string, icon?: IconName) {

@@ -354,6 +354,42 @@ def test_fill_form_101_answers_reload_to_a_build_call(functions_main, monkeypatc
         assert json.loads(functions_main.fill_form_101(flask.request).get_data()) == {"error": "E_RELOAD"}
 
 
+def test_the_firebase_app_is_made_once_under_concurrent_first_requests(functions_main, monkeypatch):
+    # perf review functions-config-coldstart-4: two first requests on a cold instance both saw no app and the second
+    # initialize_app() raised ValueError (a 500, a 400 or a false 401); `_init_app` makes it once, under a lock.
+    import time
+    apps, calls, errors = {}, [], []
+
+    def init():
+        calls.append(1)
+        time.sleep(0.05)  # a slow first initialisation: every thread is past the first check meanwhile
+        if apps:
+            raise ValueError("The default Firebase app already exists.")
+        apps["[DEFAULT]"] = object()
+
+    monkeypatch.setattr(functions_main.firebase_admin, "_apps", apps)
+    monkeypatch.setattr(functions_main.firebase_admin, "initialize_app", init)
+
+    def run():
+        try:
+            functions_main._init_app()
+        except Exception as e:  # noqa: BLE001 — what the request would have answered with
+            errors.append(e)
+
+    threads = [threading.Thread(target=run) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1 and errors == [] and apps
+    functions_main._init_app()  # made: nothing more
+    assert len(calls) == 1
+    # every place that needs the app goes through it (no unlocked initialize_app left)
+    import inspect
+    src = inspect.getsource(functions_main)
+    assert src.count("initialize_app()") == 1 and "_app_lock" in src
+
+
 def test_the_self_check_is_built_once_at_a_time_and_a_failure_is_kept(functions_main, monkeypatch):
     calls = []
 

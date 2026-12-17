@@ -306,4 +306,9 @@ export function bellAct(id?: any, k?: any){ const x=__bellItems.find((y?: any)=>
 export function markAllNotifRead(){
   __bellItems.forEach((x?: any)=>{ __notifRead.delete(x.id); __notifRead.add(x.id); }); void saveNotifReads(); refreshBell();
 }
-setInterval(()=>{ if(getSession()){ refreshBell(); renderGreeting(); } }, 60e3);
+// The minute tick: the bell, the greeting and, while Today is shown, Today itself — its No punch, Late and on-shift
+// hours are worked out from the time now, so an idle Today keeps up with the bell's alerts.
+const todayShown=()=>currentTab==='dashboard' && document.visibilityState==='visible';
+setInterval(()=>{ if(getSession()){ refreshBell(); if(todayShown()) renderDashboard(); else renderGreeting(); } }, 60e3);
+// back on the page after a while: Today is brought up to now at once, not at the next tick
+document.addEventListener('visibilitychange', ()=>{ if(getSession() && todayShown()) renderDashboard(); });

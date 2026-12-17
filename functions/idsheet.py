@@ -295,9 +295,10 @@ def add_visa(doc, data, writer, lang="en"):
     return sum(add_page(doc, pic, writer, CAPTIONS[lang]["visa"], lang) for pic in pictures)
 
 
-def add_scans(doc, pages, passport_worker, font_path, lang="en"):
+def add_scans(doc, pages, passport_worker, font_path, lang="en", visa_out=None):
     """The sheet, then each other page, then the visa's pages (kind `visa`: the visa document's file), in `lang`.
-    → (Hebrew labels of what was added, for the summary page, part keys, dropped count)."""
+    → (Hebrew labels of what was added, for the summary page, part keys, dropped count). `visa_out` (a dict, when given)
+    gets, for each visa page with a `fileId`: (whether any of its pages was placed, how many were dropped)."""
     lang = lang_of(lang)
     writer = Writer(font_path)
     visas = [p for p in pages if p.get("kind") == "visa"]
@@ -318,7 +319,10 @@ def add_scans(doc, pages, passport_worker, font_path, lang="en"):
             keys.append("scan")
     for p in visas:
         before = doc.page_count
-        dropped += add_visa(doc, p["data"], writer, lang)
+        lost = add_visa(doc, p["data"], writer, lang)
+        dropped += lost
+        if visa_out is not None and p.get("fileId") is not None:
+            visa_out[str(p["fileId"])] = (doc.page_count > before, lost)
         if doc.page_count > before:
             labels.append(HE_KINDS["visa"])
             keys.append("visa")

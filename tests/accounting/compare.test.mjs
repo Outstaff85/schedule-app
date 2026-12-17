@@ -301,6 +301,21 @@ run('totals', () => { sameNum(tally.pay, tally.payOld, 'pay + travel over every 
     assert.equal(A.buildSalaryExportRows(D, 'm:2026-11').length, 0, 'the export of November: nothing');
     assert.equal(A.accAlerts(D, Object.values(oct.byWorker), oct.byClient).filter(a => a.sec === 'punch').length, 0, 'no punch alert');
   });
+  run('a Salary row\'s Delete takes whole shifts: a night across the month\'s end goes with its IN and its OUT', () => {
+    // Sat 2026-10-31 22:00 → Sun 2026-11-01 06:00 belongs to October; November has its own shift on the 2nd.
+    const log = [P('a', 'in', '2026-10-31T20:00:00Z', '22:00'), P('b', 'out', '2026-11-01T04:00:00Z', '06:00'),
+      P('c', 'in', '2026-11-02T06:00:00Z', '08:00'), P('d', 'out', '2026-11-02T10:00:00Z', '12:00'),
+      { ...P('e', 'in', '2026-10-31T06:00:00Z', '08:00'), workerId: 'n2', workerName: 'Other' }];
+    const oct = A.periodShiftIds(log, 'm:2026-10'), nov = A.periodShiftIds(log, 'm:2026-11');
+    assert.deepEqual([...oct.get('n1')], ['a', 'b'], 'October: the night whole (its OUT on 1 November too) ' + JSON.stringify([...oct]));
+    assert.deepEqual([...nov.get('n1')], ['c', 'd'], 'November: only its own shift, never the night\'s OUT ' + JSON.stringify([...nov]));
+    assert.deepEqual([...oct.get('n2')], ['e'], 'each worker only their own punches (an open shift kept)');
+    assert.ok(!nov.has('n2'), 'no ids for a worker with no shift in the period');
+    // what is left after the delete pairs cleanly: November with the night deleted from October has no OUT without IN
+    const left = log.filter(e => !oct.get('n1').includes(e.id) && e.workerId === 'n1');
+    const after = A.salaryEntriesFor({ log: left, workers: W, clients: CL, suppliers: SP, tr }, 'm:2026-11').byWorker.n1;
+    assert.ok(after && after.hours === 4 && after.warns.length === 0, 'November after the delete: 4h, no warning ' + JSON.stringify(after && { h: after.hours, w: after.warns }));
+  });
   run('Saturday night into Sunday: in the week it opened, not in This Week', () => {
     // Sat 2026-10-10 22:00 → Sun 2026-10-11 06:00 (This Week starts Sunday 2026-10-11; "now" is 2026-10-15).
     const D = { log: [P('a', 'in', '2026-10-10T19:00:00Z', '22:00'), P('b', 'out', '2026-10-11T03:00:00Z', '06:00'),

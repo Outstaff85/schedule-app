@@ -21,7 +21,7 @@ import { editedPunchTs, punchDate } from '../logic/punches';
 import { autoSave, latestHoursBatch } from '../data/store';
 import { fsTenantId, getSession, gsAuth } from '../data/session';
 import { activeTenantIdForAdmin, activeTenantProfile, adminPanes, assignWorkersToHr, assignWorkersToSupplier, firmProfileMissing, firmsPayableRows, hrColor, loadAdminCache, loadFirmsCache } from '../logic/admin';
-import { API_URL, gsDeletePunch, gsDeleteWorkerDoc, gsUpdatePunch, loadFirestoreBackend, uploadWorkerFile } from '../data/api';
+import { API_URL, gsDeletePunches, gsDeleteWorkerDoc, gsUpdatePunch, loadFirestoreBackend, uploadWorkerFile } from '../data/api';
 import { exportExcel, exportJSON, exportPDF, exportShiftsDetail } from '../logic/exports';
 import { genToken } from '../data/ids';
 import { fileForStorage, fileToUploadPages } from '../logic/uploads';
@@ -345,7 +345,7 @@ provideBridge({
   exportPunches:()=>ensureAllPunches().then((ok?: any)=>{ if(ok) exportPunchCSV(); }),
   clearPunchMonths:(months?: any)=>clearPunchMonths(months),
   savePunch:(id?: any,ed?: any)=>savePunchEdit(id,ed),
-  deletePunches:(ids?: any)=>deletePunchesNow(ids.map(String)),
+  deletePunches:(ids?: any)=>{ void deletePunchesNow(ids.map(String)); },
   // ── Admin (stage 6f-2): Firms, Users, Errors, Timings and the landing
   // screen's firms are React; the data, the saves and the calls stay here.
   adminCall:async (body?: any)=>{
@@ -774,14 +774,27 @@ function savePunchEdit(id?: any, ed?: any){
   render();
   showToast(tr('Record updated'));
 }
-// Punches deleted from the log once their Undo time is up.
-function deletePunchesNow(ids?: any){
-  const gone=getPunchLog().filter((x?: any)=>ids.includes(String(x.id)));
+// Punches deleted from the log once their Undo time is up: off the cache at once, then on the server in batch writes,
+// awaited; a failure puts back the rows not deleted (a punch that came back on the next sync would change pay
+// silently), says so and reports it.
+async function deletePunchesNow(ids?: any){
+  const want=new Set<string>((ids||[]).map(String));
+  const gone=getPunchLog().filter((x?: any)=>want.has(String(x.id)));
   if(!gone.length) return;
-  savePunchLog(getPunchLog().filter((x?: any)=>!ids.includes(String(x.id))));
-  gone.forEach((e?: any)=>gsDeletePunch(e.id));
+  savePunchLog(getPunchLog().filter((x?: any)=>!want.has(String(x.id))));
   render();
-  showToast(tr('Record deleted'));
+  try{
+    await gsDeletePunches(gone.map((e?: any)=>String(e.id)));
+    showToast(tr('Record deleted'));
+  }catch(e: any){
+    const done=new Set<string>(Array.isArray(e&&e.done)?e.done.map(String):[]);
+    const back=gone.filter((x?: any)=>!done.has(String(x.id)));
+    const have=new Set(getPunchLog().map((x?: any)=>String(x.id)));
+    savePunchLog(getPunchLog().concat(back.filter((x?: any)=>!have.has(String(x.id)))));
+    render();
+    reportError('deletePunches failed: '+((e&&e.message)||e), 'deletePunches', '');
+    showToast(tr('The punches were not deleted — {0}', {0: (e&&e.message)||String(e)}), 6000);
+  }
 }
 
 function exportPunchCSV(){

@@ -43,9 +43,19 @@ ManagerData.setHost({
   workerWindowOpen:()=>['workerOverlay','workerCardOverlay','payOverlay'].some((id?: any)=>byId(id)?.classList.contains('open')),
 });
 ManagerData.on('data', ()=>render());
-// Hours approvals compare each day with the punches: they redraw too, or a
-// day could keep showing a stale "Changed after approval".
-ManagerData.on('punches', ()=>{ if(currentTab==='dashboard') renderDashboard(); else if(isAccTab(currentTab)) renderAccounting(); else if(currentTab==='admin') renderAdmin(); });
+// New punches redraw the tab shown — Today, Workers (the today pin, the month's hours), Accounting, Admin — and the
+// open windows. Hours approvals compare each day with the punches: they redraw too, or a day could keep showing a
+// stale "Changed after approval". A burst of punch events (a month window's loads, a live sync) is one redraw.
+const PUNCH_REDRAW_MS=200;
+let punchRedraw: ReturnType<typeof setTimeout>|null=null;
+ManagerData.on('punches', ()=>{
+  if(punchRedraw) clearTimeout(punchRedraw);
+  punchRedraw=setTimeout(()=>{
+    punchRedraw=null;
+    if(currentTab==='dashboard') renderDashboard(); else if(currentTab==='workers') renderWorkersPage(); else if(isAccTab(currentTab)) renderAccounting(); else if(currentTab==='admin') renderAdmin();
+    if(island()) island()!.refreshWindows();
+  }, PUNCH_REDRAW_MS);
+});
 // An open worker card shows the worker's latest hours batch live.
 ManagerData.on('hours', ()=>{ updateHoursBadge(); refreshBell(); if(island()) island()!.refreshWindows(); if(isAccTab(currentTab)) renderAccounting(); });
 ManagerData.on('save', (s?: any)=>setSaveStatus(s));

@@ -160,6 +160,21 @@ export function periodShifts(log: AccPunch[], period: string): PeriodShift[] {
   });
   return out;
 }
+/**
+ * The punch ids a Salary row stands for, per worker: every punch of the whole
+ * shifts the row is built from (`periodShifts`) — a shift across the period's
+ * bound goes whole (its IN and its OUT), never half of it. A Salary row's
+ * Delete removes exactly these.
+ */
+export function periodShiftIds(log: AccPunch[], period: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  periodShifts(log, period).forEach(s => {
+    const list = out.get(s.workerId) || [];
+    s.entries.forEach(e => list.push(String(e.id)));
+    out.set(s.workerId, list);
+  });
+  return out;
+}
 /** The month of a period (This Month or `m:YYYY-MM`), else null. */
 export function salaryMonthOf(period: string | null | undefined): string | null {
   if (period === 'month') return localYMD(new Date()).slice(0, 7);

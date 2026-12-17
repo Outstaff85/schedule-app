@@ -156,6 +156,12 @@ export async function gsSavePunch(entry: Rec): Promise<void> {
 export async function gsDeletePunch(id: unknown): Promise<void> {
   try { await (await loadFirestoreBackend()).deletePunch(fsTenantId(), id); } catch (e) { console.warn('Firestore delete failed:', e); }
 }
+/** Several punches deleted on the server in batch writes, awaited. Throws on a failure, with `done` on the error
+ *  (the ids already deleted), so the caller can put the rest back and say so. */
+export async function gsDeletePunches(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await (await loadFirestoreBackend()).deletePunches(fsTenantId(), ids);
+}
 export async function gsUpdatePunch(data: Rec): Promise<void> {
   try { await (await loadFirestoreBackend()).updatePunch(fsTenantId(), data); } catch (e) { console.warn('Firestore update failed:', e); }
 }
