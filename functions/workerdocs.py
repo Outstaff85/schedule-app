@@ -10,7 +10,7 @@ the `worker_docs` function's actions (the old `signing.bundle` of a device that 
           4. the scans: one A4 sheet with the ID card (front and back) or the passport and the ספח, then each other
              page, then the worker's current visa (its document's pages, captioned Visa; idsheet.py) — left out when
              the stored signed Form 101 is in the bundle (it holds them already);
-          5. the other documents (`docs[]`: visa, work permit, other, an older contract) — but a visa file already
+          5. the other documents (`docs[]`: each type's latest upload — visa, work permit, insurance — and every other) — but a visa file already
              attached above (to the preview, the scans, or the stored signed Form 101 that froze it) is not repeated.
   form101 {workerId, form101}  — the preview alone, with its pages and the worker's current visa.
   file    {workerId, fileId}  — one stored file of the worker, as it is (N2b, docs/documents-plan.md → N2): its Form 101
@@ -277,10 +277,31 @@ def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=No
     return doc, dropped
 
 
+def _current_docs(docs):
+    """Of each type's entries only the latest upload (those uploaded together share its time); every "other" one —
+    `currentDocs` in src/manager/logic/workers.ts, kept equal by hand."""
+    latest = {}
+    for d in docs:
+        if d.get("type") != "other":
+            at = str(d.get("uploadedAt") or "")
+            if d.get("type") not in latest or at > latest[d.get("type")]:
+                latest[d.get("type")] = at
+    return [d for d in docs if d.get("type") == "other" or str(d.get("uploadedAt") or "") == latest.get(d.get("type"))]
+
+
 def _current_visa(w):
     """The worker's current visa entries (signing.current_visa)."""
     from signing import current_visa
     return current_visa(w)
+
+
+def _drop_visa_pages(doc):
+    """Takes off a signed Form 101's trailing visa pages: those whose caption is a visa's in any language (builder b5
+    puts the frozen visa after every other page, each page captioned). The form's own two pages always stay."""
+    words = {c["visa"] for c in idsheet.CAPTIONS.values()}
+    words |= {w[::-1] for w in words}
+    while doc.page_count > 2 and any(w in doc[doc.page_count - 1].get_text() for w in words):
+        doc.delete_page(doc.page_count - 1)
 
 
 def _visa_frozen_with(path, requests):
@@ -425,8 +446,16 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
             if data:
                 try:
                     held = _visa_frozen_with(stored, requests)
+                    signed_doc = pymupdf.open(stream=data, filetype="pdf")
+                    current = {str(x.get("fileId")) for x in _current_visa(w)}
+                    if held and current and not current <= held:
+                        # a newer visa replaces the one the signing froze, everywhere (owner, 2026-12-17): the frozen
+                        # visa's pages (the last ones, captioned Visa) are left out of the copy given; the newer visa
+                        # is attached after it below. With no visa left on the worker, the signed copy stays whole.
+                        _drop_visa_pages(signed_doc)
+                        held = set()
                     sections.append(("טופס 101" + (" (חתום)" if _signed(w) else ""), "form101-signed" if _signed(w) else "form101-stored",
-                                     pymupdf.open(stream=data, filetype="pdf")))
+                                     signed_doc))
                     if held:
                         # a signing that froze the visa holds its pages after the form's: the summary's list names it
                         # on a line of its own (owner, 2026-12-17); nothing more goes into the PDF
@@ -490,7 +519,10 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
                 sections.append((" · ".join(labels), ",".join(keys), one))
 
     if include.get("docs"):
-        rest = [d for d in docs if d.get("type") != "contract" and str(d.get("fileId") or "") not in attached] + [d for d in contracts_[1:] if allowed(d)]
+        # only each type's latest upload (an older one is replaced — owner, 2026-12-17: no duplicates; currentDocs in
+        # src/manager/logic/workers.ts, the same rule); every "other" document; no older contract
+        cur = _current_docs(docs)
+        rest = [d for d in cur if d.get("type") != "contract" and str(d.get("fileId") or "") not in attached]
         got = reader.read([d.get("fileId") for d in rest])
         for d in rest:
             data = got.get(str(d.get("fileId") or ""))

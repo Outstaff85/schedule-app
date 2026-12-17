@@ -1387,7 +1387,12 @@ let fsSeen = 0;
     const A = H.attempts();
     for (let i = 0; i < 7; i++) { A.newAttempt(new OffscreenCanvas(40, 30), 40, 30, 'photo'); A.done(); }
     const shown = await T.until(() => (document.querySelector('[data-testid="scan-queue"]') || {}).textContent === 'In queue: 5 / 5', 10000);
-    return {shown, text: (document.querySelector('[data-testid="scan-queue"]') || {}).textContent || '', waiting: (await A.queued()).length};
+    // the waiting ones only (an undecided row of the open scan is no queued attempt — the line counts the same way), read
+    // once the store settles: it is trimmed to 5 a moment after the 6th lands
+    const n = async () => (await A.queued()).filter(x => !x.undecided).length;
+    let waiting = await n();
+    for (let t = 0; t < 40 && waiting > 5; t++) { await new Promise(r => setTimeout(r, 100)); waiting = await n(); }
+    return {shown, text: (document.querySelector('[data-testid="scan-queue"]') || {}).textContent || '', waiting};
   });
   attemptsOffline = false;
   const online = await p.evaluate(async () => {
@@ -1779,11 +1784,12 @@ let fsSeen = 0;
     r.toastB = await T.until(() => toasts.some(t => /This document is not a work permit/.test(t)), 5000);
     await saveWorker({auto: true});
     await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
-    r.savedB = await T.until(() => (byId(wa.id).docs || []).filter(d => d.type === 'visa').length === 2, 20000);
-    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore + 1;
+    // the licence replaces the first visa (owner, 2026-12-17): one visa left, the new one
+    r.savedB = await T.until(() => { const v = (byId(wa.id).docs || []).filter(d => d.type === 'visa'); return v.length === 1 && v[0].workAllowed === false; }, 20000);
+    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType', 'docExpiry'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore;
     r.pagesB = (byId(wa.id).scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join();
     const vdocs = (byId(wa.id).docs || []).filter(d => d.type === 'visa');
-    r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the first visa a work permit (no field), the second not
+    r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the licence replaced the first visa (owner, 2026-12-17): one left, not a work permit
     r.dobB = byId(wa.id).docDob;   // the passport's birth date kept: the licence's fills only an empty one
     // (c) a worker whose passport is another: the visa's number differs — it replaces the worker's, framed "check", a toast (owner, 2026-12-17)
     const wc = {id: 'wvisa' + Date.now(), name: 'Other Passport', docType: 'passport', docGiven: 'OTHER', docSurname: 'PASSPORT', docId: 'X0000000', clientIds: [], schedule: []};
@@ -1831,7 +1837,7 @@ let fsSeen = 0;
     && visa.docA === 'visa|2027-12-30|Visa YONAS TESFAY.pdf|application/pdf|true' && visa.pagesA === 'passport*' && visa.cardA,
     'scan visa: with the passport of a new worker — the passport the primary, the visa (typed Visa) its document of type visa, its expiry the valid-until date, on the card ' + JSON.stringify(visa));
   ok(visa.kindsB === 'visa' && visa.formB === 'YONAS|TESFAY|462890479|' && visa.savedB && visa.sameB && visa.pagesB === 'passport*'
-    && visa.toastB && visa.workB === 'false,undefined' && visa.dobB === '01/02/1990',
+    && visa.toastB && visa.workB === 'false' && visa.dobB === '01/02/1990',
     'scan visa: alone on Rescan of an existing worker — no "no document", the visa document added, the worker\'s names, number, birth date and pages as they were; a document that is no work permit said in a toast and kept on its document (workAllowed: false) ' + JSON.stringify(visa));
   ok(visa.expA === '01/02/2031', 'scan visa: with a passport the document\'s expiry is the passport\'s, the visa only its own document ' + JSON.stringify(visa));
   ok(visa.kindsE === 'visa' && visa.dupE, 'scan visa: a new scan of a visa alone whose passport number is a worker\'s (as letters and digits) opens that worker ' + JSON.stringify(visa));
@@ -1989,10 +1995,12 @@ let fsSeen = 0;
     ManagerBridge.addDocs(w.id, [{id: 'dx3', type: 'visa', name: 'new.pdf', fileId: 'f3', url: 'u', mediaType: 'application/pdf', uploadedAt: new Date().toISOString(), expiry: day(300)}]);
     r.after = expired().join();
     r.level = workerDocStatus(w).level;
+    // the older visa's entry is gone (its file deleted), the other document and the contract stay (owner, 2026-12-17)
+    r.kept = w.docs.map(d => d.id).join();
     w.docs = keepDocs; render();
     return r;
   });
-  ok(dx.before === 'Visa,Other' && dx.after === 'Other' && dx.level === 'error',
+  ok(dx.before === 'Visa,Other' && dx.after === 'Other' && dx.level === 'error' && dx.kept === 'dx2,dx4,dx3',
     'documents: a new visa uploaded replaces the old one — the old one\'s expiry no longer warns; another document still does; a contract\'s old expiry never warns ' + JSON.stringify(dx));
   // The contract term (owner, 2026-10-25): a contract has no end date; the worker's term option (months, warn ahead)
   // counts from the latest contract's date — a new contract restarts it — or from the start date with no contract.
@@ -2023,6 +2031,7 @@ let fsSeen = 0;
       docRow: [...document.querySelectorAll('#workerCardModal [data-testid="worker-doc"]')].map(x => x.innerText).join('|').includes('Contract date ' + want),
       notices: workerNotices(w).filter(n => n.icon === 'ti-file-certificate' || n.icon === 'ti-id-badge-2').length};
     const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return localYMD(d); };
+    window.__ctReal = (w.docs || []).filter(d => d.type === 'contract');  // the contract added above: the adds below replace it
     const add = (id, at, more) => ManagerBridge.addDocs(w.id, [{id, type: 'contract', name: 'c.pdf', fileId: 'f', url: 'u', mediaType: 'application/pdf', uploadedAt: at, ...more}]);
     // an old entry with an expiry (before contracts lost theirs): the term counts from its upload, it is no document reminder
     add('cold', new Date(Date.now() + 1000).toISOString(), {expiry: day(-5)});
@@ -2045,7 +2054,7 @@ let fsSeen = 0;
   // The worker window's contract-expiry section says where the term counts from.
   const ct3 = await p.evaluate(async () => {
     const w = workers[1];
-    w.docs = (w.docs || []).filter(d => !['cold', 'c350', 'c400', 'csig'].includes(d.id)); w.expiryEnabled = true;
+    w.docs = [...(w.docs || []).filter(d => d.type !== 'contract'), ...window.__ctReal]; w.expiryEnabled = true;
     document.querySelectorAll('.overlay.open').forEach(o => closeModal(o.id)); openEditWorker(1);
     await T.until(() => !!document.querySelector('#workerModal [data-testid="editor-expiry-btn"]'), 5000);
     const btn = document.querySelector('#workerModal [data-testid="editor-expiry-btn"]');
@@ -2077,6 +2086,17 @@ let fsSeen = 0;
     && ct2.date === ctToday && ct2.type === 'Contract' && ct2.onTop && ct2.picked === ct2.pickedWant,
     'contract term: counted from the latest contract (Add document\'s Contract date, today by default; a signed one\'s signing day; an old one\'s upload), else the start date — '
     + 'a new contract ends the overdue warning, 11.5 months into a 12-month term warns, the option off never warns; the window opens with today again ' + JSON.stringify({ct0, ct1, ct2, ct3, ctToday}));
+  // A visa warns two months ahead (WORKER_DOC_WARN_DAYS: 60 days — owner, 2026-12-17): 59 days left warns, 61 not yet,
+  // a day past is expired; only the latest visa upload counts, and the bell lists it as Visa expiring
+  const visaWarn = await p.evaluate(() => {
+    const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return localYMD(d); };
+    const lv = (...docs) => workerDocExpiries({docs}).map(x => x.doc.id + ':' + x.level).join() || 'none';
+    const v = (id, n, at) => ({id, type: 'visa', name: 'v.pdf', fileId: 'f' + id, uploadedAt: at || '2026-01-01T00:00:00Z', expiry: day(n)});
+    return {d59: lv(v('a', 59)), d61: lv(v('a', 61)), past: lv(v('a', -1)),
+      newer: lv(v('old', 10), v('new', 300, '2026-06-01T00:00:00Z'))};
+  });
+  ok(visaWarn.d59 === 'a:warn' && visaWarn.d61 === 'none' && visaWarn.past === 'a:error' && visaWarn.newer === 'none',
+    'visa reminder: two months (60 days) ahead it warns, a day past it is expired; a newer visa ends the older one\'s warning ' + JSON.stringify(visaWarn));
   // A worker whose only missing document is the signature: its notice's action opens the worker card with Documents to sign, not the camera.
   const so = await p.evaluate(async () => {
     const w = workers[1], keep = JSON.stringify(w);
