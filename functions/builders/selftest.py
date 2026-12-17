@@ -83,6 +83,14 @@ def client_template():
     return doc.tobytes(garbage=4, deflate=True, no_new_id=True)
 
 
+def visa_pdf():
+    """A visa document as the scan saves it: a PDF whose one page is a picture (imagesToPdf)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(pymupdf.Rect(40, 40, 555, 802), stream=_b(TALL_JPEG), keep_proportion=True)
+    return doc.tobytes(garbage=4, deflate=True, no_new_id=True)
+
+
 def cases(version=BUILDER_VERSION):
     """{case name: a function building its PDF bytes} of one builder version. Every name is in builder_golden.json. A case
     has the same inputs in every version; from b2 on the sheet has a language (none given: English), so its Hebrew has cases too."""
@@ -105,9 +113,20 @@ def cases(version=BUILDER_VERSION):
                                                    strict=True, manifest_sha256=MANIFEST)[0],
         "sheet_passport_two_pages": lambda: sheet([{"kind": "passport", "data": _b(tall)}, {"kind": "passport", "data": _b(jpg)}], True, MANIFEST)[0],
     }
+    visa = {} if version in ("b1", "b2", "b3", "b4") else {
+        "form101_visa": lambda: form(dict(signed, extraPages=_pages(("id_front", jpg), ("sefach", tall)) + [
+                                         {"b64": base64.b64encode(visa_pdf()).decode(), "mediaType": "application/pdf", "kind": "visa"}]),
+                                     strict=True, manifest_sha256=MANIFEST)[0],
+        "form101_visa_he_passport": lambda: form(dict(PASSPORT, signaturePngBase64=sig, sheetLang="he",
+                                                      extraPages=_pages(("passport", tall), ("visa", jpg))), strict=True, manifest_sha256=MANIFEST)[0],
+        "form101_visa_positional": lambda: form(dict(signed, extraPages=[{"b64": jpg, "caption": "Document scan"}, {"b64": tall, "caption": "Document"},
+                                                                         {"b64": jpg, "kind": "visa"}]), strict=True, manifest_sha256=MANIFEST)[0],
+        "sheet_visa": lambda: sheet([{"kind": "passport", "data": _b(tall)}, {"kind": "visa", "data": visa_pdf()}], True, MANIFEST)[0],
+    }
     return {
         **he,
         **two,
+        **visa,
         "form101_empty_pages": lambda: form(FORM)[0],
         "form101_positional": lambda: form(dict(signed, extraPages=[{"b64": jpg, "caption": "Document scan"}, {"b64": tall, "caption": "Document"},
                                                                     {"b64": png, "caption": "Document"}]), strict=True, manifest_sha256=MANIFEST)[0],

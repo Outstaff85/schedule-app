@@ -14,7 +14,7 @@ export const DOWNLOAD_PARTS: DownloadPart[] = ['form101', 'contract', 'scans', '
 export const DEFAULT_INCLUDE: DownloadInclude = { form101: true, contract: false, scans: true, docs: false };
 
 /** A built PDF and what its headers say: its pages, its parts in order (summary, form101-preview / form101-signed,
- * contract, id-sheet, scan, doc), the pictures that could not be placed, what was left out (a contract that may
+ * contract, id-sheet, scan, visa, doc), the pictures that could not be placed, what was left out (a contract that may
  * hold pay, for a login that does not see pay). */
 export type WorkerPdf = { blob: Blob; name: string; pages: number; parts: string[]; dropped: number; withheld: string[] };
 

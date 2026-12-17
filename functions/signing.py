@@ -21,7 +21,7 @@ signature and any part already built stay stored and on the request. Every statu
 Withdraw, a replacing send or a second signature at the same moment cannot be overwritten.
 
 tenants/<t>/signRequests/<id>: workerId, hrId, status (sent → signing → signed; replaced,
-withdrawn), frozen {today, pages, workerName, lang, builder}, buildErrors {form101, contract: text | None}, way, templateId / templateName / templateVersion / templatePath (the template version's own
+withdrawn), frozen {today, pages, visa (from b5: the worker's current visa document, each file with its hash), workerName, lang, builder}, buildErrors {form101, contract: text | None}, way, templateId / templateName / templateVersion / templatePath (the template version's own
 file, tenants/<t>/contracts/<id>/v<n>.pdf — documents plan N3; a send made before it has its own copy,
 workers/<w>/sign/<id>/contract-template.pdf, read as stored) / templateSha256 (that file's hash, checked at every
 build; none on an older send) / templateDocxPath / templateDocxSha256 (a Word template's version: its .docx, filled in
@@ -255,6 +255,79 @@ def frozen_pages(bucket, refs):
     return out
 
 
+def current_visa(worker):
+    """The worker's current visa: of its `docs[]` entries of type visa, the latest upload — the files uploaded together
+    share their time, and an older one counts as replaced (`currentDocs` in src/manager/logic/workers.ts, the same rule,
+    kept equal by hand). → the entries, in the record's order."""
+    docs = [d for d in (worker.get("docs") if isinstance(worker.get("docs"), list) else [])
+            if isinstance(d, dict) and d.get("type") == "visa"]
+    if not docs:
+        return []
+    latest = max(str(d.get("uploadedAt") or "") for d in docs)
+    return [d for d in docs if str(d.get("uploadedAt") or "") == latest and d.get("fileId")]  # one with no file: nothing to attach
+
+
+def visa_ok(data):
+    """A visa file the builder can attach: a PDF with a page, or a picture that decodes whole."""
+    if data[:4] == b"%PDF":
+        try:
+            import pymupdf
+            return pymupdf.open(stream=data, filetype="pdf").page_count > 0
+        except Exception:
+            return False
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.load()
+        return True
+    except Exception:
+        return False
+
+
+def _visa_page(data):
+    return {"b64": base64.b64encode(data).decode(), "mediaType": "application/pdf" if data[:4] == b"%PDF" else "image/jpeg",
+            "caption": "Visa", "kind": "visa"}
+
+
+def read_visa(bucket, worker, prefix):
+    """The worker's current visa for Form 101 (current_visa) → (pages of kind `visa`, what freezes them: refs). Only a file
+    under the worker's own folder (prefix), there and readable (visa_ok); any other is left out, never a refusal: the
+    visa is attached when it is there, and a signing never waits for it."""
+    out, refs = [], []
+    for d in current_visa(worker):
+        path = str(d.get("fileId") or "")
+        if not path.startswith(prefix) or ".." in path.split("/"):
+            continue
+        b = bucket.blob(path)
+        if not b.exists():
+            continue
+        data = b.download_as_bytes()
+        if not visa_ok(data):
+            continue
+        out.append(_visa_page(data))
+        refs.append({"fileId": path, "sha256": _sha(data)})
+    return out, refs
+
+
+def frozen_visa(bucket, refs):
+    """The visa a signature was given on (read_visa's refs), these very files → pages; MissingPage when one is gone or changed."""
+    out = []
+    for r in refs:
+        path = str(r.get("fileId") or "")
+        b = bucket.blob(path)
+        if not path or not b.exists():
+            raise MissingPage(path)
+        data = b.download_as_bytes()
+        if _sha(data) != r.get("sha256"):
+            raise MissingPage(path)
+        out.append(_visa_page(data))
+    return out
+
+
+def worker_prefix(tenant, worker_id):
+    return f"tenants/{tenant}/workers/{worker_id}/"
+
+
 def _stored_pages(bucket, worker, strict=False):
     """The worker's scanned pages as they are now (read_pages)."""
     return read_pages(bucket, worker, strict)[0]
@@ -379,6 +452,13 @@ def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict
     pages = frozen_pages(bucket, frozen["pages"]) if "pages" in frozen else _stored_pages(bucket, worker, strict)
     # the sheet's language: the signer's, frozen; before the signature the language it is being viewed in
     sheet = sheet_fields(frozen.get("lang"), frozen.get("builder")) if frozen else sheet_fields(builders.sheet_lang(lang))
+    # the visa, after every page (builder b5 on): the one frozen at the signature; none for a signature frozen without
+    # it; before the signature the worker's current one
+    if builders.takes_visa(sheet["builder"]):
+        if "visa" in frozen:
+            pages = pages + frozen_visa(bucket, frozen["visa"])
+        elif not frozen:
+            pages = pages + read_visa(bucket, worker, worker_prefix(tenant, req.get("workerId")))[0]
     p = dict(req.get("form101") or {}, signDate=form101_date(req, worker, date), extraPages=pages, **sheet)
     if signature:
         p["signaturePngBase64"] = base64.b64encode(signature).decode()
@@ -550,7 +630,7 @@ def run(db, bucket, claims, body, build101, server_time=None):
                 return {"error": E_CONTRACT_BROKEN}
         # Both documents built now and thrown away: a damaged page is the manager's to put right, before the worker signs.
         rec = seal_mod.record(db, tenant)
-        error = not_ready(dict({"templatePath": tpath, "templateSha256": tsha, "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
+        error = not_ready(dict({"workerId": wid, "templatePath": tpath, "templateSha256": tsha, "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
                                 "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None,
                                 "seal": {"signature": (rec.get("signature") or {}).get("path"), "stamp": (rec.get("stamp") or {}).get("path"),
                                          "everyPage": contracts.seal_every_page(tpl)}}, **word), worker, bucket, build101, tenant=tenant, db=db)
@@ -754,6 +834,8 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
         lang = builders.sheet_lang(body.get("lang"))
         frozen = {"today": today_il(), "pages": refs, "workerName": (worker.get("name") or "").strip(), "lang": lang,
                   "builder": builders.BUILDER_VERSION if lang else "b1"}
+        if builders.takes_visa(frozen["builder"]):  # the visa it is signed with, frozen like the pages
+            frozen["visa"] = read_visa(bucket, worker, worker_prefix(tenant, req["workerId"]))[1]
         error = not_ready(dict(req, frozen=frozen, signDate=date), worker, bucket, build101, signature=sig, tenant=tenant, db=db)
         if error:
             return {"error": error}

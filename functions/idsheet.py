@@ -1,7 +1,7 @@
 """The worker's scanned pages laid out for a PDF (docs/documents-plan.md → S2, Q7), the sheet's words in the viewer's
 language (`lang`, sent by the app): ONE A4 sheet with the
 worker's document — the ID card's front and back, or the passport — and the ספח, then each other page on an
-A4 of its own. Used by "Download data" and the Form 101 preview (workerdocs.py), so the layout and the
+A4 of its own, then the worker's visa (its document's pages, each on an A4 of its own captioned "Visa"). Used by "Download data" and the Form 101 preview (workerdocs.py), so the layout and the
 words are one copy. (`builders/sheets_b1.py` and `sheets_b2.py` are frozen copies for the signed documents; this one
 serves only the previews and the bundle, which are never stored.)
 
@@ -19,10 +19,10 @@ import io
 CAPTIONS = {
     "en": {"id_front": "ID card", "id_back": "ID card (back)", "passport": "Passport", "sefach": "Appendix", "other": "Document",
            "missing": "Appendix — missing, not scanned", "title_id": "ID card", "title_id_sefach": "ID card and appendix",
-           "title_passport": "Passport", "title_passport_sefach": "Passport and appendix"},
+           "title_passport": "Passport", "title_passport_sefach": "Passport and appendix", "visa": "Visa"},
     "he": {"id_front": "תעודת זהות", "id_back": "תעודת זהות (גב)", "passport": "דרכון", "sefach": "ספח", "other": "מסמך",
            "missing": "ספח — חסר, לא נסרק", "title_id": "תעודת זהות", "title_id_sefach": "תעודת זהות וספח",
-           "title_passport": "דרכון", "title_passport_sefach": "דרכון וספח"},
+           "title_passport": "דרכון", "title_passport_sefach": "דרכון וספח", "visa": "ויזה"},
 }
 
 
@@ -32,8 +32,11 @@ def lang_of(value):
 
 
 # the Hebrew labels of the bundle's summary page, which stays Hebrew whatever the language (workerdocs.py)
-HE_KINDS = {k: CAPTIONS["he"][k] for k in ("id_front", "id_back", "passport", "sefach", "other")}
+PAGE_KINDS = ("id_front", "id_back", "passport", "sefach", "other")
+HE_KINDS = {k: CAPTIONS["he"][k] for k in PAGE_KINDS + ("visa",)}
 SHEET_KINDS = ("id_front", "id_back", "passport", "sefach")
+VISA_DPI = 150      # a visa PDF's page drawn into a picture at this…
+VISA_MAX_PX = 2400  # …but never larger than this on its long side
 
 A4 = (595, 842)
 MARGIN = 28
@@ -68,7 +71,7 @@ def split(pages, passport_worker, lang="en"):
     card worker's: the front, the back when scanned, and the ספח — its box left empty when there is none."""
     first, others, second = {}, [], None
     for p in pages:
-        k = p.get("kind") if p.get("kind") in HE_KINDS else "other"
+        k = p.get("kind") if p.get("kind") in PAGE_KINDS else "other"
         if k in SHEET_KINDS and k not in first:
             first[k] = p
         elif k == "passport" and second is None:
@@ -267,11 +270,38 @@ def sheet_title(items, lang="he"):
     return CAPTIONS[lang]["title_" + doc + ("_sefach" if "sefach" in kinds else "")]
 
 
+def visa_pictures(data):
+    """A visa document's file → its pages as pictures: a PDF's pages drawn at VISA_DPI (at most VISA_MAX_PX) as JPEGs,
+    a picture as it is. None when it is neither (a PDF that cannot be opened, or has no page)."""
+    import pymupdf
+    if data[:4] != b"%PDF":
+        return [data]
+    try:
+        src = pymupdf.open(stream=data, filetype="pdf")
+        out = []
+        for pg in src:
+            zoom = min(VISA_DPI / 72, VISA_MAX_PX / max(pg.rect.width, pg.rect.height, 1))
+            out.append(pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("jpg", jpg_quality=85))
+        return out or None
+    except Exception:
+        return None
+
+
+def add_visa(doc, data, writer, lang="en"):
+    """The visa document's pages, each on an A4 of its own captioned "Visa" in `lang`. → how many could not be placed."""
+    pictures = visa_pictures(data)
+    if not pictures:
+        return 1
+    return sum(add_page(doc, pic, writer, CAPTIONS[lang]["visa"], lang) for pic in pictures)
+
+
 def add_scans(doc, pages, passport_worker, font_path, lang="en"):
-    """The sheet, then each other page, in `lang`. → (Hebrew labels of what was added, for the summary page, part keys, dropped count)."""
+    """The sheet, then each other page, then the visa's pages (kind `visa`: the visa document's file), in `lang`.
+    → (Hebrew labels of what was added, for the summary page, part keys, dropped count)."""
     lang = lang_of(lang)
     writer = Writer(font_path)
-    items, others = split(pages, passport_worker, lang)
+    visas = [p for p in pages if p.get("kind") == "visa"]
+    items, others = split([p for p in pages if p.get("kind") != "visa"], passport_worker, lang)
     labels, keys, dropped = [], [], 0
     if items:
         before = doc.page_count
@@ -280,10 +310,16 @@ def add_scans(doc, pages, passport_worker, font_path, lang="en"):
             labels.append(sheet_title(items))
             keys.append("id-sheet")
     for p in others:
-        k = p.get("kind") if p.get("kind") in HE_KINDS else "other"
+        k = p.get("kind") if p.get("kind") in PAGE_KINDS else "other"
         if add_page(doc, p["data"], writer, CAPTIONS[lang][k], lang):
             dropped += 1
         else:
             labels.append(HE_KINDS[k])
             keys.append("scan")
+    for p in visas:
+        before = doc.page_count
+        dropped += add_visa(doc, p["data"], writer, lang)
+        if doc.page_count > before:
+            labels.append(HE_KINDS["visa"])
+            keys.append("visa")
     return labels, keys, dropped
