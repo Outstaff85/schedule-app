@@ -35,5 +35,11 @@ $src = & $w $Root
 $args2 = @($src, $head, (& $w $patch), (& $w $untracked), (& $w $changed)) + $Parts
 wsl.exe -d $Distro -u runner -- bash "$src/scripts/pretest.sh" @args2
 $code = $LASTEXITCODE
-if (-not $wasRunning) { wsl.exe --terminate $Distro | Out-Null }
+# The WSL virtual machine (vmmemWSL) stays after the distro is terminated and holds GBs (owner, 2026-12-17: shut it
+# down after the tests): wsl --shutdown when no other distro runs - another project's or Docker's is left alone.
+function Stop-WslVm {
+  $others = @((((wsl.exe -l --running --quiet) -join "`n").Replace([string][char]0, '')) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if ($others.Count -eq 0) { wsl.exe --shutdown | Out-Null; 'WSL shut down' } else { "WSL left running: $($others -join ', ')" }
+}
+if (-not $wasRunning) { wsl.exe --terminate $Distro | Out-Null; Stop-WslVm | Out-Host }
 exit $code
