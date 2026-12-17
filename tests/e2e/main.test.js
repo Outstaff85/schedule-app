@@ -1387,7 +1387,12 @@ let fsSeen = 0;
     const A = H.attempts();
     for (let i = 0; i < 7; i++) { A.newAttempt(new OffscreenCanvas(40, 30), 40, 30, 'photo'); A.done(); }
     const shown = await T.until(() => (document.querySelector('[data-testid="scan-queue"]') || {}).textContent === 'In queue: 5 / 5', 10000);
-    return {shown, text: (document.querySelector('[data-testid="scan-queue"]') || {}).textContent || '', waiting: (await A.queued()).length};
+    // the waiting ones only (an undecided row of the open scan is no queued attempt — the line counts the same way), read
+    // once the store settles: it is trimmed to 5 a moment after the 6th lands
+    const n = async () => (await A.queued()).filter(x => !x.undecided).length;
+    let waiting = await n();
+    for (let t = 0; t < 40 && waiting > 5; t++) { await new Promise(r => setTimeout(r, 100)); waiting = await n(); }
+    return {shown, text: (document.querySelector('[data-testid="scan-queue"]') || {}).textContent || '', waiting};
   });
   attemptsOffline = false;
   const online = await p.evaluate(async () => {
