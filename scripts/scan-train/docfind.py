@@ -346,6 +346,33 @@ def find_inside(sess, img, q, found, resize="capture"):
 
 # ---------- photos on a white page ----------
 
+SHOT_TALL, SHOT_ROW, SHOT_BAR_MIN, SHOT_BAR_MAX, SHOT_WHITE = 1.6, 0.9, 0.02, 0.18, 0.4   # pictures.ts screenBars
+
+
+def screen_bars(busy):
+    """A phone's screenshot (owner, 2026-12-17): a tall picture whose top and / or bottom rows are the screen's bars
+    (rows almost all not white from its edge, each run SHOT_BAR_MIN..SHOT_BAR_MAX of its height) and whose rest is
+    mostly white → (top, bottom), the rows the screen's content lies between; else None. busy: the small picture's
+    not-white map. The phone's copy: src/scan/engine/pictures.ts screenBars."""
+    h, w = busy.shape
+    if h < SHOT_TALL * w:
+        return None
+    full = busy.mean(1) >= SHOT_ROW
+    top = 0
+    while top < h and full[top]:
+        top += 1
+    bot = h
+    while bot > top and full[bot - 1]:
+        bot -= 1
+    ok = lambda n: SHOT_BAR_MIN * h <= n <= SHOT_BAR_MAX * h
+    t, b = (top if ok(top) else 0), (bot if ok(h - bot) else h)
+    if t == 0 and b == h:
+        return None
+    if top > SHOT_BAR_MAX * h or h - bot > SHOT_BAR_MAX * h:
+        return None
+    return (t, b) if 1 - busy[t:b].mean() >= SHOT_WHITE else None
+
+
 def photos_on_page(img):
     """The photos and printed documents on a white page as boxes (x0, y0, x1, y1) in pixels,
     in reading order: every band of rows where most of the page is not white, at least 12 %
@@ -353,11 +380,15 @@ def photos_on_page(img):
     gives a photo's sides; then the blocks of ink (ink_blocks: a ספח, a black-and-white copy)
     not already in a photo. None when the picture is (nearly) one photo already. A band mostly
     dark (a screenshot's bar) is not a photo; a picture whose rest is not mostly white is not a
-    white page (none). The phone's copy: src/scan/engine/pictures.ts photosOnPage."""
+    white page (none). A phone's screenshot with its bars (screen_bars): the content between them
+    is the one part. The phone's copy: src/scan/engine/pictures.ts photosOnPage."""
     H, W = img.shape[:2]
     sc = 300 / max(W, H)
     w, h = max(1, round(W * sc)), max(1, round(H * sc))
     small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+    bars = screen_bars((small.min(axis=2) < 225).astype(np.float32))
+    if bars:
+        return [(0, int(bars[0] / sc), W, min(H, int(np.ceil(bars[1] / sc))))]
     busy = (small.min(axis=2) < 225).astype(np.float32)
     rows = busy.mean(1) > 0.45
     out = []

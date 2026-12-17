@@ -52,3 +52,21 @@ def test_framed_tables_and_a_pale_card_are_no_photos():
     small = lambda img: cv2.resize(img, (round(W * 300 / H), 300), interpolation=cv2.INTER_AREA)
     assert docfind.solid_blocks(small(page([], [(120, 350, 2360, 1400), (120, 1580, 2360, 3150)]))) == []
     assert docfind.solid_blocks(small(page([(740, 500, (246, 246, 246))]))) == []
+
+
+def test_a_phone_screenshot_is_the_content_between_its_bars():
+    """owner, 2026-12-17: a visa sent in a chat came out as the chat's two bars (docfind.screen_bars,
+    the phone's copy pictures.ts screenBars)."""
+    sw, sh = 1080, 2412
+    img = np.full((sh, sw, 3), 250, np.uint8)
+    img[:217] = 20                      # the status bar and the app's bar
+    img[2123:] = 120                    # the reply bar
+    img[2170:2290, 320:970] = 40
+    img[720:960, 90:270] = (70, 80, 90)   # the holder's face on the document
+    img[770:810, 320:970] = 60
+    got = docfind.photos_on_page(img)
+    assert len(got) == 1, got
+    x0, y0, x1, y1 = got[0]
+    assert x0 == 0 and x1 == sw and abs(y0 - 217) < 0.02 * sh and abs(y1 - 2123) < 0.02 * sh, got
+    # a dark tall picture is no screenshot
+    assert docfind.screen_bars(np.ones((300, 134), np.float32)) is None
