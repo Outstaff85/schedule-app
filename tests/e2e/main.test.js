@@ -5135,7 +5135,8 @@ let fsSeen = 0;
   // own few seconds), so the snack's 5 s are not spent behind them
   const toastsGone = await p.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), null, {timeout: 15000}).then(() => true, () => false);
   await p.click(plateOf(wt1) + ' button[aria-label="Actions"]'); await p.waitForSelector('[role="menuitem"]');
-  const spl = {menu: await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim()).join()), nb, toastsGone};
+  const spl = {menu: await p.evaluate(() => [...document.querySelectorAll('[role="menuitem"]')].map(m => m.innerText.trim()).join()), nb, toastsGone,
+    ...(toastsGone ? {} : {toastsLeft: await p.evaluate(() => [...document.querySelectorAll('[data-sonner-toast]')].map(t => t.innerText.replace(/\s+/g, ' ')))})};
   await p.click('[role="menuitem"]:has-text("Delete")');
   await p.waitForFunction(id => !document.querySelector(`[data-worker-id="${id}"]`) && !!document.querySelector('[data-testid="undo-snack"]'), wt1, {timeout: 5000}).catch(() => {});
   spl.noWindow =!(await p.$('[data-testid="window"]'));
