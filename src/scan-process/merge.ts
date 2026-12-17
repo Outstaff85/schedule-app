@@ -23,8 +23,8 @@ export function extraReadWanted(primary: Rec | null, kind: string | null): boole
   if (primary.type === 'passport') return PASSPORT_EXTRA_KINDS.includes(kind || '');
   return kind === 'sefach' || missingCore(primary);
 }
-/** A contract or other non-ID page is never read as the primary. */
-export const isNonIdKind = (kind: string | null) => kind === 'contract' || kind === 'other';
+/** A contract, a visa (read on its own: docs/scan.md → Visas) or other non-ID page is never read as the primary. */
+export const isNonIdKind = (kind: string | null) => kind === 'contract' || kind === 'other' || kind === 'visa';
 
 export function mergeIsraeliIdFields(primary: Rec, extra: Rec): Rec {
   if (!primary || primary.type !== 'israeli_id' || !extra || extra.type !== 'israeli_id') return primary;

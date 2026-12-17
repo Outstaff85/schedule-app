@@ -51,6 +51,7 @@ import pathlib
 from common import (DATA, DOCTYPE_MODELS, DOCTYPES, HE_FILES, KEEP, MODELS, MRZ_MODEL, REPO, ROOT, WORK, bucket, clear_work, db,
                     model_path, next_version, read_json, sha256_of, version_of)
 from gen.real import REAL_NEEDED
+from gen.common import REAL_KINDS
 
 # flag → (its report, what it is, what writes the report, its files in ~/.scan-train/new/)
 REPORTS = {
@@ -306,6 +307,8 @@ def stats_update(on, v, now, moved):
         stats.update({"passportsSince": 0, "lastMrzTrainedAt": now, "lastMrzReport": on["mrz"]})
     if "he" in on:    # the bell's real ID cards since the reader's last training
         stats.update({"idCardsSince": 0, "lastHeTrainedAt": now, "lastHeReport": on["he"]})
+    # the real documents by kind since the last training (Admin → Scanner; functions/feedback.py real_kinds)
+    stats["realDocsSince"] = {k: 0 for k in REAL_KINDS}
     if moved:
         stats["attemptsSince"] = firestore.Increment(-moved)  # the attempts that came in since the pull stay counted
     return stats

@@ -1676,6 +1676,154 @@ let fsSeen = 0;
     return r;
   });
   ok(cfail.notice && cfail.bar === 'var(--bad)' && cfail.cleared, 'scan contract not saved: a red notice on the worker until a contract document is added ' + JSON.stringify(cfail));
+  // A visa in the scan (docs/scan.md → Visas): a page typed Visa is read on its own (aiReadVisa, mocked here — every value
+  // made up) and saved as the worker's visa document whose expiry is its valid-until date. (a) a visa with the passport of
+  // a new worker: the passport is the primary, the visa its document; (b) a visa alone on Rescan of an existing worker:
+  // the document added, the worker's data as it was; (c) a visa whose passport number is not the worker's: the document
+  // number framed "check", with a toast.
+  const visaCalls = [];
+  const VISA_READ = {type: 'visa', given: 'SAMPLE', surname: 'OTHERNAME', passportNo: '4628/90479', nationality: 'אריתראה', visaNo: '366-0000000-25',
+    visaType: 'Temp Working Permit', category: "ס' 2(א)(5) לחוק", issueDate: '01/01/2026', validUntil: '30/12/2027'};
+  await p.route(/cloudfunctions\.net\/ai_read$/, async r => {
+    if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
+    const body = JSON.parse(r.request().postData() || '{}'), json = o => r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify(o)});
+    visaCalls.push(body.action);
+    if (body.action === 'aiReadDoc') return json({ok: true, parsed: {type: 'passport', given: 'YONAS', surname: 'TESFAY', passportNo: '462890479', dob: '01/02/1990', sex: 'M', expiry: '01/02/2031', nationality: 'ERI'}});
+    // the rescan's visa (the second read) is the paper temporary licence: not a work permit, with a birth date
+    if (body.action === 'aiReadVisa') return json({ok: true, parsed: visaCalls.filter(c => c === 'aiReadVisa').length === 2
+      ? {...VISA_READ, visaType: 'Temporary license', category: 'CONDITIONAL RELEASE', dob: '05/06/1991', workAllowed: false} : {...VISA_READ, workAllowed: true}});
+    // Haiku calls every page of the first scan a passport (the visa page set to Visa on its chips), the later scans'
+    // visa pages a visa
+    if (body.action === 'aiDetectAlign') return json({ok: true, align: {kind: visaCalls.includes('aiReadVisa') ? 'visa' : 'passport', rotate: 0}});
+    if (body.action === 'aiVerifyFields') return json({ok: true, values: {}});
+    if (body.action === 'aiFindField') return json({ok: true, found: {}});
+    return r.fallback();
+  });
+  const visaFeedback = [];
+  await p.route(/cloudfunctions\.net\/scan_feedback$/, async r => {
+    if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:CORS});
+    visaFeedback.push(JSON.parse(r.request().postData() || '{}'));
+    return r.fulfill({status:200, contentType:'application/json', headers:CORS, body: JSON.stringify({ok: true, doctypeMode: 'off', dirs: {}})});
+  });
+  const visa = await p.evaluate(async ([a, b]) => {
+    const r = {}, H = await ManagerScan.hooks();
+    const toastEl = document.getElementById('toast'), toasts = [];
+    const seen = new MutationObserver(() => { const t = toastEl.textContent; if (t && toasts[toasts.length - 1] !== t) toasts.push(t); });
+    seen.observe(toastEl, {childList: true, subtree: true, characterData: true});
+    const thumbs = () => [...document.querySelectorAll('[data-testid="scan-thumb"]')];
+    // the scan window's pages given as a shot gives them, each typed; the visa's set to Visa on its chips; Done
+    // the pages an earlier scan kept on the phone (src/scan/store.ts) are not this scan's: the store emptied first
+    const noKept = () => new Promise(res => { const d = indexedDB.deleteDatabase('scanner'); d.onsuccess = d.onerror = d.onblocked = res; setTimeout(res, 1000); });
+    const scan = async (going, pics, visaAt) => {
+      window.__visaGoing = going;
+      await T.until(() => document.querySelector('[data-testid="scanner"] [data-testid="scan-status"]'), 15000);
+      // a page restored from an earlier scan: deleted from this one (the window's own Delete)
+      await T.tick(500);
+      for (const t of thumbs()) { await T.openThumb(t); await T.until(() => document.querySelector('[data-testid="page-view"]'), 3000);
+        const del = document.querySelector('[data-testid="page-view"] [data-testid="page-delete"]'); if (del) del.click();
+        await T.until(() => !document.querySelector('[data-testid="page-view"]'), 3000); }
+      await T.until(() => thumbs().length === 0, 5000);
+      await H.inject({pics: pics.map(b64 => ({b64}))});
+      await T.until(() => document.querySelectorAll('[data-testid="scan-thumb"][data-kind]').length === pics.length, 15000);
+      await T.openThumb(thumbs()[visaAt]);
+      await T.until(() => document.querySelector('[data-testid="page-view"]'), 3000);
+      // Haiku's own Visa is left as it is (no pick: not "confirmed"), its Passport changed to Visa
+      const chip = () => document.querySelector('[data-testid="kind-chip"][data-kind="visa"]') || {dataset: {}};
+      if (chip().dataset.state !== 'on') chip().click();
+      await T.until(() => chip().dataset.state === 'on', 3000);
+      document.querySelector('[data-testid="page-view"]').click(); await T.until(() => !document.querySelector('[data-testid="page-view"]'), 3000);
+      const kinds = thumbs().map(e => e.dataset.kind).join();
+      document.querySelector('[data-testid="scan-done"]').click();
+      await window.__visaGoing;
+      await T.scanClosed();
+      await T.until(() => document.getElementById('workerOverlay').classList.contains('open') && document.getElementById('wGiven'), 8000);
+      return kinds;
+    };
+    const visaDoc = w => (w.docs || []).find(d => d.type === 'visa');
+    const byId = id => workers.find(x => x.id === id);
+    // (a) a new worker: the passport and its visa in one scan
+    await noKept();
+    r.kindsA = await scan(startNewScan(), [a, b], 1);
+    r.formA = [T.val('wGiven'), T.val('wSurname'), T.val('wDocId'), T.scan('wDocId')].join('|');
+    r.packet = (window.__aiPacketOtherPages || []).map(x => x.kind + (x.visa ? ':visa' : '')).join();
+    await saveWorker({auto: true});
+    await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
+    const wa = workers.find(x => x.docId === '462890479' && x.docGiven === 'YONAS');
+    if (!wa) { r.last = workers.slice(-3).map(x => [x.docGiven, x.docSurname, x.docId, x.docType].join('|')); seen.disconnect(); r.toasts = toasts; return r; }
+    r.savedA = await T.until(() => wa && visaDoc(byId(wa.id)), 20000);
+    const da = wa ? visaDoc(byId(wa.id)) || {} : {};
+    r.docA = [da.type, da.expiry, da.name, da.mediaType, !!da.fileId].join('|');
+    r.pagesA = wa ? (byId(wa.id).scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join() : '';
+    const ia = workers.findIndex(x => wa && x.id === wa.id);
+    openWorkerCard(ia);
+    r.cardA = await T.until(() => document.querySelector('#workerCardModal [data-testid="worker-doc"][data-doc="' + da.id + '"]'), 5000);
+    closeModal('workerCardOverlay');
+    // (b) an existing worker: a visa alone on Rescan — the document added, nothing of the worker changed
+    const before = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType'].map(k => byId(wa.id)[k]));
+    const docsBefore = (byId(wa.id).docs || []).length;
+    openEditWorker(ia); await T.until(() => document.querySelector('#workerModal [data-testid="worker-editor"]'), 5000);
+    await noKept();
+    r.kindsB = await scan(rescanFromWorkerModal(), [b], 0);
+    r.formB = [T.val('wGiven'), T.val('wSurname'), T.val('wDocId'), T.scan('wDocId')].join('|');
+    r.toastB = await T.until(() => toasts.some(t => /This document is not a work permit/.test(t)), 5000);
+    await saveWorker({auto: true});
+    await T.until(() => !document.getElementById('workerOverlay').classList.contains('open'), 15000);
+    r.savedB = await T.until(() => (byId(wa.id).docs || []).filter(d => d.type === 'visa').length === 2, 20000);
+    r.sameB = JSON.stringify(['docGiven', 'docSurname', 'docId', 'docDob', 'docType'].map(k => byId(wa.id)[k])) === before && (byId(wa.id).docs || []).length === docsBefore + 1;
+    r.pagesB = (byId(wa.id).scanPages || []).map(x => x.kind + (x.primary ? '*' : '')).join();
+    const vdocs = (byId(wa.id).docs || []).filter(d => d.type === 'visa');
+    r.workB = vdocs.map(d => String(d.workAllowed)).sort().join();   // the first visa a work permit (no field), the second not
+    r.dobB = byId(wa.id).docDob;   // the passport's birth date kept: the licence's fills only an empty one
+    // (c) a worker whose passport is another: the visa's number differs — framed "check", a toast; the worker's kept
+    const wc = {id: 'wvisa' + Date.now(), name: 'Other Passport', docType: 'passport', docGiven: 'OTHER', docSurname: 'PASSPORT', docId: 'X0000000', clientIds: [], schedule: []};
+    workers.push(wc); render();
+    openEditWorker(workers.length - 1); await T.until(() => document.querySelector('#workerModal [data-testid="worker-editor"]'), 5000);
+    toasts.length = 0;
+    await noKept();
+    r.kindsC = await scan(rescanFromWorkerModal(), [b], 0);
+    r.formC = [T.val('wGiven'), T.val('wDocId'), T.scan('wDocId')].join('|');
+    r.toastC = await T.until(() => toasts.some(t => /4628\/90479/.test(t) && /X0000000/.test(t)), 5000);
+    closeModal('workerOverlay'); window.__aiRescannedWorkerId = null; window.__aiScanImage = null; window.__aiPacketOtherPages = [];
+    seen.disconnect();
+    await ManagerBridge.deleteWorkers([wa.id, wc.id]);
+    return r;
+  }, [JPG, JPG2]);
+  const vc = n => visaCalls.filter(c => c === n).length;
+  ok(visa.kindsA === 'passport,visa' && visa.formA === 'YONAS|TESFAY|462890479|' && visa.packet === 'visa:visa' && visa.savedA
+    && visa.docA === 'visa|2027-12-30|Visa YONAS TESFAY.pdf|application/pdf|true' && visa.pagesA === 'passport*' && visa.cardA,
+    'scan visa: with the passport of a new worker — the passport the primary, the visa (typed Visa) its document of type visa, its expiry the valid-until date, on the card ' + JSON.stringify(visa));
+  ok(visa.kindsB === 'visa' && visa.formB === 'YONAS|TESFAY|462890479|' && visa.savedB && visa.sameB && visa.pagesB === 'passport*'
+    && visa.toastB && visa.workB === 'false,undefined' && visa.dobB === '01/02/1990',
+    'scan visa: alone on Rescan of an existing worker — no "no document", the visa document added, the worker\'s names, number, birth date and pages as they were; a document that is no work permit said in a toast and kept on its document (workAllowed: false) ' + JSON.stringify(visa));
+  ok(visa.formC === 'OTHER|X0000000|check' && visa.toastC,
+    'scan visa: a visa whose passport number is not the worker\'s — the document number framed "check", a toast, the number kept ' + JSON.stringify(visa));
+  // the training (docs/scan.md → Training examples): every visa page's example carries its copy (KEEP_ALL — not one in
+  // five), Haiku's untouched Visa too; the full documents carry the visa's read, each page's read and what its
+  // document was saved with — the passport's with its pages, the visa alone's with the visa's only
+  const vex = visaFeedback.filter(b => b.action === 'add').flatMap(b => b.examples || []).filter(e => e.doctypeFixed === 'visa');
+  const vdoc = visaFeedback.filter(b => b.action === 'document');
+  ok(vex.length === 3 && vex.every(e => !!e.pageImage) && vex.filter(e => e.doctypeModel === 'visa' && e.keep === true && !e.doctypeConfirmed).length === 2,
+    'scan visa, training: every visa page sends its type with a copy of the page — a changed one, and each of Haiku\'s untouched Visas (keep, not one in five) ' + JSON.stringify(vex.map(e => ({m: e.doctypeModel, keep: e.keep, copy: !!e.pageImage, c: e.doctypeConfirmed}))));
+  const d1 = vdoc[0] || {}, d2 = vdoc[1] || {};
+  ok(vdoc.length === 2 && d1.pages.map(x => x.doctype + (x.primary ? '*' : '')).join() === 'passport*,visa' && d1.visa.visaNo === '366-0000000-25'
+    && d1.visaReads.length === 1 && d1.visaSaved.expiry === '2027-12-30' && !('workAllowed' in d1.visaSaved)
+    && d2.pages.map(x => x.doctype + (x.primary ? '*' : '')).join() === 'visa' && d2.visa.workAllowed === false && d2.visaSaved.workAllowed === false
+    && JSON.stringify(d2.read) === '{}' && d2.saved.docId === '462890479',
+    'scan visa, training: the full document carries the visa pages, the visa\'s read and each page\'s, and its document\'s expiry and workAllowed — with the passport, and for a visa alone ' + JSON.stringify(vdoc.map(d => ({pages: (d.pages || []).map(x => x.doctype), visa: d.visa, saved: d.visaSaved}))));
+  ok(vc('aiReadVisa') === 3 && vc('aiReadDoc') === 1,
+    'scan visa: each visa page read by aiReadVisa, never as an ID card or passport (one full read: the passport) ' + JSON.stringify({aiReadVisa: vc('aiReadVisa'), aiReadDoc: vc('aiReadDoc')}));
+  await p.unroute(/cloudfunctions\.net\/scan_feedback$/); await p.unroute(/cloudfunctions\.net\/ai_read$/);
+  // A scanned visa that could not be saved marks the worker until a visa document is added.
+  const vfail = await p.evaluate(() => {
+    const w = workers[1]; w.visaUploadFailed = true;
+    const n = workerNotices(w).find(x => x.title === 'Visa not saved');
+    const r = {notice: !!n && n.lvl === 'red' && !!n.act, bar: workerBarColor(w, workerNotices(w))};
+    ManagerBridge.addDocs(w.id, [{id: 'dv1', type: 'visa', name: 'v.pdf', fileId: 'f', mediaType: 'application/pdf', uploadedAt: new Date().toISOString(), expiry: '2030-01-01'}]);
+    r.cleared = !w.visaUploadFailed && !workerNotices(w).some(x => x.title === 'Visa not saved');
+    w.docs = (w.docs || []).filter(d => d.id !== 'dv1'); render();
+    return r;
+  });
+  ok(vfail.notice && vfail.bar === 'var(--bad)' && vfail.cleared, 'scan visa not saved: a red notice on the worker until a visa document is added ' + JSON.stringify(vfail));
   // Field search: the card's missing rows and the modal's marked fields search the saved scan
   // real pictures: this worker signs later on, and a signed Form 101 is never built without a page it cannot place
   const fsSide = await putSidecar({workerId:'w1', scanB64:JPG, scanMediaType:'image/jpeg', sigPng:null, extraPages:[{b64:JPG2, mediaType:'image/jpeg'}]});
@@ -4536,7 +4684,9 @@ let fsSeen = 0;
     if (r.request().method() === 'OPTIONS') return r.fulfill({status:204, headers:SFCORS});
     const b = JSON.parse(r.request().postData() || '{}'); sfCalls.push(b);
     if (b.action === 'stats') return r.fulfill({status:200, contentType:'application/json', headers:SFCORS, body: JSON.stringify({ok: true, due: false, edgesSince: 42, doctypesDue: false,
-      doctypes: {id_front: 30, id_back: 12, sefach: 20, passport: 8, contract: 5}, stats: {documents: 7, fieldsCorrected: 3, shadowPages: 10, shadowModelRight: 9, shadowHaikuRight: 8, mrzShadowPassports: 4, mrzShadowRight: 3, mrzAiRight: 2, heShadowCards: 5, heShadowRight: 4, heAiRight: 3},
+      doctypes: {id_front: 30, id_back: 12, sefach: 20, passport: 8, contract: 5},
+      realDocs: {visa: {all: 6, since: 2}, passport_foreign: {all: 9, since: 4}, passport_isr: {all: 3, since: 1}, id_front: {all: 11, since: 5}, id_back: {all: 0, since: 0}, sefach: {all: 7, since: 7}},
+      stats: {documents: 7, fieldsCorrected: 3, shadowPages: 10, shadowModelRight: 9, shadowHaikuRight: 8, mrzShadowPassports: 4, mrzShadowRight: 3, mrzAiRight: 2, heShadowCards: 5, heShadowRight: 4, heAiRight: 3},
       loop: {latest: null, history: [
         {id: 'cyc-2', startedAt: '2026-10-28T02:00:00Z', finishedAt: '2026-10-28T05:00:00Z', state: 'rejected', due: {}, version: null, branch: null, prUrl: null, notes: [], needsOwner: [], log: null,
           models: {doctype: {trained: true, verdict: 'no', failed: ['turn exam under 98%'], examReport: null}}},
@@ -4555,6 +4705,8 @@ let fsSeen = 0;
       shadow: root.querySelector('[data-testid="scan-shadow"]').textContent,
       mrz: root.querySelector('[data-testid="scan-mrz"]').textContent,
       he: root.querySelector('[data-testid="scan-he"]').textContent,
+      real: [...root.querySelectorAll('[data-testid="scan-real"] [data-kind]')].map(r => r.dataset.kind + ':' + r.dataset.all + '/' + r.dataset.since).join(','),
+      realText: (root.querySelector('[data-testid="scan-real"] [data-kind="passport_isr"]') || {}).textContent,
       on: root.querySelector('[data-testid="scan-collect"] [data-firm="tenant-one"]').getAttribute('data-state'),
       loop: [...root.querySelectorAll('[data-testid="scan-loop-row"]')].map(r => r.dataset.state + '|' + r.textContent + '|' + ((r.querySelector('[data-testid="scan-loop-pr"]') || {}).href || '')).join(' / ')};
   }));
@@ -4569,6 +4721,8 @@ let fsSeen = 0;
   ok(sa.shown && sa.figs.endsWith(',42/20,5/20,7,3') && sa.mode === 'shadow' && /10 pages/.test(sa.shadow) && /90%/.test(sa.shadow) && /80%/.test(sa.shadow) && /4 passports/.test(sa.mrz) && /75%/.test(sa.mrz) && /50%/.test(sa.mrz) && /5 ID cards/.test(sa.he) && /80%/.test(sa.he) && /60%/.test(sa.he) && sa.on === 'checked'
     && sa.after && /"mixed"/.test(sa.sent) && /"tenant-one":false/.test(sa.sent),
     'Admin → Scanner: the figures, the shadow, the passport zone reader\'s and the Hebrew field reader\'s shadow, the document type model set to Mixed and a firm\'s full documents turned off (scan_feedback) ' + JSON.stringify(sa));
+  ok(sa.real === 'visa:6/2,passport_foreign:9/4,passport_isr:3/1,id_front:11/5,id_back:0/0,sefach:7/7' && /Israeli passports.*3 in all · 1 since the last training/.test(sa.realText || ''),
+    'Admin → Scanner: the real documents collected by kind — visas, foreign and Israeli passports apart, ID card front and back, ספח — in all and since the last training ' + JSON.stringify({real: sa.real, text: sa.realText}));
   ok(/^rejected\|.*Not better — nothing published.*Document type: not better.*Document type: turn exam under 98%\| \/ published\|.*Published to the lab · v9.*Document edges: better.*Merge the pull request.*\|https:\/\/github\.com\/Outstaff85\/schedule-app\/pull\/400$/.test(sa.loop || ''),
     'Admin → Scanner → Automatic training: the last cycles newest first — the state, the version, each model\'s verdict, the reason and the PR link ' + JSON.stringify(sa.loop));
   // Admin lists draw 10 rows at first (Errors, Timings), at phone and desktop sizes

@@ -3,7 +3,9 @@
 // the site (Hugging Face) —, how the document type model is used (Off / Shadow: it reads beside
 // Haiku, only compared / Mixed: a page it is sure of needs no Haiku), the shadow's figures, the
 // passport zone reader's figures in shadow (H8b: right on how many saved passports, against the AI), and
-// which firms' full documents are collected for the field reader model (on unless turned off), and the
+// which firms' full documents are collected for the field reader model (on unless turned off), the real documents
+// collected by kind (visas, foreign and Israeli passports, ID card front and back, ספח — in all and since the last
+// training), and the
 // automatic training cycle on the owner's PC: its last cycles (docs/scan-training.md → The automatic cycle → Reports).
 // The figures and the settings come from scan_feedback (src/scan/server.ts).
 import * as React from 'react';
@@ -25,6 +27,9 @@ import type { AdminSnapshot, ManagerBridge } from './bridge';
 const RETRAIN_AT = 20, DOCTYPE_AT = 20; // functions/feedback.py RETRAIN_AT, DOCTYPE_AT
 const DOCTYPES = ['id_front', 'id_back', 'sefach', 'passport', 'contract'] as const;
 const HF_MODELS = 'https://huggingface.co/OutStaff/scanner-models';
+/** The real documents by kind (functions/feedback.py REAL_KINDS), as Admin → Scanner names them. */
+const REAL_KINDS: [string, string][] = [['visa', 'Visas'], ['passport_foreign', 'Foreign passports'], ['passport_isr', 'Israeli passports'],
+  ['id_front', 'ID cards (front)'], ['id_back', 'ID cards (back)'], ['sefach', 'Appendices (ספח)']];
 
 async function versionOf(path: string): Promise<string> {
   try { const r = await fetch(path, { cache: 'no-cache' }); return r.ok ? String((await r.json()).version || '—') : '—'; } catch { return '—'; }
@@ -75,6 +80,21 @@ export function ScanAdmin({ snap, api }: { snap: AdminSnapshot; api: ManagerBrid
           </a>
           <span className="text-muted-foreground">{tr('Training runs on the PC: /scan-train, when the bell says it is due.')}</span>
         </div>
+      </Section>
+
+      <Section label={tr('Real documents collected')} panel>
+        <p className="mb-2 text-sm text-muted-foreground">{tr('Counted on each document saved after a scan; a passport is Israeli by the nationality its zone gives, else the AI\'s.')}</p>
+        {!stats ? <Skeleton className="h-24 w-full" /> : (
+          <div className="grid gap-1 text-sm" data-testid="scan-real">
+            {REAL_KINDS.map(([k, label]) => {
+              const n = stats.realDocs?.[k] || { all: 0, since: 0 };
+              return <div key={k} className="flex justify-between gap-3" data-kind={k} data-all={n.all} data-since={n.since}>
+                <span>{tr(label)}</span>
+                <span className="text-muted-foreground">{tr('{0} in all · {1} since the last training', { 0: n.all, 1: n.since })}</span>
+              </div>;
+            })}
+          </div>
+        )}
       </Section>
 
       <AutoTraining history={stats ? stats.loop?.history || [] : null} locale={snap.locale} />

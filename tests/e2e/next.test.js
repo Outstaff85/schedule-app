@@ -524,7 +524,7 @@ async function scanner(browser) {
 
   // its type and % open the page large: the type chips with the model's %, Fix corners, Delete, Looks good
   await press(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-open]');
-  await until(async () => await p.locator(cam + ' [data-testid=page-view] [data-testid=kind-chip]').count() === 6);
+  await until(async () => await p.locator(cam + ' [data-testid=page-view] [data-testid=kind-chip]').count() === 7);
   await settled(p, cam + ' [data-testid=page-view]');
   const view = await p.evaluate(cam => {
     const v = document.querySelector(cam + ' [data-testid=page-view]');
@@ -533,7 +533,7 @@ async function scanner(browser) {
     return { chips: v.querySelectorAll('[data-testid=kind-chip]').length, on: on && on.dataset.kind, model: model && model.textContent,
       modelOn: !!v.querySelector('[data-testid=kind-chip][data-kind=id_front] [data-testid=kind-model]'), fix: !!v.querySelector('[data-testid=page-fix]'), del: !!v.querySelector('[data-testid=page-delete]'), keep: !!v.querySelector('[data-testid=page-keep]'), img: !!v.querySelector('img[data-testid=page-view-img]') };
   }, cam);
-  ok(view && view.chips === 6 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img, 'scanner: a photo\'s type opens the page large — six type chips, the model\'s answer marked 97%, Fix corners, Delete, Looks good ' + JSON.stringify(view));
+  ok(view && view.chips === 7 && view.on === 'id_front' && view.model === '97%' && view.modelOn && view.fix && view.del && view.keep && view.img, 'scanner: a photo\'s type opens the page large — seven type chips (the visa too), the model\'s answer marked 97%, Fix corners, Delete, Looks good ' + JSON.stringify(view));
   await p.screenshot({ path: path.join(OUT, 'scanner-page.png') });
   await press(cam + ' [data-testid=kind-chip][data-kind=sefach]');
   const picked = async () => await p.locator(cam + ' [data-testid=kind-chip][data-kind=sefach]').getAttribute('data-state') === 'on' && /Appendix/.test(await p.locator(cam + ' [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-kind]').innerText());
@@ -600,7 +600,7 @@ async function scanner(browser) {
   // the still screens: a photo grown in the strip, a page opened large, the corner editor
   ok(await visible(p, '[data-testid=scanner-grow] [data-testid=scan-thumb][data-selected] [data-testid=scan-thumb-delete]') && await visible(p, '[data-testid=scanner-grow] [data-testid=scan-thumb-fix]'), 'scanner: the gallery\'s photo grown in the strip');
   await p.locator('[data-testid=scanner-grow]').screenshot({ path: path.join(OUT, 'scanner-screen-grow.png') });
-  ok(await visible(p, '[data-testid=scanner-page] [data-testid=page-view]') && await p.locator('[data-testid=scanner-page] [data-testid=kind-chip]').count() === 6, 'scanner: the gallery\'s second screen is a page opened large');
+  ok(await visible(p, '[data-testid=scanner-page] [data-testid=page-view]') && await p.locator('[data-testid=scanner-page] [data-testid=kind-chip]').count() === 7, 'scanner: the gallery\'s second screen is a page opened large (seven type chips, the visa too)');
   ok(await visible(p, '[data-testid=scanner-fix] [data-testid=corner-editor]'), 'scanner: the gallery\'s third screen is the corner editor');
   // a whole side moves (owner's template pair 6): the right side by its middle bar, the bottom side by its line
   // itself away from its handles — both corners of each side together, along the side's normal; the others stay

@@ -89,6 +89,7 @@ jobs:
           node tests/scan/files.test.mjs
           node tests/scan/phone_parity.test.mjs
           node tests/scan/mrz-sex.test.mjs
+          node tests/scan/mrz-visa.test.mjs
           node tests/scan/turn.test.mjs
           node tests/scan/quad-edit.test.mjs
           node tests/scan/back.test.mjs

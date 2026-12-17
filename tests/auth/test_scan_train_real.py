@@ -417,3 +417,49 @@ def test_a_type_picked_on_the_site_reaches_training_as_a_human_confirmed_type():
     text = (HERE.parents[1] / "src" / "scan" / "Scanner.tsx").read_text(encoding="utf-8")
     body = text[text.index("async function examples("):text.index("async function jpegB64(")]
     assert "doctypeConfirmed: true" in body and "p.picked" in body
+
+
+# ---------- the visa: collected for stage 2, counted, never another class ----------
+def test_a_visa_is_kept_for_stage_2_and_counted_never_trained_as_another_type(monkeypatch):
+    # not one of the model's types yet: no row teaches it (nor "other"), and it is counted, not dropped silently
+    assert real.doctype_target({"doctypeFixed": "visa", "doctypeModel": "passport", "doctypeBy": "haiku"}) is None
+    recs = [("r1", {"pageImage": "p.jpg", "doctypeFixed": "visa", "doctypeModel": "visa"}, None),
+            ("r2", {"pageImage": "q.jpg", "doctypeFixed": "passport", "doctypeModel": "passport"}, None),
+            ("r3", {"doctypeFixed": "visa"}, None)]   # no copy: nothing kept
+    docs = [("d", {"pages": [{"doctype": "visa"}, {"doctype": "passport", "primary": True}]})]
+    assert real.stage2_counts(recs, docs) == {"visa": 2}
+    assert real.stage2_line({"visa": 2}) == "visa: 2 kept for stage 2"
+    # every visa page carries its copy (Scanner.tsx KEEP_ALL): once the model has the class, each is its own sample
+    monkeypatch.setattr(gc, "DOCTYPES", gc.DOCTYPES + ("visa",))
+    assert real.doctype_target({"doctypeFixed": "visa", "doctypeModel": "visa", "doctypeBy": "haiku"})["sampleWeight"] == 1
+    assert real.doctype_target({"doctypeFixed": "passport", "doctypeModel": "passport", "doctypeBy": "haiku"})["sampleWeight"] == real.KEEP_EVERY
+
+
+def test_real_documents_are_counted_by_kind_israeli_passports_apart():
+    doc = lambda kinds, **kw: {"pages": [{"doctype": k} for k in kinds], **kw}
+    docs = [("a", doc(["passport", "visa"], mrzShadow={"nationality": "ERI"})),
+            ("b", doc(["passport"], read={"nationality": "ISR"})),                    # no zone: the AI's nationality
+            ("c", doc(["passport"], mrzShadow={"nationality": "ISR"}, read={"nationality": "ERI"})),   # the zone's wins
+            ("d", doc(["id_front", "id_back", "sefach"])),
+            ("e", doc(["passport"]))]                                                 # no nationality: foreign
+    assert real.real_docs_by_kind(docs) == {"visa": 1, "passport_foreign": 2, "passport_isr": 2, "id_front": 1, "id_back": 1, "sefach": 1}
+    assert gc.real_kinds(doc(["passport", "passport", "contract"], read={"nationality": "ישראל"})) == ["passport_isr"]
+
+
+def test_the_real_kinds_rule_is_the_servers():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fb_real", pathlib.Path(__file__).resolve().parents[2] / "functions" / "feedback.py")
+    fb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fb)
+    assert fb.REAL_KINDS == gc.REAL_KINDS and fb.ISRAELI == gc.ISRAELI
+    for d in ({"pages": [{"doctype": "passport"}], "read": {"nationality": "ISR"}}, {"pages": [{"doctype": "visa"}, {"doctype": "sefach"}]},
+              {"pages": [{"doctype": "passport"}], "mrzShadow": {"nationality": "UKR"}}, {"pages": []}):
+        assert fb.real_kinds(d) == gc.real_kinds(d)
+
+
+def test_gen_status_shows_the_real_documents_by_kind_and_the_stage_2_visas(tmp_path):
+    from gen import status
+    assert "no count yet" in status.real_kinds_lines(tmp_path)[0]
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "real.json").write_text(json.dumps({"realDocs": {"visa": 3, "passport_isr": 1}, "stage2": {"visa": 4}}), encoding="utf-8")
+    assert status.real_kinds_lines(tmp_path) == ["real documents saved, by kind: visa 3, passport_isr 1", "visa: 4 kept for stage 2"]

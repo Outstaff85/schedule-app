@@ -11,7 +11,7 @@ import { tr } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { DOCTYPE_LABELS, DOCTYPES, type Doctype } from '../engine/doctypes';
+import { DOCTYPE_LABELS, PAGE_KINDS, type Doctype } from '../engine/doctypes';
 import { kindOf, type UiPage } from './useScanSession';
 
 /** How sure the model is, as the chip says it. */
@@ -55,7 +55,7 @@ export function PageView({ page, index, onChoose, onFix, onDelete, onKeep, onClo
         </div>
         <ToggleGroup type="single" value={kind || ''} onValueChange={v => { if (v) onChoose(v as Doctype); }}
           data-testid="kind-chips" className="flex-wrap !bg-transparent !border-0 !p-0">
-          {DOCTYPES.map(k => (
+          {PAGE_KINDS.map(k => (
             <ToggleGroupItem key={k} value={k} data-testid="kind-chip" data-kind={k}
               className="h-[34px] flex-none rounded-full border border-white/15 bg-white/6 px-3">
               {tr(DOCTYPE_LABELS[k])}

@@ -488,4 +488,6 @@ def test_a_reader_published_resets_its_bell_counter(monkeypatch):
     assert both["passportsSince"] == 0 and both["idCardsSince"] == 0 and both["lastVersion"] == "v7"
     only = pub.stats_update({"doctypes": {"c": 3}}, "v7", "now", 0)
     assert "passportsSince" not in only and "idCardsSince" not in only
+    # the real documents by kind since the last training (Admin → Scanner): cleared by every publish
+    assert both["realDocsSince"] == only["realDocsSince"] == {k: 0 for k in ("visa", "passport_foreign", "passport_isr", "id_front", "id_back", "sefach")}
     assert "passportsSince reset" in pub.described(pub.stats_update({"mrz": {}}, "v7", "now", 0))

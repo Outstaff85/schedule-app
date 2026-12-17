@@ -23,10 +23,10 @@ async function run(label, fn) {
 // every import of session.ts but itself → a stub; readPages waits for globalThis.__readPages
 const STUBS = {
   './read': 'export const readPages = (...a) => globalThis.__readPages(...a);',
-  './ai': 'export const readDoc = null, extraPageReader = null, verifierFor = null, verifyOneFor = null;',
+  './ai': 'export const readDoc = null, extraPageReader = null, verifierFor = null, verifyOneFor = null, readVisa = null;',
   './worker': 'export const workerFields = r => ({ ...r });',
   './he': 'export const heShadowFields = () => null;',
-  './mrz': 'export const mrzFields = () => null; export const parseMrz = () => null;',
+  './mrz': 'export const mrzFields = m => m; export const parseMrz = (t, y, k) => (k === \'visa\' ? { visaNo: t.split(\'\\n\')[1] } : null);',
   '@/scan/doctype': 'export const detectDoctype = async () => ({ kind: null }); export const rotateImage = async b => b;',
   '@/scan/server': 'export const newScanSession = () => { globalThis.__sessions = (globalThis.__sessions || 0) + 1; };',
   '@/manager/data/telemetry': 'export const reportTiming = () => {};',
@@ -95,6 +95,56 @@ await run('a read nothing cancelled stores its pages', async () => {
   assert.equal((await p).record.given, 'C');
   assert.equal(ctx.__aiScanImage.b64, 'C-front');
   assert.equal(ctx.__aiPacketOtherPages.map(p => p.b64).join(), 'C-back');
+});
+
+// A visa (docs/scan.md → Visas): its pages go to the save marked with the scan's visa, never into the reads the
+// record was made of; a scan of a visa alone is no failure (the manager's) — the supplier's, which keeps no visa, is.
+const visaPage = (b64, read) => ({ ...page(b64, 'visa', false), read });
+const VISA = { type: 'visa', given: 'SAMPLE', passportNo: '1234/56789', validUntil: '31/12/2027' };
+await run('a visa alone: no record, the visa, its pages kept for the save only', async () => {
+  const { ctx, S, answer } = fresh();
+  S.resetScan();
+  const p = S.readScan([{ b64: 'v', mediaType: 'image/jpeg', kind: 'visa', upright: true, mrz: ['V<ISR', 'B10123456'] }], () => {});
+  await Promise.resolve();
+  answer()({ record: null, pages: [visaPage('V-1', VISA)], visa: VISA });
+  const r = await p;
+  assert.equal(r.record, null);
+  assert.equal(r.visa.validUntil, '31/12/2027');
+  assert.equal(ctx.__aiScanImage, null);
+  assert.equal(JSON.stringify(ctx.__aiPacketOtherPages.map(x => [x.b64, x.kind, x.visa.passportNo])), '[["V-1","visa","1234/56789"]]');
+  // the full document of a visa alone: its pages only, no read; the visa's read and what its document is saved with
+  const d = S.scanDocument({ docGiven: 'x' });
+  assert.equal(JSON.stringify([d.pages.map(x => x.doctype + (x.primary ? '*' : '')), d.read, d.reads, d.scanned, d.visa.passportNo, d.visaSaved]),
+    '[["visa"],{},[],{},"1234/56789",{"expiry":"2027-12-31"}]');
+});
+
+await run('a supplier\'s scan (visa: false): a visa alone is no document', async () => {
+  const { ctx, S, answer } = fresh();
+  S.resetScan();
+  const p = S.readScan(input, () => {}, { visa: false });
+  await Promise.resolve();
+  answer()({ record: null, pages: [visaPage('V-1', null)], visa: null });
+  assert.equal(await p, null);
+  assert.equal(ctx.__aiPacketOtherPages.length, 0);
+});
+
+await run('a passport with its visa: the visa page marked for the save, out of the reads; its zone in shadow', async () => {
+  const { ctx, S, answer } = fresh();
+  S.resetScan();
+  const two = [input[0], { b64: 'v', mediaType: 'image/jpeg', kind: 'visa', upright: true, mrz: ['V<ISR', 'B10123456'] }];
+  const p = S.readScan(two, () => {});
+  await Promise.resolve();
+  answer()({ record: { given: 'P' }, pages: [page('P-front', 'passport', true), visaPage('V-1', VISA)], visa: VISA });
+  const r = await p;
+  assert.equal(r.record.given, 'P');
+  assert.equal(r.reads.length, 0);
+  assert.equal(r.visa.passportNo, '1234/56789');
+  assert.equal(ctx.__aiScanImage.b64, 'P-front');
+  assert.equal(JSON.stringify(ctx.__aiPacketOtherPages.map(x => [x.kind, !!x.visa, x.contract])), '[["visa",true,false]]');
+  const d = S.scanDocument({ docGiven: 'P' });
+  assert.equal(d.pages.map(x => x.doctype).join(), 'passport,visa');
+  assert.equal(d.visaShadow.visaNo, 'B10123456');
+  assert.equal(JSON.stringify([d.visa.validUntil, d.visaReads.map(r => r.passportNo), d.visaSaved]), '["31/12/2027",["1234/56789"],{"expiry":"2027-12-31"}]');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

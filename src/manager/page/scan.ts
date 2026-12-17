@@ -13,6 +13,7 @@ import { openScanner } from '../../scan/open';
 import type { ScannedPage } from '../../scan/Scanner';
 import { cancelRead, readScan, resetScan, sessionPages } from '../../scan-process/session';
 import { workerFields } from '../../scan-process/worker';
+import { passKey, visaWorkerFields } from '../../scan-process/visa';
 import { showToast } from '../toast';
 Object.defineProperties(window, {
   "openWorkerModalFromScan": {get: () => openWorkerModalFromScan, configurable: true},
@@ -46,12 +47,13 @@ export async function openNewScan(sameSession?: boolean){
   const pages=await openScanner({initial,workerId:window.__aiRescanWorkerId||undefined,read:async(list,progress)=>{
     // a page whose kind came from the scanner was also turned by it: only a page with no face and no kind is turned here
     found=await readScan(list.map(p=>({b64:p.b64,mediaType:p.mediaType,kind:p.kind||null,upright:p.turn>=0||!!p.kind,...(p.mrz?{mrz:p.mrz}:{}),...(p.he?{he:p.he}:{})})),progress);
-    return found?null:tr('No ID card or passport was found in the pages — add a photo of one');
+    // a visa alone is enough too (docs/scan.md → Visas): a rescan of a worker adds it to their documents
+    return found?null:tr('No ID card, passport or visa was found in the pages — add a photo of one');
   }});
   // closed without Done: a read still in work must not leave its pages for the next worker (a Scan again keeps
   // the scan already in the worker window; a new scan has nothing of its own to keep)
   if(!pages||!found){ if(sameSession) cancelRead(); else resetScan(); return; }
-  openWorkerModalFromScan(found.record,found.reads);
+  openWorkerModalFromScan(found.record,found.reads,found.visa);
 }
 // The scan's record into the worker window (scan-process/worker.ts gives the
 // fields). A rescan of an existing worker (window.__aiRescanWorkerId, set by
@@ -60,29 +62,49 @@ export async function openNewScan(sameSession?: boolean){
 // existing worker is that worker scanned again (no duplicate record, their
 // stored Form 101 replaced); otherwise a new worker. The pages stay in
 // window.__aiScanImage / __aiPacketOtherPages for the save's Form 101.
-export function openWorkerModalFromScan(p?: any,reads?: any[]){
-  if(!p){ showToast(tr('The scan could not be read')); return; }
-  const ocrFields=workerFields(p,reads||[]);
+// visa: the scan's visa (docs/scan.md → Visas) — with no ID card or passport (p null) the scan is the visa alone:
+// a rescan opens that worker unchanged but for the visa's names where theirs are empty; a new scan finds the worker
+// by the visa's passport number, else opens a new one from the visa. Its passport number is checked against the
+// worker's (visaWorkerFields): a different one frames the document number "check", with a toast; a document that
+// says it is not a work permit (workAllowed false) is said in the toast too. The visa itself
+// is saved as the worker's document on the save (form101.ts saveScanVisa).
+export function openWorkerModalFromScan(p?: any,reads?: any[],visa?: any){
+  if(!p&&!visa){ showToast(tr('The scan could not be read')); return; }
+  const ocrFields: any=p?workerFields(p,reads||[]):{};
   let rescanId=window.__aiRescanWorkerId;
   window.__aiRescanWorkerId=null;
-  if(!rescanId&&ocrFields.docId){
-    const dup=workers.find((w?: any)=>workerDocId(w)===ocrFields.docId);
-    if(dup){ rescanId=dup.id; showToast(tr('Existing worker found ({0}) — updating their record',{0:dup.name||ocrFields.docId}),4000); }
+  const vKey=visa?passKey(visa.passportNo):'';
+  if(!rescanId&&(ocrFields.docId||vKey)){
+    const dup=ocrFields.docId?workers.find((w?: any)=>workerDocId(w)===ocrFields.docId)
+      :workers.find((w?: any)=>w.docType==='passport'&&passKey(workerDocId(w))===vKey);
+    if(dup){ rescanId=dup.id; showToast(tr('Existing worker found ({0}) — updating their record',{0:dup.name||ocrFields.docId||vKey}),4000); }
   }
+  const open=(base: any)=>{
+    const cur={...base,...ocrFields};
+    const v=visaWorkerFields(cur,visa||null);
+    // the window's own number (the draft of a rescan started from it) is the one the visa is checked against: kept
+    // out of the draft, so its "check" frame stays (a draft value drops a field's frame)
+    const draft: any=window.__wDraft;
+    if(v.mismatch&&draft&&draft.vals&&passKey(draft.vals.docId)===passKey(cur.docId)) delete draft.vals.docId;
+    showWorkerModal({...cur,...v.fields});
+    applyWorkerDraft(); // a rescan started from the open window
+    // the mismatch first (it asks for a check), then a document that is no work permit — each its own toast
+    const notes: string[]=[];
+    if(v.mismatch) notes.push(tr("The visa's passport number ({0}) is not the worker's passport ({1}) — check it",{0:v.mismatch.visa,1:v.mismatch.worker}));
+    if(v.notWorkPermit) notes.push(tr('This document is not a work permit'));
+    if(notes.length) showToast(notes.join(' · '),6000);
+    void autoFindMissingScanFields();
+  };
   if(rescanId){
     const idx=workers.findIndex((w?: any)=>w.id===rescanId);
     if(idx>=0){
       editingWorkerId=rescanId;
       // read by saveWorker(): this edit started from a fresh scan (upload its pages), not a plain edit
       window.__aiRescannedWorkerId=rescanId;
-      showWorkerModal({...workers[idx],...ocrFields});
-      applyWorkerDraft(); // a rescan started from the open window
-      void autoFindMissingScanFields();
+      open(workers[idx]);
       return;
     }
   }
   editingWorkerId=null;
-  showWorkerModal({...blankWorkerDefaults(),...ocrFields});
-  applyWorkerDraft();
-  void autoFindMissingScanFields();
+  open(blankWorkerDefaults());
 }

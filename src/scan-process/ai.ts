@@ -1,12 +1,13 @@
 // The scan process's AI requests (ai_read, through the page's API dispatcher —
 // docs/backend.md → AI reads): the full read of an ID card or passport (aiReadDoc), the
-// ספח read in two halves at once (aiReadSefach), the zoomed re-reads (aiVerifyFields /
+// ספח read in two halves at once (aiReadSefach), a visa page's read (aiReadVisa), the zoomed re-reads (aiVerifyFields /
 // aiVerifyField). None throws: a failed request is "nothing read", and its error goes to
 // Admin → Errors.
 import { API_URL } from '@/manager/data/api';
 import { gsAuth } from '@/manager/data/session';
 import { cropField } from './crop';
 import { verifySefachFields } from './verify';
+import { verifyVisaFields } from './visa';
 import type { Box, Img, Job, Rec, Verifier } from './types';
 
 async function call(action: string, body: Rec): Promise<Rec | null> {
@@ -53,15 +54,24 @@ export function readers(call: Call, verifierFor: (img: Img) => Verifier) {
     p.__fromSefachReader = true;
     return verifySefachFields(p, verifierFor(img));
   };
+  /** A visa page (docs/scan.md → Visas): its own read — the holder's Latin names, passport number, the visa's
+   * number, type and dates (a sticker's number and valid-until date from its zone when the check digits agree, set
+   * by ai_read) — then its passport number, dates and names re-read zoomed. */
+  const readVisa: Reader = async img => {
+    const j = await call('aiReadVisa', { image: img.b64, mediaType: img.mediaType });
+    if (j && j.error) console.warn('aiReadVisa failed: ' + j.error);
+    const p = j && j.parsed && typeof j.parsed === 'object' ? { ...j.parsed, type: 'visa' } : null;
+    return p ? verifyVisaFields(p, verifierFor(img)) : null;
+  };
   /** The reader an extra page (after the primary) gets by its kind: a passport page none,
    * an ID card front the full read, everything else the ספח read — "contract" and "other"
    * too: a paper ספח is often filed under them. */
   const extraPageReader = (kind: string | null): Reader | null => {
-    if (kind === 'passport') return null;
+    if (kind === 'passport' || kind === 'visa') return null;   // a visa page has its own read (readVisa)
     if (kind === 'id_front') return readFrontPage;
     return readSefachPage;
   };
-  return { readDoc, readFrontPage, readSefachPage, extraPageReader };
+  return { readDoc, readFrontPage, readSefachPage, readVisa, extraPageReader };
 }
 
 /** The zoomed re-reads of one page, in one aiVerifyFields request. */
@@ -85,4 +95,4 @@ export function verifyOneFor(img: Img): (box: Box, kind: Job['kind']) => Promise
 }
 
 const app = readers(call, verifierFor);
-export const readDoc = app.readDoc, extraPageReader = app.extraPageReader;
+export const readDoc = app.readDoc, extraPageReader = app.extraPageReader, readVisa = app.readVisa;

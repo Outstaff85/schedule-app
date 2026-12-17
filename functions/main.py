@@ -185,10 +185,13 @@ def _scan_document(payload, claims, db, stats_ref, storage):
     base = f"documents/{tenant}/{now:%Y-%m}/{doc_id}"
     paths = datastore.put([(f"{base}/page-{i + 1}.jpg", pg["image"]) for i, pg in enumerate(doc["pages"])], lambda: _model_bucket(storage))
     datastore.put([(f"{base}/record.json", datastore.as_json(feedback.document_record(doc, tenant, now, doc_id, paths)))], lambda: _model_bucket(storage))
+    # the real documents by kind (feedback.real_kinds): all time and since the last training (publish.py clears it)
+    kinds = feedback.real_kinds(doc)
+    real = {"realDocs": {k: firestore.Increment(1) for k in kinds}, "realDocsSince": {k: firestore.Increment(1) for k in kinds}} if kinds else {}
     stats_ref.set({"documentsSince": firestore.Increment(1), "documents": firestore.Increment(1),
                    "fieldsCorrected": firestore.Increment(len(doc["corrected"])), "updatedAt": now,
                    **{k: firestore.Increment(n) for k, n in {**feedback.mrz_counts(doc), **feedback.he_counts(doc),
-                                                             **feedback.reader_counts(doc)}.items()}}, merge=True)
+                                                             **feedback.reader_counts(doc)}.items()}, **real}, merge=True)
     return _json({"ok": True, "kept": True})
 
 
@@ -413,7 +416,7 @@ def _scan_stats(db, stats_ref):
     return {"ok": True, "stats": stats, "due": feedback.edges_since(stats) >= feedback.RETRAIN_AT, "edgesSince": feedback.edges_since(stats),
             "doctypes": feedback.doctype_counts(stats), "doctypesDue": feedback.doctypes_due(stats),
             "attemptsSince": feedback.attempts_since(stats), "attemptsAt": feedback.ATTEMPTS_AT, "attemptsDue": feedback.attempts_due(stats),
-            **feedback.readers_due(stats), "loop": feedback.loop_reports(loop)}
+            **feedback.readers_due(stats), "realDocs": feedback.real_counts(stats), "loop": feedback.loop_reports(loop)}
 
 
 # ===== Contract templates (contracts.py; docs/contracts.md → Contract templates) =====

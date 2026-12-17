@@ -54,6 +54,8 @@ AREAS = {"new": "attempts/new/", "used": "attempts/used/", "exam": "attempts/exa
 COPY_SIDE = 256        # src/scan/doctype.ts pageCopy: a page as a 256 × 256 JPEG (0.85)
 PHASH_SAME = 10        # pHash bits (of 64) at most: a page copy and a document page of one scan are the same page
 KEEP_EVERY = 5         # src/scan/Scanner.tsx: one right page in five carries its copy (the default sample weight)
+KEEP_ALL = ("visa",)   # src/scan/Scanner.tsx KEEP_ALL: every page of these kinds carries its copy (sample weight 1)
+STAGE2 = ("visa",)     # page kinds collected for the next document type model (docs/scan-training.md), not trained yet
 FIELD_KEYS_MAX = 40
 INDEX, SUMMARY = "index.jsonl", "real.json"
 
@@ -107,7 +109,7 @@ def doctype_target(r, saved=False, links=None):
     keep = r.get("keepEvery")
     # a page a person changed or picked is not a sample of the right ones: it stands for itself (the site sends every
     # picked page with its copy since 2026-12-09, as the lab does)
-    sample = keep if isinstance(keep, int) and not isinstance(keep, bool) and keep >= 1 else (1 if changed or confirmed else KEEP_EVERY)
+    sample = keep if isinstance(keep, int) and not isinstance(keep, bool) and keep >= 1 else (1 if changed or confirmed or fixed in KEEP_ALL else KEEP_EVERY)
     return {"doctype": fixed, "given": given, "by": by, "labelBy": lb, "weight": w, "sampleWeight": sample}
 
 
@@ -352,6 +354,25 @@ def dedupe(rows, phash=None, own=()):
     return out, dict(by)
 
 
+def stage2_counts(recs, docs):
+    """The pages of a kind kept for the next document type model (STAGE2: the visa), which no row teaches yet: the
+    page copies (records) and the saved documents' pages of that kind → {kind: n}. Never dropped silently: gen real,
+    pull_doctypes and gen status say "visa: N kept for stage 2"."""
+    n = collections.Counter(r.get("doctypeFixed") for _, r, _ in recs if r.get("pageImage") and r.get("doctypeFixed") in STAGE2)
+    n.update(pg.get("doctype") for _, d in docs for pg in d.get("pages") or [] if isinstance(pg, dict) and pg.get("doctype") in STAGE2)
+    return {k: int(n.get(k, 0)) for k in STAGE2}
+
+
+def real_docs_by_kind(docs):
+    """The saved full documents by kind (gen.common.real_kinds) → {kind: n}, every REAL_KINDS kind."""
+    n = collections.Counter(k for _, d in docs for k in gc.real_kinds(d))
+    return {k: int(n.get(k, 0)) for k in gc.REAL_KINDS}
+
+
+def stage2_line(counts):
+    return ", ".join(f"{k}: {n} kept for stage 2" for k, n in counts.items())
+
+
 def summary(rows, dropped=0, dupes=None):
     """The counts the run prints and real.json keeps: by labelBy × split, by source × split, the model-own types dropped,
     the duplicates, the hard examples, the self rows left out on the exam side. No names, no ids of people."""
@@ -549,6 +570,8 @@ def build(out, download=True):
     rows, dupes = dedupe(rows + more + docs_rows, phash, own)
     info = summary(rows, dropped, dupes)
     info["areas"] = dict(collections.Counter(a for a, *_ in folders))
+    info["stage2"] = stage2_counts(recs, docs)
+    info["realDocs"] = real_docs_by_kind(docs)
     return write_index(out, rows, info)
 
 
@@ -564,4 +587,6 @@ def main(out=None, download=True):
           f"dropped {json.dumps(info['duplicates'])}; hard examples (first shot of a group that ended in a fix) "
           f"{info['hardExamples']}; self labels left out on the exam side {info['selfLeftOut']}; document pages whose type "
           f"giver is not known left out of the exam {info.get('unprovenLeftOut', 0)}")
+    print("  real documents saved, by kind: " + ", ".join(f"{k} {n}" for k, n in info["realDocs"].items()))
+    print("  " + stage2_line(info["stage2"]))
     return info

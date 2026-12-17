@@ -58,7 +58,7 @@ export function workerToday(w?: any, todayLog?: any){
   return {k:''};
 }
 export function workerSiteName(w?: any){ const c=(w.clientIds||[]).map((id?: any)=>clients.find((x?: any)=>x.id===id)).filter(Boolean)[0]; return c?c.name:''; }
-// A worker's notices, urgent (red) first: the scanned contract not saved, the ID / passport
+// A worker's notices, urgent (red) first: the scanned contract or visa not saved, the ID / passport
 // or a document (visa, permit, contract file) expired or expiring, missing
 // documents, the contract ending, no punch on today's shift. Each has a short
 // word (its chip), a title and a detail line (the notices sheet) and, with the
@@ -81,6 +81,9 @@ export function workerNotices(w?: any, today?: any){
   // the scanned contract could not be saved (saveScanContract): until a contract document is added
   if(w.contractUploadFailed) out.push({lvl:'red', icon:'ti-file-alert', word:tr('Contract'), title:tr('Contract not saved'), detail:tr('The scanned contract could not be saved — add it from Add document'),
     act:can?{label:tr('Add document'), icon:'ti-upload', fn:go(()=>openWorkerDocUpload(id))}:null});
+  // the scanned visa could not be saved (saveScanVisa): until a visa document is added
+  if(w.visaUploadFailed) out.push({lvl:'red', icon:'ti-file-alert', word:tr('Visa'), title:tr('Visa not saved'), detail:tr('The scanned visa could not be saved — add it from Add document'),
+    act:can?{label:tr('Add document'), icon:'ti-upload', fn:go(()=>openWorkerDocUpload(id,'visa'))}:null});
   if(st.expiry){ const bad=st.expiry.level==='error'; out.push({lvl:bad?'red':'amber', icon:'ti-id', word:bad?tr('ID expired'):tr('ID {n}d',{n:days(st.expiry.date)}), title:tr('ID / Passport'), detail:st.expiry.text, act:rescan}); }
   st.docExpiries.forEach((x?: any)=>{ const bad=x.level==='error', label=tr(WORKER_DOC_TYPES[x.doc.type]||'Document');
     out.push({lvl:bad?'red':'amber', icon:'ti-id-badge-2', word:bad?tr('{0} expired',{0:label}):tr('{0} {n}d',{0:label,n:days(x.date)}), title:label, detail:x.text,

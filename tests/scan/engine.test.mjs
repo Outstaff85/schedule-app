@@ -629,13 +629,17 @@ await run('the way-failure log: failKind, noteFail, showFails', () => {
 });
 
 // ── the document types ──
-await run('the document types: src/scan/engine/doctypes.ts DOCTYPES in the lab\'s model order, the same labels', () => {
+await run('the document types: src/scan/engine/doctypes.ts DOCTYPES in the lab\'s model order, the same labels; PAGE_KINDS hold them and the visa', () => {
   const src = read('src/scan/engine/doctypes.ts');
   const list = Function('return ' + src.match(/export const DOCTYPES = (\[[^\]]*\])/)[1])();
   const labels = Function('return ' + src.match(/export const DOCTYPE_LABELS[^=]*= (\{[\s\S]*?\});/)[1])();
   const lab = vm.runInContext('DOCTYPE_NAMES', page);
   same(Object.keys(lab), list, 'order');
-  same(lab, labels, 'labels');
+  // the model's kinds keep the lab's labels; the page kinds only Haiku or a person gives (a visa) come on top
+  same(lab, Object.fromEntries(list.map(k => [k, labels[k]])), 'labels');
+  const kinds = Function('return ' + src.match(/export const PAGE_KINDS = (\[[^\]]*\])/)[1])();
+  same(list.filter(k => !kinds.includes(k)), [], 'every model kind is a page kind');
+  same(Object.keys(labels).sort(), [...kinds].sort(), 'a label for every page kind');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

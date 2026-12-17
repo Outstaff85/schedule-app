@@ -213,5 +213,83 @@ await run('a page read as no ID card or passport is asked again, never answered 
     assert.equal(asked, 2, 'a passport read is kept');
   } finally { con.warn = warn; }
 });
+// A visa (docs/scan.md → Visas): a visa page is read on its own (aiReadVisa) beside the other pages — never as the
+// primary, never by the ספח reader — and its reads make the scan's visa; a scan of a visa alone gives the visa and no
+// record. The old code had no visa: these are the scan process's own checks, on the same stand-in AI.
+const visaRun = async (pages, docOf) => {
+  const imgs = Object.fromEntries(pages.map(p => [p.b64, p])), calls = [];
+  let visaAsked; const visaSeen = new Promise(r => { visaAsked = r; });
+  const call = async (action, body) => {
+    calls.push(action + (body.part ? ':' + body.part : ''));
+    const pg = imgs[body.image];
+    if (action === 'aiReadVisa') { visaAsked(); return { parsed: { ...pg.visa, fieldBoxes: { passportNo: BOX, validUntil: BOX } } }; }
+    // the primary's read waits until the visa's has been asked (at most 2 s): the two run side by side
+    if (action === 'aiReadDoc') { await Promise.race([visaSeen, new Promise(r => setTimeout(r, 2000))]); return { parsed: clone(docOf(pg)) }; }
+    if (action === 'aiReadSefach') return { parsed: { type: 'israeli_id' } };
+    return { error: 'unexpected ' + action };
+  };
+  const verifierFor = img => async jobs => { calls.push('aiVerifyFields'); return Object.fromEntries(jobs.filter(j => j.field === 'validUntil').map(j => [j.field, '31.12.2027'])); };
+  const rd = SP.readers(call, verifierFor);
+  const t0 = Date.now();
+  const res = await SP.readPages(pages.map(p => ({ b64: p.b64, mediaType: 'image/jpeg', kind: p.kind, upright: true })), {
+    readDoc: rd.readDoc, extraPageReader: rd.extraPageReader, readVisa: rd.readVisa, verifierFor,
+    verifyOneFor: () => async () => null, detect: async () => { throw new Error('no page needs turning here'); },
+  });
+  return { res, calls, ms: Date.now() - t0 };
+};
+const VISA_READ = { type: 'visa', given: 'SAMPLE', surname: 'TESFAY', passportNo: '1234/56789', visaNo: '123-4567890-12', visaType: 'Temp Working Permit', validUntil: '30/12/2027' };
+const PASS_READ = { type: 'passport', given: 'SAMPLE', surname: 'TESFAY', passportNo: '123456789', dob: '01/02/1990', expiry: '01/02/2030' };
+await run('visa: with a passport, read beside it — the passport the primary, the visa its own, no ספח read', async () => {
+  const { res, calls, ms } = await visaRun([{ b64: 'P', kind: 'passport' }, { b64: 'V', kind: 'visa', visa: VISA_READ }], () => PASS_READ);
+  assert.ok(ms < 1500, 'the visa\'s read started beside the passport\'s, not after it: ' + ms + ' ms');
+  assert.equal(res.record.type, 'passport');
+  assert.equal(res.pages.map(p => p.kind + (p.primary ? '*' : '')).join(), 'passport*,visa');
+  assert.equal(res.visa.passportNo, '1234/56789');
+  assert.equal(res.visa.validUntil, '31/12/2027', 'the zoomed re-read of the date');
+  assert.deepEqual(count(calls), { aiReadDoc: 1, aiReadVisa: 1, aiVerifyFields: 1 });
+});
+await run('visa: alone — the visa, no record, no full read', async () => {
+  const { res, calls } = await visaRun([{ b64: 'V', kind: 'visa', visa: VISA_READ }], () => null);
+  assert.equal(res.record, null);
+  assert.equal(res.visa.visaType, 'Temp Working Permit');
+  assert.ok(!calls.includes('aiReadDoc') && calls.includes('aiReadVisa'));
+});
+await run('visa: after an ID card missing fields, the visa page is not read as a ספח', async () => {
+  const { res, calls } = await visaRun([{ b64: 'I', kind: 'id_front' }, { b64: 'V', kind: 'visa', visa: VISA_READ }],
+    () => ({ type: 'israeli_id', given: 'דוד', surname: 'כהן', idNo: '123456782' }));
+  assert.equal(res.record.type, 'israeli_id');
+  assert.ok(!calls.some(c => c.startsWith('aiReadSefach')), calls.join());
+  assert.equal(res.visa.visaNo, '123-4567890-12');
+});
+await run('visa: a page taken for a passport that the full read calls a visa is read as one', async () => {
+  const { res, calls } = await visaRun([{ b64: 'V', kind: 'passport', visa: VISA_READ }, { b64: 'P', kind: 'passport' }], pg => (pg.b64 === 'V' ? { type: 'visa' } : PASS_READ));
+  assert.equal(res.pages.map(p => p.kind + (p.primary ? '*' : '')).join(), 'visa,passport*');
+  assert.equal(res.visa.passportNo, '1234/56789');
+  assert.equal(count(calls).aiReadVisa, 1);
+});
+await run('visa: into the worker window — names only where empty, the passport number compared as letters and digits', () => {
+  const plain = v => JSON.parse(JSON.stringify(v));
+  // the same number written with a slash: no mark; empty names filled, a name kept
+  let r = plain(SP.visaWorkerFields({ docType: 'passport', docId: '462890479', docGiven: 'YONAS', docSurname: '' }, { given: 'SAMPLE', surname: 'TESFAY', passportNo: '4628/90479' }));
+  assert.deepEqual(r, { fields: { docSurname: 'TESFAY' }, mismatch: null, notWorkPermit: false });
+  // another number: the document number framed "check", the worker's number kept
+  r = plain(SP.visaWorkerFields({ docType: 'passport', docId: 'X0000000', __scanCheck: ['docDob'] }, { passportNo: '4628/90479' }));
+  assert.deepEqual(r, { fields: { __scanCheck: ['docDob', 'docId'] }, mismatch: { visa: '4628/90479', worker: 'X0000000' }, notWorkPermit: false });
+  // no number yet: the visa's, as a passport; an Israeli ID's number is never compared
+  assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '' }, { passportNo: '4628/90479' })), { fields: { docId: '462890479', docType: 'passport' }, mismatch: null, notWorkPermit: false });
+  assert.deepEqual(plain(SP.visaWorkerFields({ docType: 'israeli_id', docId: '123456782' }, { passportNo: '4628/90479' })), { fields: {}, mismatch: null, notWorkPermit: false });
+  // the paper temporary licence: its birth date only where the worker has none; "not a work permit" said
+  assert.deepEqual(plain(SP.visaWorkerFields({ docDob: '' }, { dob: '1/2/1990', workAllowed: false })), { fields: { docDob: '01/02/1990' }, mismatch: null, notWorkPermit: true });
+  assert.deepEqual(plain(SP.visaWorkerFields({ docDob: '03/04/1991' }, { dob: '01/02/1990', workAllowed: true })), { fields: {}, mismatch: null, notWorkPermit: false });
+  assert.deepEqual(plain(SP.visaWorkerFields({ docDob: '' }, { dob: '00/00/1990' })).fields, {});
+  // one page that says it is no work permit makes the visa so; a working permit alone makes it one
+  assert.equal(SP.mergeVisa([{ visaNo: '1', workAllowed: true }, { workAllowed: false }]).workAllowed, false);
+  assert.equal(SP.mergeVisa([{ visaNo: '1', workAllowed: true }, { workAllowed: null }]).workAllowed, true);
+  assert.equal('workAllowed' in SP.mergeVisa([{ visaNo: '1', workAllowed: null }]), false);
+  assert.equal(SP.passKey(' ab-12/3 '), 'AB123');
+  assert.equal(SP.visaDateIso('31/12/2027') + SP.visaDateIso('1.2.2028') + '|' + SP.visaDateIso('31/02/2027') + SP.visaDateIso(''), '2027-12-312028-02-01|');
+  assert.equal(SP.mergeVisa([null, { validUntil: '01/01/2027' }, { validUntil: '02/02/2027', visaNo: '1' }]).visaNo, '1');
+  assert.equal(SP.mergeVisa([null, {}]), null);
+});
 console.log(`scan process: ${passed} passed, ${failed} failed (${N} generated scans: ${JSON.stringify(seen)})`);
 process.exit(failed ? 1 : 0);
