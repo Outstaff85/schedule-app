@@ -112,6 +112,21 @@ function Seg({ id, value, onChange, opts, mark, onPointerDown }: { id: string; v
   );
 }
 
+/** A scan field's note under it: not found (photograph again), the two reads differ (read it again), or before / after with Restore. */
+function ScanHint({ k, m, again, before, after, onRescan, onRestore, onRecheck }: {
+  k: string; m?: Mark; again: boolean; before: string; after: string; onRescan: () => void; onRestore: () => void; onRecheck: () => void;
+}) {
+  if (!m || (m.k !== 'none' && m.k !== 'check')) return null;
+  let body: React.ReactNode;
+  if (m.k === 'none') body = <>{tr('Not found in the scan')} — <a href="#" className="underline" onClick={e => { e.preventDefault(); onRescan(); }}>{tr('photograph the page again')}</a> {tr('or type it in')}</>;
+  else if (m.msg === 'before-after') {
+    body = <>{tr('Check — before: {0} · after: {1}', { 0: before, 1: after })} · <a href="#" className="underline" onClick={e => { e.preventDefault(); onRestore(); }}>{tr('Restore')}</a></>;
+  } else {
+    body = <>{m.msg}{again && <> · <a href="#" className="whitespace-nowrap underline" onClick={e => { e.preventDefault(); onRecheck(); }}>🔍 {tr('Read it again from the scan')}</a></>}</>;
+  }
+  return <div data-testid="scan-hint" data-for={k} data-k={m.k}><Hint>{body}</Hint></div>;
+}
+
 const markClass = (k?: string) => k === 'found' ? '!border-ok shadow-[0_0_0_2px_rgba(34,197,94,.3)]'
   : k === 'busy' ? '!border-warn opacity-60' : k ? '!border-warn !bg-[rgba(245,166,35,.06)] shadow-[0_0_0_1px_rgba(245,166,35,.35)]' : '';
 
@@ -287,7 +302,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
         {...reg} {...(sp || {})} className={cn(sp?.className)} />
     );
     return (
-      <Field label={opts.label} className={opts.className} hint={<>{opts.hint}<ScanHint k={key} m={m} /></>}>
+      <Field label={opts.label} className={opts.className} hint={<>{opts.hint}{scanHint(key, m)}</>}>
         {/* A date (dd/mm/yyyy): typed, or picked in the one calendar behind the icon at the field's end (date-picker.tsx). */}
         {opts.date
           ? <DateInput value={String(v[key] || '')} disabled={m?.k === 'busy'} onPick={val => { set(key, val); typed(key, val); }}>{input}</DateInput>
@@ -297,18 +312,13 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
       </Field>
     );
   };
-  function ScanHint({ k, m }: { k: string; m?: Mark }) {
-    if (!m || (m.k !== 'none' && m.k !== 'check')) return null;
-    let body: React.ReactNode;
-    if (m.k === 'none') body = <>{tr('Not found in the scan')} — <a href="#" className="underline" onClick={e => { e.preventDefault(); api.rescan(); }}>{tr('photograph the page again')}</a> {tr('or type it in')}</>;
-    else if (m.msg === 'before-after') {
-      body = <>{tr('Check — before: {0} · after: {1}', { 0: shown(k, m.prev || ''), 1: shown(k, String((form.getValues() as unknown as Record<string, string>)[k] || '')) })} · <a href="#" className="underline" onClick={e => { e.preventDefault(); restore(k); }}>{tr('Restore')}</a></>;
-    } else {
-      const again = SCAN_FIELDS[k] && hasScan;
-      body = <>{m.msg}{again && <> · <a href="#" className="whitespace-nowrap underline" onClick={e => { e.preventDefault(); recheck(k, true); }}>🔍 {tr('Read it again from the scan')}</a></>}</>;
-    }
-    return <div data-testid="scan-hint" data-for={k} data-k={m.k}><Hint>{body}</Hint></div>;
-  }
+  // a field's scan note (ScanHint, outside this component so it is not made anew — and its note not mounted again — on every key typed)
+  const scanHint = (k: string, m?: Mark) => (
+    <ScanHint k={k} m={m} again={!!(SCAN_FIELDS[k] && hasScan)}
+      before={m?.msg === 'before-after' ? shown(k, m.prev || '') : ''}
+      after={m?.msg === 'before-after' ? shown(k, String((form.getValues() as unknown as Record<string, string>)[k] || '')) : ''}
+      onRescan={() => api.rescan()} onRestore={() => restore(k)} onRecheck={() => recheck(k, true)} />
+  );
   const choiceMark = (key: string) => marks[key]?.k;
   const choicePointer = (key: string) => (e: React.PointerEvent) => {
     const m = markRef.current[key];
@@ -344,6 +354,13 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   editor.current = handle;
   React.useEffect(() => () => { if (editor.current?.seq === props.seq) editor.current = null; }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // (a hook: before the early return below) read once per data change (`info` is made anew each time the page draws its windows again), not on every key typed:
+  // api.record copies the worker
+  const { live, docs } = React.useMemo(() => {
+    const rec = (editId && api.record(editId)) || w;
+    return { live: rec, docs: [...(rec.docs || [])].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || ''))) };
+  }, [editId, info]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (progress) {
     return (
       <div className="grid gap-3 px-4 py-8 text-center text-sm text-ink-2" data-testid="worker-uploading">
@@ -371,8 +388,6 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
   const left = info.clients.filter(c => !clientIds.includes(c.id));
   const termDoc = currentContractDoc(w);
   // the Documents section reads the stored record (a document added from here while the window is open shows at once)
-  const live = (editId && api.record(editId)) || w;
-  const docs = [...(live.docs || [])].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
   // the ID / Passport line: only the ID's own problems (its number, the scan, the ספח, its expiry) — red expired, amber
   // missing or expiring; Upload (a new scan) for any of them
   const idColor = info.docExpiryLevel === 'error' ? 'var(--bad)' : info.docIdMissing.length || info.docExpiryLevel === 'warn' ? 'var(--warn)' : 'var(--ok)';
@@ -420,7 +435,7 @@ export function WorkerEditor({ props, info, api }: { props: EditorProps; info: E
               </> })}
               {text('docExpiry', { label: tr('תוקף ת.ז./דרכון'), placeholder: tr('DD/MM/YYYY'), date: true })}
             </FieldRow>
-            <Field label={tr('מין')} hint={<ScanHint k="docSex" m={marks.docSex} />}>
+            <Field label={tr('מין')} hint={scanHint('docSex', marks.docSex)}>
               <Seg id="wSex" value={v.docSex} onChange={pick('docSex')} opts={f101Opts(SEX_LABELS)} mark={choiceMark('docSex')} onPointerDown={choicePointer('docSex')} />
             </Field>
             <FieldRow>
