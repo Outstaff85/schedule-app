@@ -15,9 +15,13 @@ bad() { echo "FAIL: $*"; fail=1; }
 
 # ---------- 1. the paths ----------
 expect() {  # expect <path> <web> <fn> <train>
-  got="$(printf '%s\n' "$1" | bash "$ROOT/scripts/ci-changes.sh" | tr '\n' ' ')"
+  got="$(printf '%s\n' "$1" | bash "$ROOT/scripts/ci-changes.sh" | grep -v '^fnimage=' | tr '\n' ' ')"
   want="web=$2 fn=$3 train=$4 "
   [ "$got" = "$want" ] || bad "$1 → $got (want $want)"
+}
+image() {  # image <path> <fnimage>: the Cloud Functions image's build (functions-image) only for what it reads
+  got="$(printf '%s\n' "$1" | bash "$ROOT/scripts/ci-changes.sh" | sed -n 's/^fnimage=//p')"
+  [ "$got" = "$2" ] || bad "$1 → fnimage=$got (want $2)"
 }
 expect docs/tests.md                         false false false
 expect src/manager/Today.tsx                 true  false false
@@ -62,9 +66,22 @@ expect scripts/runner-start.sh               true  true  true
 expect tests/ci/check.sh                     true  true  true
 expect .github/workflows/tests.yml           true  true  true
 expect some/unknown/path                     true  true  true
+image functions/main.py                      true
+image functions/builders/form101_b5.py       true
+image functions/requirements.lock            true
+image functions-auth/requirements.lock       true
+image tests/auth/builder_golden.json         true
+image scripts/builder_selfcheck.py           true
+image functions-auth/portal.py               false
+image firestore.rules                        false
+image tests/auth/test_core.py                false
+image src/manager/Today.tsx                  false
+image .github/workflows/tests.yml            true
+image scripts/ci-venv.sh                     true
+image some/unknown/path                      true
 # a Windows line ending in the list changes nothing
 got="$(printf 'functions/main.py\r\n' | bash "$ROOT/scripts/ci-changes.sh" | tr '\n' ' ')"
-[ "$got" = "web=false fn=true train=false " ] || bad "CRLF path → $got"
+[ "$got" = "web=false fn=true train=false fnimage=true " ] || bad "CRLF path → $got"
 
 # ---------- 2. the locks ----------
 WF="$ROOT/.github/workflows/tests.yml"
@@ -199,6 +216,35 @@ lo="$(awk -v n="      - name: LibreOffice (the Word templates' test)" 'index($0,
 grep -qF "path: ~/lo-debs" "$DF" || bad "deploy-functions.yml: LibreOffice's packages not cached"
 grep -E '^ +key: lo-debs-' "$DF" | grep -qF "hashFiles('scripts/ci-libreoffice.sh')" || bad "deploy-functions.yml: the lo-debs cache key does not follow the script"
 grep -E '^ +key: lo-debs-' "$DF" | grep -qF 'steps.image.outputs.id' || bad "deploy-functions.yml: the lo-debs cache key does not follow the runner's image"
+
+# ---------- 8. the site's node checks, the image's build, the GitHub machines' caches ----------
+# tests.yml's web job and pretest.sh run the one list (scripts/ci-node-checks.sh, four at a time); every node check of
+# the site is on it (a new *.test.mjs left off it would never run)
+NC="$ROOT/scripts/ci-node-checks.sh"
+WEB_JOB="$(awk '/^  web:/{f=1} /^  rules:/{f=0} f' "$WF")"
+printf '%s\n' "$WEB_JOB" | grep -q 'run: bash scripts/ci-node-checks.sh' || bad "tests.yml: the web job does not run scripts/ci-node-checks.sh"
+PRE_WEB="$(awk '/^s_web\(\) \{/{f=1} f; f && /^\}/{exit}' "$ROOT/scripts/pretest.sh")"
+printf '%s\n' "$PRE_WEB" | grep -q 'bash scripts/ci-node-checks.sh' || bad "pretest.sh: s_web does not run scripts/ci-node-checks.sh"
+grep -q 'xargs -P "${JOBS:-4}"' "$NC" || bad "ci-node-checks.sh: the checks do not run four at a time"
+for f in $(cd "$ROOT" && find tests -name '*.test.mjs' -not -path '*/node_modules/*' -not -path 'tests/rules/*' -not -path 'tests/build/*' | sort); do
+  grep -qxF "  $f" "$NC" || bad "ci-node-checks.sh: $f is not on the list"
+done
+# functions-image only for what its build reads (scripts/ci-changes.sh → fnimage), pip's downloads kept
+IMG_JOB="$(awk '/^  functions-image:/{f=1} f' "$WF")"
+printf '%s\n' "$IMG_JOB" | grep -q "if: needs.changes.outputs.fnimage == 'true'" || bad "tests.yml: functions-image does not run on fnimage"
+printf '%s\n' "$IMG_JOB" | grep -q 'cache: pip' || bad "tests.yml: functions-image keeps no pip cache"
+grep -q 'fnimage: ${{ steps.c.outputs.fnimage }}' "$WF" || bad "tests.yml: the changes job does not output fnimage"
+# the e2e job builds dist/ only (the web job is the type gate)
+printf '%s\n' "$E2E_JOB" | grep -q 'npm run build:dist' || bad "tests.yml: the e2e job does not build with npm run build:dist"
+printf '%s\n' "$E2E_JOB" | grep -qE 'npm run build$' && bad "tests.yml: the e2e job runs the full npm run build (tsc twice in a PR)"
+# every cache of a GitHub machine only there (the PC keeps its own, never uploads them)
+n_cache="$(grep -c 'uses: actions/cache@v4' "$WF")"; n_hosted="$(grep -B2 'uses: actions/cache@v4' "$WF" | grep -c "if: runner.environment == 'github-hosted'")"
+[ "$n_cache" -ge 6 ] && [ "$n_cache" = "$n_hosted" ] || bad "tests.yml: $n_cache caches, $n_hosted of them only on a GitHub machine"
+n_npm="$(grep -c "cache: \${{ runner.environment == 'github-hosted' && 'npm' || '' }}" "$WF")"
+[ "$n_npm" -ge 4 ] || bad "tests.yml: npm's cache not kept on a GitHub machine in every job that installs ($n_npm)"
+for p in '~/.ci-venvs' '~/lo-debs' '~/.cache/ms-playwright' '~/.cache/firebase/emulators'; do
+  grep -qF "path: $p" "$WF" || bad "tests.yml: no cache of $p for a GitHub machine"
+done
 
 [ "$fail" = 0 ] && echo "CI checks: ok"
 exit "$fail"

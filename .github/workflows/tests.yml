@@ -31,6 +31,7 @@ jobs:
       web: ${{ steps.c.outputs.web }}
       fn: ${{ steps.c.outputs.fn }}
       train: ${{ steps.c.outputs.train }}
+      fnimage: ${{ steps.c.outputs.fnimage }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +44,7 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ]; then
             git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD | tee /dev/stderr | bash scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
           else
-            printf 'web=true\nfn=true\ntrain=true\n' >> "$GITHUB_OUTPUT"
+            printf 'web=true\nfn=true\ntrain=true\nfnimage=true\n' >> "$GITHUB_OUTPUT"
           fi
           cat "$GITHUB_OUTPUT"
 
@@ -60,6 +61,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          # npm's downloads kept between runs on a GitHub machine only (the PC keeps its own; never uploaded from it)
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: |
+            package-lock.json
 
       - name: Dictionaries, icons and design tokens
         run: |
@@ -78,29 +83,9 @@ jobs:
           node tests/build/check.js
           node tests/build/sw.test.mjs
 
-      - name: Payroll, Accounting, the scan process, the scanner engine, the Undo snack, the language loads, the data layer
-        run: |
-          node tests/payroll/compare.test.mjs
-          node tests/accounting/compare.test.mjs
-          node tests/scan/compare.test.mjs
-          node tests/scan/corners.test.mjs
-          node tests/scan/engine.test.mjs
-          node tests/scan/runtime.test.mjs
-          node tests/scan/session.test.mjs
-          node tests/scan/files.test.mjs
-          node tests/scan/feedback-queue.test.mjs
-          node tests/scan/phone_parity.test.mjs
-          node tests/scan/mrz-sex.test.mjs
-          node tests/scan/mrz-visa.test.mjs
-          node tests/scan/turn.test.mjs
-          node tests/scan/quad-edit.test.mjs
-          node tests/scan/back.test.mjs
-          node tests/scan/scan-read.test.mjs
-          node tests/shared/undo.test.mjs
-          node tests/i18n/load-race.test.mjs
-          node tests/data/punch-cache.test.mjs
-          node tests/data/log-cache.test.mjs
-          node tests/data/telemetry.test.mjs
+      # four at a time, each with its own log printed whole at the end (scripts/ci-node-checks.sh: the one list)
+      - name: Payroll, Accounting, the scan process, the scanner engine, the Undo snack, the supplier's data, the language loads, the data layer
+        run: bash scripts/ci-node-checks.sh
 
   # The rules, on their own emulator ports.
   rules:
@@ -113,10 +98,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          # npm's downloads kept between runs on a GitHub machine only (the PC keeps its own; never uploaded from it)
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: |
+            tests/rules/package-lock.json
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
+      # the emulators' downloads kept between runs on a GitHub machine (the PC keeps its own)
+      - name: Emulators kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: emulators-${{ hashFiles('tests/rules/package-lock.json', 'tests/e2e/package-lock.json') }}
       - name: Rules tests
         working-directory: tests/rules
         run: |
@@ -143,6 +139,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          # npm's downloads kept between runs on a GitHub machine only (the PC keeps its own; never uploaded from it)
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: |
+            tests/rules/package-lock.json
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -150,6 +150,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # on a GitHub machine (the PC keeps them between runs itself): the tests' Python (scripts/ci-venv.sh's venv, by the
+      # same inputs as its own key) and LibreOffice's packages (~/lo-debs, by the script and the runner's image)
+      - name: Runner image
+        if: runner.environment == 'github-hosted'
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: The tests' Python kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.ci-venvs
+          key: ci-venvs-${{ steps.image.outputs.id }}-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.lock', 'scripts/scan-train/requirements-synth.txt', 'scripts/ci-venv.sh') }}
+      - name: LibreOffice packages kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/lo-debs
+          key: lo-debs-tests-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-libreoffice.sh') }}
+      # the emulators' downloads kept between runs on a GitHub machine (the PC keeps its own)
+      - name: Emulators kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: emulators-${{ hashFiles('tests/rules/package-lock.json', 'tests/e2e/package-lock.json') }}
       - name: LibreOffice
         if: needs.changes.outputs.fn == 'true'
         timeout-minutes: 28
@@ -185,6 +210,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          # npm's downloads kept between runs on a GitHub machine only (the PC keeps its own; never uploaded from it)
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: |
+            package-lock.json
+            tests/e2e/package-lock.json
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -192,10 +222,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # on a GitHub machine (the PC keeps them between runs itself): the tests' Python (scripts/ci-venv.sh's venv, by the
+      # same inputs as its own key) and LibreOffice's packages (~/lo-debs, by the script and the runner's image)
+      - name: Runner image
+        if: runner.environment == 'github-hosted'
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: The tests' Python kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.ci-venvs
+          key: ci-venvs-${{ steps.image.outputs.id }}-${{ hashFiles('functions/requirements.lock', 'functions-auth/requirements.lock', 'scripts/scan-train/requirements-synth.txt', 'scripts/ci-venv.sh') }}
+      - name: LibreOffice packages kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/lo-debs
+          key: lo-debs-tests-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-libreoffice.sh') }}
+      # the emulators' downloads kept between runs on a GitHub machine (the PC keeps its own)
+      - name: Emulators kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: emulators-${{ hashFiles('tests/rules/package-lock.json', 'tests/e2e/package-lock.json') }}
+      - name: The browser kept
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ steps.image.outputs.id }}-${{ hashFiles('tests/e2e/package-lock.json') }}
+      # dist/ only (Vite and the copy): the type check and the generated files' check are the web job's gate
+      # (`npm run build`), not run twice in one PR
       - name: Build (dist/)
         run: |
           npm ci --no-audit --no-fund --prefer-offline
-          npm run build
+          npm run build:dist
       - name: LibreOffice
         if: needs.changes.outputs.web == 'true' || needs.changes.outputs.fn == 'true'
         timeout-minutes: 28
@@ -241,7 +304,8 @@ jobs:
   # Ubuntu 22.04), not on this runner: the lock must install there, and the builder must give the golden bytes there.
   functions-image:
     needs: changes
-    if: needs.changes.outputs.fn == 'true'
+    # only what the image's build or its check reads (scripts/ci-changes.sh → fnimage), not every server change
+    if: needs.changes.outputs.fnimage == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -250,6 +314,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          # pip's downloads kept between runs (the two locks below install the same wheels every time)
+          cache: pip
+          cache-dependency-path: |
+            functions/requirements.lock
+            functions-auth/requirements.lock
 
       - name: The lock installs in a clean venv, as the deploy workflow does
         working-directory: functions
