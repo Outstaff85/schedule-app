@@ -10,9 +10,11 @@ Apps Script actions).
 
 import datetime
 import json
+import logging
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 
 PROMPTS = json.loads(Path(__file__).with_name("ai_prompts.json").read_text(encoding="utf-8"))
@@ -450,7 +452,7 @@ def run(action, body, key, post, model=None, align_model=None, meta=None):
             if pause is None:
                 if isinstance(e, AnswerTimeout):
                     return {"error": E_NO_ANSWER}
-                return {"error": "The request to Anthropic failed: " + str(e)}
+                return _request_failed()
         else:
             meta["apiMs"] += int((time.monotonic() - t0) * 1000)
             status, raw = reply[0], reply[1]
@@ -465,6 +467,19 @@ def run(action, body, key, post, model=None, align_model=None, meta=None):
 
 
 E_NO_ANSWER = "The AI did not answer in time"
+# The request to Anthropic could not be sent (a network failure, not retried further): the caller gets only this and an
+# error id, never the exception's own text (it may carry the URL, a proxy or the request's headers); the id is in the
+# log beside the traceback (main.py's _server_error does the same for a 500).
+E_REQUEST_FAILED = "The request to Anthropic failed — try again. If it happens again, give this error id: {}"
+_log = logging.getLogger(__name__)
+
+
+def _request_failed():
+    """The answer for the network exception being handled (called inside `except`): logged with its traceback under a
+    new short id, answered {"error": E_REQUEST_FAILED with the id, "errorId": id}."""
+    error_id = uuid.uuid4().hex[:12]
+    _log.exception("ai request failed (error id %s)", error_id)
+    return {"error": E_REQUEST_FAILED.format(error_id), "errorId": error_id}
 
 
 def exception_pause(attempt, exc, spent, window=None):

@@ -33,8 +33,10 @@ Minting custom tokens needs the runtime service account to hold
 """
 
 import json
+import logging
 import threading
 import time
+import uuid
 
 import requests
 
@@ -74,6 +76,23 @@ def _db():
 
 def _json(obj, status=200):
     return https_fn.Response(json.dumps(obj, ensure_ascii=False), status=status, mimetype="application/json")
+
+
+_log = logging.getLogger(__name__)
+
+# A failure the caller cannot fix (a bug, Firestore or Storage not answering): the caller is told only this and the
+# error's id, never the exception's own text (it may name paths, buckets, ids or other firms); the id is in the log
+# beside the traceback. The same text and shape as functions/main.py's. An expected refusal is still an ordinary
+# {"error": <its own text>} answer from the action itself (200 / 4xx), never this.
+E_SERVER = "Server error — try again. If it happens again, give this error id: {}"
+
+
+def _server_error(where):
+    """The 500 answer for the exception being handled (called inside `except`): logged with its traceback under a new
+    short id, answered {"error": E_SERVER with the id, "errorId": id}."""
+    error_id = uuid.uuid4().hex[:12]
+    _log.exception("%s failed (error id %s)", where, error_id)
+    return _json({"error": E_SERVER.format(error_id), "errorId": error_id}, 500)
 
 
 def _mint(uid, claims):
@@ -125,8 +144,8 @@ def login(req: https_fn.Request) -> https_fn.Response:
     try:
         return _json(core.login(_db(), body.get("username"), body.get("password"), _mint,
                                 on_refused=_log_refused))
-    except Exception as e:
-        return _json({"error": "Login failed: " + str(e)}, 500)
+    except Exception:
+        return _server_error("login")
 
 
 def _verified(req):
@@ -263,8 +282,8 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
         if body.get("action") == "deleteTenant" and caller["role"] == "superadmin" and body.get("tenantId"):
             return _json(_delete_tenant(caller, body, started))
         return _json(core.run_action(_db(), caller, body, _revoke))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("users_admin")
 
 
 # cpu=1, concurrency=20 (perf review C10): the punch page's parallel calls (load, myMonth) share one warm
@@ -281,8 +300,8 @@ def punch(req: https_fn.Request) -> https_fn.Response:
         return _json({"ok": True, "warm": True})
     try:
         return _json(portal.punch_action(_db(), body))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("punch")
 
 
 # Left at the default (perf review C10): its scan uploads (up to 12 pages of 4 MB sent at once, a 15 MB visa) and its
@@ -300,8 +319,8 @@ def supplier(req: https_fn.Request) -> https_fn.Response:
     try:
         # storage.bucket is passed uncalled: Storage is reached only by a delete
         return _json(portal.supplier_action(_db(), caller, _body(req), storage.bucket))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("supplier")
 
 
 # cpu=1, concurrency=20 (perf review C10): a review's bursts share one instance; nothing shared per request. 512 MB
@@ -320,8 +339,8 @@ def hours(req: https_fn.Request) -> https_fn.Response:
     caller["rights"] = core.caller_rights(decoded)
     try:
         return _json(hours_mod.hours_action(_db(), caller, _body(req), storage.bucket))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("hours")
 
 
 def _anthropic_post(url, payload, headers, read=ai.READ_TIMEOUT):
@@ -379,8 +398,8 @@ def ai_read(req: https_fn.Request) -> https_fn.Response:
         if meta.get("tries"):
             result["_meta"] = meta
         return _json(result)
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("ai_read")
 
 
 def _owm_get(url, params):
@@ -411,8 +430,8 @@ def weather(req: https_fn.Request) -> https_fn.Response:
         caller = {"tenantId": tid or None}
     try:
         return _json(weather_mod.weather_action(_db(), body, caller, (OPENWEATHER_API_KEY.value or "").strip(), _owm_get))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("weather")
 
 
 # Admin → Archive (archive_admin.py; documents plan N5): the super-admin alone. A file or a zip is answered raw (its own
@@ -439,5 +458,5 @@ def archive(req: https_fn.Request) -> https_fn.Response:
             return https_fn.Response(out["raw"], status=200, headers=out["headers"])
         status = out.pop("status", None)
         return _json(out, status or (400 if out.get("error") else 200))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("archive")

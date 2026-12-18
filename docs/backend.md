@@ -93,7 +93,7 @@ It returns:
 
 ## Cloud Functions — `functions-auth/` (codebase `auth`, europe-west3)
 
-A separate codebase so a login never loads OpenCV/PyMuPDF. `main.py` holds the HTTP wrappers (CORS `*`, POST only, the body parsed with `force=True`); the logic is in `core.py`, `files.py`, `portal.py`, `ai.py`, `signed_archive.py` and `archive_admin.py`. Each function returns JSON, errors as `{error}` (Russian texts where the app shows them).
+A separate codebase so a login never loads OpenCV/PyMuPDF. `main.py` holds the HTTP wrappers (CORS `*`, POST only, the body parsed with `force=True`); the logic is in `core.py`, `files.py`, `portal.py`, `ai.py`, `signed_archive.py` and `archive_admin.py`. Each function returns JSON, errors as `{error}`. **Errors:** an expected refusal is the action's own `{error}` text ("Wrong username or password", "Not enough rights"…, 200 or 4xx); any other exception in `login`, `users_admin`, `punch`, `supplier`, `hours`, `ai_read`, `weather` or `archive` is answered 500 with the fixed text `E_SERVER` and a 12-character `errorId` (also inside the text, so a user can quote it) — the same text and shape as `functions/`'s — never the exception's own text, which may name paths, buckets or ids; `_server_error` logs it (`logging.exception`, the traceback with the same id), so the id finds it in Cloud Logging. The page shows the text as it comes (English in every language, as `functions/`'s). `ai.py`'s request to Anthropic that could not be sent (a network failure past its retries) is answered the same way, `{error: E_REQUEST_FAILED with the id, errorId}`, the exception logged. `tests/auth/test_auth_errors.py` checks every function and the AI request without the emulator.
 
 | Function | Auth | Module | Notes |
 |---|---|---|---|
