@@ -14,8 +14,8 @@ const DB = 'scanner', VERSION = 2, PAGES = 'pages', META = 'meta', KEY = 'curren
  *  database closed after it: resolved with the request's result once its transaction commits, rejected when it aborts
  *  (a quota refused at the commit) or there is no IndexedDB here (a private window, blocked storage). */
 export type IdbRun = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) => Promise<T>;
-/** The one IndexedDB wrapper of the scanner's keeps on the phone: the batches here, the page examples' queue
- *  (feedback-queue.ts). keyPath: the rows' own key (none: a key given with each put); idb: the factory (the browser's
+/** The IndexedDB wrapper of the page examples' queue (feedback-queue.ts; the batches below keep their own connection
+ *  open, batchStore). keyPath: the rows' own key (none: a key given with each put); idb: the factory (the browser's
  *  by default — the node checks give a stand-in). */
 export function idbStore(name: string, store: string, keyPath?: string, idb?: IDBFactory | null): IdbRun {
   const factory = (): IDBFactory => {
