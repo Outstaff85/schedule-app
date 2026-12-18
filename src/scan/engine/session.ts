@@ -288,7 +288,8 @@ export class ScanSession {
     const st = this.engines.state;
     return { ...this.live.fig, captureMs: this.captureMs, readyMs: this.readyMs, resolution: this.camera.resolution(), loadSeconds: st.loadSeconds, runsOn: st.label };
   }
-  private emitFigures(): void { this.emit('figures', this.figures()); }
+  /** No one listening (the site's window): the figures are not even built (they ride every follow step). */
+  private emitFigures(): void { if (this.listeners.figures.size) this.emit('figures', this.figures()); }
 
   /** A page given (or given again under its id). */
   private putPage(p: ShotPage, fromFix = false): void {
@@ -710,9 +711,17 @@ export class ScanSession {
     this.attempts.decide('kept', [attempt]);
   }
 
+  /** The object URLs of the pictures picked (their previews): let go when the scan ends or the next pick begins. */
+  private pickUrls: string[] = [];
+  private letGoPickUrls(): void {
+    const revoke = this.env.files.revoke;
+    for (const u of this.pickUrls.splice(0)) { try { revoke?.(u); } catch { /* gone already */ } }
+  }
+
   /** The scan ended: a shot in work stops (its record stays as it is), a pick in work gives nothing more, the
    *  pages are let go. */
   private endScan(): void {
+    this.letGoPickUrls();
     this.shotId++;
     this.shotInWork = false;
     this.scanGen++;
@@ -862,7 +871,10 @@ export class ScanSession {
     // picked files go only to the accurate model: one picked before it is up waits for it (it starts at once: a start
     // of the live frame's model has given way to the pick), the status line says so
     // its first picture shown at once (owner, 2026-11-02: 5 s of the camera after a pick looked like nothing happening)
-    const pictures = pickedPictures(files, this.env.files, log.log);
+    this.letGoPickUrls();  // the last pick's previews: this pick's replace them
+    const pictures = (async function* (src: AsyncGenerator<PickedPicture>, urls: string[]): AsyncGenerator<PickedPicture> {
+      for await (const p of src) { if (p.url) urls.push(p.url); yield p; }
+    })(pickedPictures(files, this.env.files, log.log), this.pickUrls);
     let head: IteratorResult<PickedPicture> | null = null, unread: unknown = null;
     try { head = await pictures.next(); } catch (e) { unread = e || new Error('the file could not be read'); }  // met in its turn, below
     if (head && !head.done && gen === this.scanGen) this.emit('preview', { batch, n: 1, url: head.value.url, file: head.value.file, files: head.value.files, page: head.value.page, pages: head.value.pages, stage: 'finding', quad: null });
@@ -893,7 +905,7 @@ export class ScanSession {
         return this.engines.ensureCap();
       },
       growFiles: addLane => this.engines.growFiles(addLane),
-      analyze: (pic, eng, onStep) => analyzePicture(pic.url, pic.pdfPage, eng, onStep, { decode: url => this.env.files.decode(url), log: log.log, now: this.env.now }),
+      analyze: (pic, eng, onStep) => analyzePicture(pic.url, pic.pdfPage, eng, onStep, { decode: url => (pic.canvas ? Promise.resolve(pic.canvas) : this.env.files.decode(url)), log: log.log, now: this.env.now }),
       step: (n, pic, stage, q) => {
         if (gen !== this.scanGen) return;
         this.emit('preview', { batch, n, url: pic.url, ...where(pic), stage, quad: q ? copy(q) : null });

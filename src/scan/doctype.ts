@@ -4,15 +4,19 @@
 // a page with no face on it must turn; a page set upright by its face keeps that turn.
 import { API_URL } from '@/manager/data/api';
 import { gsAuth } from '@/manager/data/session';
+import { DETECT_MAX, DETECT_QUALITY, shrinkImage } from '@/scan-process/shrink';
 
 // The one list of the kinds (the model's in its output order, DOCTYPES; every page kind, PAGE_KINDS — a visa
 // too, which only Haiku or a person gives): src/scan/engine/doctypes.ts.
 export { DOCTYPES, DOCTYPE_LABELS, PAGE_KINDS, type Doctype } from './engine/doctypes';
 import { PAGE_KINDS, type Doctype } from './engine/doctypes';
 
+/** Haiku's kind and turn of a page, asked on a copy at most 800 px on its long side (JPEG 0.8 — kind and turn need no
+ *  more; shrink.ts DETECT_MAX); the turn applies to the full page. */
 export async function detectDoctype(b64: string, mediaType: string): Promise<{ kind: Doctype | null; rotate: number }> {
   try {
-    const resp = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'aiDetectAlign', ...gsAuth(), image: b64, mediaType }) });
+    const small = await shrinkImage({ b64, mediaType }, DETECT_MAX, DETECT_QUALITY);
+    const resp = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'aiDetectAlign', ...gsAuth(), image: small.b64, mediaType: small.mediaType }) });
     const json = await resp.json();
     const a = json && json.ok && json.align;
     const kind = a && (PAGE_KINDS as readonly string[]).includes(a.kind) ? (a.kind as Doctype) : null;

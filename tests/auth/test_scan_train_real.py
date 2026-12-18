@@ -415,7 +415,7 @@ def test_a_type_picked_on_the_site_reaches_training_as_a_human_confirmed_type():
     dt = real.doctype_target(rec)
     assert dt["labelBy"] == "human-confirmed" and dt["sampleWeight"] == 1
     text = (HERE.parents[1] / "src" / "scan" / "Scanner.tsx").read_text(encoding="utf-8")
-    body = text[text.index("async function examples("):text.index("async function jpegB64(")]
+    body = text[text.index("async function examples("):text.index("function engineLine(")]
     assert "doctypeConfirmed: true" in body and "p.picked" in body
 
 

@@ -1303,8 +1303,9 @@ let fsSeen = 0;
     T.esc(); await going; await T.scanClosed();
     // the batches belong to this login in this firm: another login's or firm's are not given back (and are cleared)
     await T.tick(700);
-    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 1); o.onerror = () => rej(o.error);
-      o.onsuccess = () => { const q = fn(o.result.transaction('batches', mode).objectStore('batches')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
+    // src/scan/store.ts: IndexedDB 'scanner' version 2 — one row per page ('pages') and whose they are ('meta', key 'current')
+    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 2); o.onerror = () => rej(o.error);
+      o.onsuccess = () => { const q = fn(o.result.transaction('meta', mode).objectStore('meta')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
     const row = await idb('readonly', st => st.get('current'));
     const me = JSON.parse(localStorage.getItem('schedMgr_session'));
     r.owner = !!row && row.owner === me.uid + '|' + (me.viewingTenantId || me.tenantId || '');
@@ -1408,7 +1409,7 @@ let fsSeen = 0;
   ctx.off('request', onScanReq);
   const labUrls = scanUrls.filter(u => u.includes('/scan-lab/')), siteUrls = scanUrls.filter(u => /\/scan\/(models\.json|ort(130)?\/|[\w-]+\.onnx)/.test(u));
   ok(picked.multiple && picked.accept === '' && picked.inputs === 1 && picked.button === 'Photos/PDF' && picked.pickSaid
-    && picked.out.join('|') === 'file 1 of 2 blob:http:|file 2 of 2, page 1 of 2 data:image|file 2 of 2, page 2 of 2 data:image',
+    && picked.out.join('|') === 'file 1 of 2 blob:http:|file 2 of 2, page 1 of 2 blob:http:|file 2 of 2, page 2 of 2 blob:http:',
     'scan window: one Photos/PDF (no file type: the phone\'s file chooser, photos and PDFs side by side) takes several files at once, a PDF page by page, in the files\' order ' + JSON.stringify(picked));
   ok(!labUrls.length && siteUrls.length > 0,
     'scan window: picking files and shooting load only the site\'s scanner (/scan/) — no request to /scan-lab/ ' + JSON.stringify({lab: labUrls.slice(0, 5), site: [...new Set(siteUrls.map(u => u.replace(/^.*\/scan\//, '/scan/')))]}));

@@ -7,11 +7,12 @@ import type { Affine, GrayLevel, Pt, Pyramid, Quad } from './types';
 
 export const TW = 320, LEVELS = 3, R = 4, KEEP_MS = 2000;
 
-/** A gray picture → its pyramid (LEVELS levels, each half the one before). */
-export function pyramid(img: Float32Array, w: number, h: number): Pyramid {
+/** A gray picture → its pyramid (LEVELS levels, each half the one before). out: the levels' arrays to write into
+ *  (out[l - 1] for level l, each of its size — the grabber's own, reused frame after frame), else new ones. */
+export function pyramid(img: Float32Array, w: number, h: number, out?: Float32Array[]): Pyramid {
   const p: Pyramid = [{ img, w, h }];
   for (let l = 1; l < LEVELS; l++) {
-    const a = p[l - 1], nw = a.w >> 1, nh = a.h >> 1, o = new Float32Array(nw * nh);
+    const a = p[l - 1], nw = a.w >> 1, nh = a.h >> 1, o = out?.[l - 1] || new Float32Array(nw * nh);
     for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
       const i = 2 * y * a.w + 2 * x; o[y * nw + x] = (a.img[i] + a.img[i + 1] + a.img[i + a.w] + a.img[i + a.w + 1]) / 4;
     }
@@ -100,9 +101,10 @@ export const apply = (A: Affine, pts: Pt[], w: number, h: number): Pt[] => pts.m
  *  how far its corners went (0..1) and how many points agreed. */
 export interface FollowStep { pts: Quad; apply: (q: Pt[]) => Pt[]; moved: number; points: number }
 
-/** RGBA pixels (w×h) → gray (the same weights as the lab: 0.299 R + 0.587 G + 0.114 B). */
-export function grayOf(d: ArrayLike<number>, w: number, h: number): Float32Array {
-  const g = new Float32Array(w * h);
+/** RGBA pixels (w×h) → gray (the same weights as the lab: 0.299 R + 0.587 G + 0.114 B). out: the array to write
+ *  into (w×h), else a new one. */
+export function grayOf(d: ArrayLike<number>, w: number, h: number, out?: Float32Array): Float32Array {
+  const g = out || new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) g[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
   return g;
 }
@@ -149,25 +151,42 @@ export class Tracker {
   since(t0: number, pts: Pt[]): Pt[] { for (const s of this.hist) if (s.t > t0) pts = apply(s.A, pts, s.w, s.h); return pts; }
 }
 
+/** Two sets of a w×h pyramid's arrays (the gray picture and its smaller levels), handed out in turn: the tracker
+ *  keeps only the last frame's pyramid (prev) beside the one being made, so a frame never writes over either. */
+export function pyramidBuffers(w: number, h: number): () => { gray: Float32Array; levels: Float32Array[] } {
+  const make = () => {
+    const levels: Float32Array[] = [];
+    let lw = w, lh = h;
+    for (let l = 1; l < LEVELS; l++) { lw >>= 1; lh >>= 1; levels.push(new Float32Array(lw * lh)); }
+    return { gray: new Float32Array(w * h), levels };
+  };
+  const sets = [make(), make()];
+  let n = 0;
+  return () => sets[n++ & 1];
+}
+
 /** The camera's frame as a TW-wide gray pyramid: scaled on the GPU first (createImageBitmap), so no
  *  full-size frame is copied into the page; drawn straight from the video when that is not possible here.
- *  A new size calls onResize (the tracker's forget()). */
+ *  A new size calls onResize (the tracker's forget()). The pyramids are written into two sets of arrays in turn
+ *  (pyramidBuffers) — no new arrays per camera frame. */
 export function videoGrabber(onResize: () => void = () => {}): (video: HTMLVideoElement) => Promise<Pyramid | null> {
   let canvas: HTMLCanvasElement | null = null, ctx: CanvasRenderingContext2D | null = null;
   let gpuScale = typeof createImageBitmap === 'function';
+  let bufs: ReturnType<typeof pyramidBuffers> | null = null;
   return async video => {
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || !vh) return null;
     const w = TW, h = Math.round(TW * vh / vw);
     if (!canvas) { canvas = document.createElement('canvas'); ctx = canvas.getContext('2d', { willReadFrequently: true }); }
     if (!ctx) return null;
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; onResize(); }
+    if (canvas.width !== w || canvas.height !== h || !bufs) { canvas.width = w; canvas.height = h; bufs = pyramidBuffers(w, h); onResize(); }
     let src: HTMLVideoElement | ImageBitmap = video;
     if (gpuScale) {
       try { src = await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' }); }
       catch (e) { if ((e as { name?: string } | null)?.name !== 'InvalidStateError') gpuScale = false; return null; }
     }
     ctx.drawImage(src, 0, 0, w, h); if (src !== video) (src as ImageBitmap).close();
-    return pyramid(grayOf(ctx.getImageData(0, 0, w, h).data, w, h), w, h);
+    const b = bufs();
+    return pyramid(grayOf(ctx.getImageData(0, 0, w, h).data, w, h, b.gray), w, h, b.levels);
   };
 }

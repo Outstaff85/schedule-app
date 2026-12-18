@@ -203,6 +203,11 @@ await run('pickedPictures: the files\' order, a PDF page by page, a file neither
   const out = [];
   for await (const p of F.pickedPictures([fl('a.jpg', 'image/jpeg'), fl('notes.txt', 'text/plain'), fl('b.pdf', 'application/pdf'), fl('c.HEIC', '')], env, t => logs.push(t))) out.push(p.tag + ' ' + p.url + ' ' + p.pdfPage);
   assert.deepEqual(out, ['file 1 of 4 blob:a.jpg false', 'file 3 of 4, page 1 of 2 data:image/jpeg;p1 true', 'file 3 of 4, page 2 of 2 data:image/jpeg;p2 true', 'file 4 of 4 blob:c.HEIC false']);
+  // a PDF page's pixels as rendered ride with it (worked on as they are: never decoded again from its url)
+  const page = photo(10, 10), withCanvas = { ...env, pdfPages: async function* () { yield { url: 'blob:p1', page: 1, pages: 1, canvas: page }; } };
+  const got = [];
+  for await (const p of F.pickedPictures([fl('d.pdf', 'application/pdf')], withCanvas, () => {})) got.push(p);
+  assert.equal(got.length, 1); assert.equal(got[0].canvas, page); assert.equal(got[0].url, 'blob:p1');
   assert.deepEqual(logs, ['Not a photo or a PDF, left out: notes.txt']);
 });
 
@@ -376,7 +381,7 @@ function fakeEngine(label, delay, log) {
 // raf: a screen frame every 16 ms, as a browser gives it. On setImmediate the live frame's animate ran millions of times a
 // second while a test's camera was on, and its last second of frames (Live.uiFrames, shifted one by one) grew so long
 // that one test held the thread 80 s here and 40 minutes on a CI runner (2026-11-02).
-function pickSession({ main, file, grow = true, source = 'site', readers = null, getUserMedia = undefined, ensureSession = async () => {}, capLater = false } = {}) {
+function pickSession({ main, file, grow = true, source = 'site', readers = null, getUserMedia = undefined, ensureSession = async () => {}, capLater = false, pdfPages = async function* () {} } = {}) {
   const server = fakeServer();
   let up = !capLater, upNow = null;
   const capP = new Promise(r => { upNow = r; });
@@ -393,8 +398,8 @@ function pickSession({ main, file, grow = true, source = 'site', readers = null,
     attemptsEnv: { idb: fakeIDB(), fetch: server.fetch, now: () => Date.now(), online: () => true, encode: async c => 'j' + c.width, setTimeout: () => {}, onOnline: () => () => {} },
     env: { now: () => performance.now(), raf: fn => setTimeout(fn, 16), ...(getUserMedia ? { getUserMedia } : {}), setTimeout: (fn, ms) => { setTimeout(fn, ms); }, bitmap: null, newId: () => 'p' + (++ids),
       follower: { reset() {}, since: (t, p) => p, step: async () => null },
-      files: { objectUrl: f => 'blob:' + f.name, pdfPages: async function* () {}, decode: async url => pics.get(url) } } });
-  const log = { pages: [], preview: [], status: [], lines: [] };
+      files: { objectUrl: f => 'blob:' + f.name, pdfPages, decode: async url => { log.decoded.push(url); return pics.get(url); }, revoke: url => log.revoked.push(url) } } });
+  const log = { pages: [], preview: [], status: [], lines: [], decoded: [], revoked: [] };
   s.on('page', p => log.pages.push(p));
   s.on('preview', p => log.preview.push(p));
   s.on('status', st => log.status.push(st));
@@ -497,6 +502,21 @@ await run('session.pick: a second pick leaves the first pick\'s pages untouched 
   assert.equal(server.bodies.length, 0, 'the site holds the kept one for Done');
   s.done(); await settle();
   assert.deepEqual(sentAttempts(server).map(a => a.outcome), ['kept', 'kept', 'kept'], 'Done keeps the ones left alone too');
+});
+
+await run('session.pick: a PDF page is worked on its rendered pixels (no decode of its url); the pick\'s object URLs let go at the next pick and when the scan ends', async () => {
+  const page = photo(40, 30, 5, 'pdf');
+  const { s, log, file1 } = pickSession({ main: fakeEngine('main', 1), file: null,
+    pdfPages: async function* () { yield { url: 'blob:pdf-p1', page: 1, pages: 1, canvas: page }; } });
+  const pdf = { name: 'd.pdf', type: 'application/pdf', arrayBuffer: async () => new ArrayBuffer(0) };
+  assert.equal(await s.pick([pdf, file1('a.jpg')]), 2);
+  assert.deepEqual(log.decoded, ['blob:a.jpg'], 'only the photo decoded: ' + log.decoded.join());
+  assert.ok(log.preview.some(p => p.url === 'blob:pdf-p1'), 'the PDF page previewed by its object URL');
+  assert.deepEqual(log.revoked, [], 'kept while the pick is shown');
+  await s.pick([file1('b.jpg', 44, 30, 2)]);
+  assert.deepEqual(log.revoked, ['blob:pdf-p1', 'blob:a.jpg'], 'the last pick\'s let go when the next begins');
+  s.done(); await settle();
+  assert.deepEqual(log.revoked, ['blob:pdf-p1', 'blob:a.jpg', 'blob:b.jpg'], 'and the rest when the scan ends');
 });
 
 await run('session.pick: a failed lane\'s picture is worked again on the main engine', async () => {
