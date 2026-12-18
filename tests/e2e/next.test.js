@@ -465,7 +465,7 @@ async function scanner(browser) {
     'scanner: the camera screen (template 6) — the status line at the top centre, Auto at the top right, the photos\' strip above the bottom bar (Photos/PDF with no type filter, the shutter, Done at the bottom right) ' + JSON.stringify(shape));
   // the fake camera's script runs ~2.1 s (found) and the third photo is read at ~1.5 s: waited for both, up to 10 s
   await until(() => p.evaluate(() => /1 document found/.test(window.__seen[window.__seen.length - 1] || '')), 10000);
-  const pctsOf = () => p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb-pct]')].map(e => e.dataset.pct).join(), cam);
+  const pctsOf = () => p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb-pct]')].map(e => e.offsetWidth > 0 ? e.textContent : 'hidden').join(), cam);
   await until(async () => await pctsOf() === '97%,88%,81%', 10000);
   const seen = await p.evaluate(() => window.__seen);
   ok(seen.some(t => /corner is outside the frame/.test(t)) && seen.some(t => /Hold still · 0\.6 s/.test(t)) && /1 document found/.test(seen[seen.length - 1]),
@@ -475,8 +475,8 @@ async function scanner(browser) {
   const tips = await p.evaluate(() => window.__tips);
   ok(tips.includes('Move the phone back a little'), 'scanner: the hint under the frame tells the person what to do (a corner out: move back) ' + JSON.stringify(tips));
   const kinds = await p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb]')].map(e => e.dataset.kind).join(), cam);
-  const pcts = await pctsOf(), types = await p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb-type]')].map(e => e.textContent).join(), cam);
-  ok(kinds === 'id_front,id_back,passport' && pcts === '97%,88%,81%' && types === 'ID card,ID card back,Passport', 'scanner: each photo in the strip has its type written on it, and the model\'s % as the line\'s colour (the third once read) ' + JSON.stringify({ kinds, pcts, types }));
+  const pcts = await pctsOf(), types = await p.evaluate(cam => [...document.querySelectorAll(cam + ' [data-testid=scan-thumb-kind]')].map(e => e.textContent).join(), cam);
+  ok(kinds === 'id_front,id_back,passport' && pcts === '97%,88%,81%' && types === 'ID card,ID card back,Passport', 'scanner: each photo in the strip has its type written on it, and the model\'s % written on it (the third once read) ' + JSON.stringify({ kinds, pcts, types }));
   await p.screenshot({ path: path.join(OUT, 'scanner-camera.png') });
 
   // the shutter takes a page (read a moment later); there is no Next: the live frame goes on by itself
@@ -507,11 +507,11 @@ async function scanner(browser) {
   const grown = await p.evaluate(cam => {
     const t = document.querySelector(cam + ' [data-testid=scan-thumb][data-selected]');
     if (!t) return null;
-    const pic = t.firstElementChild.getBoundingClientRect(), b = s => t.querySelector(s) && t.querySelector(s).getBoundingClientRect(), fix = b('[data-testid=scan-thumb-fix]'), del = b('[data-testid=scan-thumb-delete]'), open = b('[data-testid=scan-thumb-open]');
+    const pic = t.querySelector('[data-testid=scan-thumb-pic]').getBoundingClientRect(), b = s => t.querySelector(s) && t.querySelector(s).getBoundingClientRect(), fix = b('[data-testid=scan-thumb-fix]'), del = b('[data-testid=scan-thumb-delete]'), open = b('[data-testid=scan-thumb-open]');
     return { id: t.dataset.id, size: Math.round(pic.width) + 'x' + Math.round(pic.height), kind: t.querySelector('[data-testid=scan-thumb-kind]').textContent, pct: (t.querySelector('[data-testid=scan-thumb-pct]') || {}).textContent,
-      under: !!fix && !!del && !!open && [fix, del, open].every(x => x.top >= pic.bottom) && open.left < fix.left && fix.left < del.left, n: document.querySelectorAll(cam + ' [data-testid=scan-thumb][data-selected]').length };
+      beside: !!fix && !!del && !!open && [fix, del, open].every(x => x.left >= pic.right && x.top >= pic.top && x.bottom <= pic.bottom) && open.top < fix.top && fix.top < del.top, n: document.querySelectorAll(cam + ' [data-testid=scan-thumb][data-selected]').length };
   }, cam);
-  ok(!!grown && grown.id === 'p1' && grown.size === '96x96' && grown.kind === 'ID card' && grown.pct === '97%' && grown.under && grown.n === 1, 'scanner: a tap makes a photo a 96×96 square with its type and %, Open, Corners and Delete on a bar under it ' + JSON.stringify(grown));
+  ok(!!grown && grown.id === 'p1' && grown.size === '150x170' && grown.kind === 'ID card' && grown.pct === '97%' && grown.beside && grown.n === 1, 'scanner: a tap makes a photo 150×170 with its type and % on its band, Open, Fix corners and Delete in a column beside it ' + JSON.stringify(grown));
   await p.screenshot({ path: path.join(OUT, 'scanner-grown.png') });
   // a tap on it again shrinks it; a tap on another grows that one instead
   await p.locator(cam + ' [data-testid=scan-thumb]').first().tap();
