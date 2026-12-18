@@ -35,7 +35,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import {
   can, dayState, monthDays, monthKey, monthStart, PICKABLE, planned, shiftsText, STATES,
-  type DayRow, type HoursCall, type HoursData,
+  type DayEntry, type DayRow, type DayState, type HoursCall, type HoursData,
 } from './hours';
 import { signedMonthPages } from './signed-pdf';
 
@@ -89,7 +89,7 @@ async function send(body: Record<string, unknown>, okText: string): Promise<bool
   } finally { busy = false; }
 }
 /** Every day of the month approved (or its fix accepted) — the month can be signed. */
-const allDone = (d: HoursData) => { const ds = monthDays(d); return ds.length > 0 && ds.every(r => ['approved', 'fixed'].includes(dayState(d, r).st)); };
+const allDone = (d: HoursData, ds: DayRow[] = monthDays(d)) => ds.length > 0 && ds.every(r => ['approved', 'fixed'].includes(dayState(d, r).st));
 
 const dayLabel = (d: Date, long = false) => d.toLocaleDateString(uiLocale(), long ? { weekday: 'long', day: 'numeric', month: 'long' } : { weekday: 'short', day: '2-digit', month: 'short' });
 const hrs = (h: number) => tr('{h}h', { h: h.toFixed(1) });
@@ -144,8 +144,11 @@ function Msg({ children }: { children: React.ReactNode }) {
 }
 
 function HoursTab({ data }: { data: HoursData }) {
-  const days = React.useMemo(() => monthDays(data), [data]);
-  const state = (r: DayRow) => dayState(data, r);
+  // The month's days are paired once per load: an approve, dispute or fix replaces only `days` (the answers), so the
+  // punches and the month stay the same objects and nothing is paired again; the states once per answer.
+  const days = React.useMemo(() => monthDays(data), [data.punches, data.month]); // eslint-disable-line react-hooks/exhaustive-deps
+  const states = React.useMemo(() => new Map(days.map(r => [r.key, dayState(data, r)])), [days, data.days]); // eslint-disable-line react-hooks/exhaustive-deps
+  const state = (r: DayRow) => states.get(r.key) || dayState(data, r);
   const pickable = days.filter(r => PICKABLE.includes(state(r).st));
   const pickJoined = pickable.map(r => r.key).join('\n');
   const pickKeys = React.useMemo(() => (pickJoined ? pickJoined.split('\n') : []), [pickJoined]);
@@ -154,7 +157,13 @@ function HoursTab({ data }: { data: HoursData }) {
   const [confirmMonth, setConfirmMonth] = React.useState(false);
   const [signing, setSigning] = React.useState(false);
   const canSign = !!signRef && can(data, 'approve');
-  const name = (id: string) => (data.workers || []).find(w => w.id === id)?.name || '';
+  const names = React.useMemo(() => { const m = new Map<string, string>(); for (const w of data.workers || []) if (!m.has(w.id)) m.set(w.id, w.name); return m; }, [data.workers]);
+  const name = (id: string) => names.get(id) || '';
+  // stable for the memo'd day plates: a plate draws again only when its own day, its tick or Select mode changes
+  const onWindow = React.useCallback((kind: 'dispute' | 'fix', row: DayRow) => setWin({ kind, row }), []);
+  const toggleRef = React.useRef(sel.toggle);
+  toggleRef.current = sel.toggle;
+  const onToggle = React.useCallback((key: string) => toggleRef.current(key), []);
 
   if (!days.length) return <Msg>{tr('No hours this month')}</Msg>;
   const counts: Record<string, number> = {};
@@ -210,7 +219,9 @@ function HoursTab({ data }: { data: HoursData }) {
         const list = byW[wid];
         return (
           <Section key={wid} label={name(wid)} count={list.length}            tools={<span className="font-mono text-xs text-fig">{hrs(list.reduce((t, r) => t + r.hours, 0))}</span>}>
-            {list.map(r => <DayPlate key={r.key} data={data} row={r} sel={sel} onWindow={(kind, row) => setWin({ kind, row })} />)}
+            {list.map(r => { const ds = state(r); return (
+              <DayPlate key={r.key} row={r} st={ds.st} e={ds.e} approve={can(data, 'approve')} dispute={can(data, 'dispute')} fix={can(data, 'fix')}
+                selOn={sel.on} picked={sel.picked.has(r.key)} onToggle={onToggle} onWindow={onWindow} />); })}
           </Section>
         );
       }} />
@@ -228,7 +239,7 @@ function HoursTab({ data }: { data: HoursData }) {
           <AlertDialogFooter>
             <AlertDialogCancel>{tr('Cancel')}</AlertDialogCancel>
             <AlertDialogAction data-testid="approve-month-ok" onClick={() => void send({ action: 'approve', lines: pickable.map(r => r.line) }, tr('Approved — thank you'))
-              .then(ok => { if (ok && canSign && st.data && allDone(st.data)) setSigning(true); })}>{tr('Approve')}</AlertDialogAction>
+              .then(ok => { if (ok && canSign && st.data && allDone(st.data, st.data.punches === data.punches ? days : undefined)) setSigning(true); })}>{tr('Approve')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -237,26 +248,28 @@ function HoursTab({ data }: { data: HoursData }) {
   );
 }
 
-function DayPlate({ data, row: r, sel, onWindow }: {
-  data: HoursData; row: DayRow; sel: ReturnType<typeof useSelection>;
-  onWindow: (kind: 'dispute' | 'fix', row: DayRow) => void;
-}) {
-  const { st: s, e } = dayState(data, r);
+interface DayPlateProps {
+  row: DayRow; st: DayState; e?: DayEntry; approve: boolean; dispute: boolean; fix: boolean;
+  selOn: boolean; picked: boolean; onToggle: (key: string) => void; onWindow: (kind: 'dispute' | 'fix', row: DayRow) => void;
+}
+// The answer's entry compared by its fields: every reply brings new objects, most of them the same day as before.
+const sameEntry = (a?: DayEntry, b?: DayEntry) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b));
+const DayPlate = React.memo(function DayPlate({ row: r, st: s, e, approve, dispute, fix, selOn, picked, onToggle, onWindow }: DayPlateProps) {
   const S = STATES[s];
   const pickable = PICKABLE.includes(s);
   let note = '';
   if (e && (s === 'disputed' || s === 'fix' || s === 'rejected' || s === 'fixed')) {
-    const fix = e.inT ? tr('Proposed: {in}–{out}', { in: e.inT, out: e.outT || '' }) + (e.comment ? ' · ' : '') : '';
-    note = tr(S.label) + ': ' + fix + (e.comment || '') + (e.byName ? ' — ' + e.byName : '');
+    const fixText = e.inT ? tr('Proposed: {in}–{out}', { in: e.inT, out: e.outT || '' }) + (e.comment ? ' · ' : '') : '';
+    note = tr(S.label) + ': ' + fixText + (e.comment || '') + (e.byName ? ' — ' + e.byName : '');
   } else if (s === 'changed') note = tr('Changed after approval — check and approve again');
   const actions: PlateAction[] = [
-    ...(can(data, 'approve') && s !== 'approved' && s !== 'fixed' ? [{ label: tr('Approve this day'), icon: <IconCheck />, onSelect: () => void send({ action: 'approve', lines: [r.line] }, tr('Day approved')) }] : []),
-    ...(can(data, 'dispute') ? [{ label: tr('Dispute this day'), icon: <IconAlertTriangle />, onSelect: () => onWindow('dispute', r) }] : []),
-    ...(can(data, 'fix') ? [{ label: tr('Propose a fix'), icon: <IconPencil />, onSelect: () => onWindow('fix', r) }] : []),
+    ...(approve && s !== 'approved' && s !== 'fixed' ? [{ label: tr('Approve this day'), icon: <IconCheck />, onSelect: () => void send({ action: 'approve', lines: [r.line] }, tr('Day approved')) }] : []),
+    ...(dispute ? [{ label: tr('Dispute this day'), icon: <IconAlertTriangle />, onSelect: () => onWindow('dispute', r) }] : []),
+    ...(fix ? [{ label: tr('Propose a fix'), icon: <IconPencil />, onSelect: () => onWindow('fix', r) }] : []),
   ];
-  const selecting = sel.on && pickable;
+  const selecting = selOn && pickable;
   // A tap opens the day's form: the fix when the login may propose one, else the dispute.
-  const open = can(data, 'fix') ? () => onWindow('fix', r) : can(data, 'dispute') ? () => onWindow('dispute', r) : undefined;
+  const open = fix ? () => onWindow('fix', r) : dispute ? () => onWindow('dispute', r) : undefined;
   return (
     <Plate
       data-day-key={r.key}
@@ -268,17 +281,18 @@ function DayPlate({ data, row: r, sel, onWindow }: {
       chips={<Badge className="!font-bold" style={{ color: S.color, background: `color-mix(in srgb, ${S.color} 16%, transparent)` }} title={tr(S.label)}>{tr(S.pill)}</Badge>}
       sub={shiftsText(r)}
       right={hrs(r.hours)}
-      actions={sel.on ? undefined : actions}
-      onOpen={sel.on ? undefined : open}
+      actions={selOn ? undefined : actions}
+      onOpen={selOn ? undefined : open}
       selecting={selecting}
-      selected={selecting && sel.picked.has(r.key)}
-      onToggle={() => sel.toggle(r.key)}
+      selected={selecting && picked}
+      onToggle={() => onToggle(r.key)}
       expanded={!!note}
     >
       {note ? <div className="text-[11px]" style={{ color: S.color }} data-testid="day-note">{note}</div> : undefined}
     </Plate>
   );
-}
+}, (a, b) => a.row === b.row && a.st === b.st && sameEntry(a.e, b.e) && a.approve === b.approve && a.dispute === b.dispute && a.fix === b.fix
+  && a.selOn === b.selOn && a.picked === b.picked && a.onToggle === b.onToggle && a.onWindow === b.onWindow);
 
 // Signing the month (a client): the month's days and the signature become a
 // PDF stored with the client's documents (signed-pdf.ts, hours.py sign).
