@@ -118,9 +118,10 @@ def test_prepare_fills_the_sample_in_word_and_save_keeps_the_docx_with_its_hash(
     dx = word(LINES)
     c = Converter()
     p = contracts.run(db, bucket, OWNER, {"action": "prepare", "docxBase64": _b64(dx), "name": "Word"}, docx=c)
-    # converted twice: the file as it came (marks, preview) and the sample filled in Word
-    assert p["word"] and len(c.got) == 2 and c.got[0] == dx and "Name: ישראל   ID: 123456782" in lines_of(c.got[1])
-    assert "{{signature}}" in lines_of(c.got[1])[3]  # the picture mark left for the PDF stage
+    # converted twice, side by side (in either order): the file as it came (marks, preview) and the sample filled in Word
+    sample = [g for g in c.got if g != dx]
+    assert p["word"] and len(c.got) == 2 and dx in c.got and len(sample) == 1 and "Name: ישראל   ID: 123456782" in lines_of(sample[0])
+    assert "{{signature}}" in lines_of(sample[0])[3]  # the picture mark left for the PDF stage
     t = contracts.run(db, bucket, OWNER, {"action": "save", "pdfBase64": p["lightBase64"], "docxBase64": _b64(dx), "name": "Word"})["template"]
     rec, v1 = _tpl(db, t["id"]), db.data[("tenants", "t1", "contractTemplates", t["id"], "versions", "1")]
     path = "tenants/t1/contracts/" + t["id"] + "/v1.docx"
@@ -493,3 +494,44 @@ def test_the_functions_token_is_dropped_when_refused_and_never_reused_past_its_e
     contracts._tokens.clear()
     contracts._server_id_token(aud)
     assert aud not in contracts._tokens
+
+
+def test_the_docx2pdf_address_is_read_once_and_kept_for_a_while(monkeypatch):
+    """C32: the service's address (appConfig/docx2pdf) is kept in the process for URL_TTL_S once found — one Firestore
+    read for many conversions; '' (not deployed yet) is never kept; past the TTL it is read again."""
+    reads = []
+
+    class CountingDb(UrlDb):
+        def collection(self, name):
+            if name == "appConfig":
+                reads.append(name)
+            return super().collection(name)
+    monkeypatch.setattr(contracts, "_url_hit", None)
+    empty = CountingDb(url="")
+    reads.clear()
+    assert contracts.docx_service_url(empty) == "" and contracts.docx_service_url(empty) == "" and len(reads) == 2
+    db = CountingDb()
+    reads.clear()
+    assert [contracts.docx_service_url(db) for _ in range(3)] == ["https://docx2pdf-x.run.app"] * 3 and len(reads) == 1
+    now = __import__("time").time()
+    monkeypatch.setattr(contracts.time, "time", lambda: now + contracts.URL_TTL_S + 1)
+    contracts.docx_service_url(db)
+    assert len(reads) == 2
+
+
+def test_a_word_upload_converts_the_file_and_its_sample_at_once(conv):
+    """perf review signing-contracts-9: prepare converts the Word file and its sample (filled in Word) side by side —
+    each conversion waits here until the other has started — and each once."""
+    both = threading.Barrier(2, timeout=10)
+
+    class Slow(Converter):
+        def __call__(self, docx):
+            both.wait()
+            return super().__call__(docx)
+    db, bucket = Db(), Bucket()
+    c = Slow()
+    contracts._pdf_cache.clear()
+    p = contracts.run(db, bucket, OWNER, {"action": "prepare", "docxBase64": _b64(word(LINES)), "name": "Word"}, docx=c)
+    assert p["ok"] and p["word"] and p["sampleBase64"] and len(c.got) == 2
+    texts = ["".join(lines_of(d)) for d in c.got]
+    assert any("{{given}}" in t for t in texts) and any("123456782" in t for t in texts)   # the file and its sample

@@ -21,14 +21,12 @@ from firebase_functions import https_fn, options
 from firebase_functions.params import SecretParam
 from werkzeug.exceptions import RequestEntityTooLarge
 
-import builders
-from builders import build_form101 as build_form101_pdf
-import contracts
-import signing
+# Only the light modules at import (C21): builders (pymupdf, bidi, PIL, the frozen builders and their assets' hash
+# check), contracts, signing and workerdocs are imported by the handlers that need them, so scan_feedback and the
+# warm-up of fill_form_101 never load the PDF stack.
 import datastore
 import feedback
 import gate
-import workerdocs
 
 # Frankfurt, next to Firestore and Storage (2026-10-24).
 options.set_global_options(region="europe-west3")
@@ -60,6 +58,13 @@ def _ping_response(payload):
     if isinstance(payload, dict) and payload.get("ping") is True:
         return https_fn.Response(json.dumps({"ok": True, "warm": True}), status=200, mimetype="application/json")
     return None
+
+
+def build_form101_pdf(p, *args, **kw):
+    """builders.build_form101 (the frozen builder of the version a payload names), the builders imported on the first
+    build — their import checks the template's and the font's hashes (builders.check_assets)."""
+    from builders import build_form101
+    return build_form101(p, *args, **kw)
 
 
 _selftest_lock = threading.Lock()
@@ -250,19 +255,26 @@ def _scan_settings(payload, db):
     """Admin → Scanner (a super-admin): {"action": "settings"} → the document type model's mode and
     every firm's full-document collection; {"action": "setSettings", "doctypeMode"?, "collect"?: {tenantId: bool}}."""
     ref = db.collection("scanSettings").document("current")
+    scan_of = lambda tid: db.collection("tenants").document(tid).collection("settings").document("scan")
     if payload.get("action") == "setSettings":
         mode = payload.get("doctypeMode")
+        if mode is not None and mode not in DOCTYPE_MODES:
+            return _json({"error": "unknown mode"}, 400)
+        batch = db.batch()  # the mode and every firm's switch in one commit
         if mode is not None:
-            if mode not in DOCTYPE_MODES:
-                return _json({"error": "unknown mode"}, 400)
-            ref.set({"doctypeMode": mode}, merge=True)
+            batch.set(ref, {"doctypeMode": mode}, merge=True)
         for tid, on in (payload.get("collect") or {}).items():
-            if isinstance(tid, str) and tid and isinstance(on, bool):
-                db.collection("tenants").document(tid).collection("settings").document("scan").set({"collectDocuments": on}, merge=True)
+            if isinstance(tid, str) and tid and "/" not in tid and isinstance(on, bool):
+                batch.set(scan_of(tid), {"collectDocuments": on}, merge=True)
+        batch.commit()
     cur = ref.get().to_dict() or {}
-    collect = {}
-    for t in db.collection("tenants").stream():
-        collect[t.id] = collects_documents(db, t.id)
+    # every firm's switch in one get_all (collects_documents' rule: on unless collectDocuments is false)
+    ids = [t.id for t in db.collection("tenants").stream()]
+    found = {}
+    for snap in (db.get_all([scan_of(t) for t in ids]) if ids else []):
+        path = snap.reference.path if isinstance(snap.reference.path, str) else "/".join(snap.reference.path)
+        found[path.split("/")[1]] = snap.to_dict() if snap.exists else None
+    collect = {t: (found.get(t) or {}).get("collectDocuments") is not False for t in ids}
     return _json({"ok": True, "doctypeMode": cur.get("doctypeMode") if cur.get("doctypeMode") in DOCTYPE_MODES else "shadow", "collect": collect})
 
 
@@ -304,8 +316,10 @@ def _scan_document(payload, claims, db, stats_ref, storage):
     now = datetime.datetime.now(datetime.timezone.utc)
     doc_id = db.collection("scanTraining").document().id
     base = f"documents/{tenant}/{now:%Y-%m}/{doc_id}"
-    paths = datastore.put([(f"{base}/page-{i + 1}.jpg", pg["image"]) for i, pg in enumerate(doc["pages"])], lambda: _model_bucket(storage))
-    datastore.put([(f"{base}/record.json", datastore.as_json(feedback.document_record(doc, tenant, now, doc_id, paths)))], lambda: _model_bucket(storage))
+    # the pages and the record naming them: one commit to the bucket (two steps in Firebase when it refuses)
+    datastore.put_with_records([([(f"{base}/page-{i + 1}.jpg", pg["image"]) for i, pg in enumerate(doc["pages"])], f"{base}/record.json",
+                                 lambda paths: datastore.as_json(feedback.document_record(doc, tenant, now, doc_id, paths)))],
+                               lambda: _model_bucket(storage))
     # the real documents by kind (feedback.real_kinds): all time and since the last training (publish.py clears it)
     kinds = feedback.real_kinds(doc)
     real = {"realDocs": {k: firestore.Increment(1) for k in kinds}, "realDocsSince": {k: firestore.Increment(1) for k in kinds}} if kinds else {}
@@ -334,18 +348,25 @@ def _scan_attempts(payload, claims, db, stats_ref, storage):
     now = datetime.datetime.now(datetime.timezone.utc)
     bucket = []
     fb = lambda: bucket[0] if bucket else (bucket.append(_model_bucket(storage)) or bucket[0])
-    dirs, refused, teach = {}, 0, 0
+    dirs, refused, teach, groups = {}, 0, 0, []
     for raw in attempts[:feedback.MAX_ATTEMPTS]:
         a, why = feedback.check_attempt(raw)
         if not a:
             refused += 1
             continue
         base = feedback.attempt_dir(a, now)
-        pic = datastore.put([(f"{base}/picture.jpg", a["picture"])], fb)[0]
-        datastore.put([(f"{base}/answer.json", datastore.as_json(feedback.attempt_record(a, claims.get("tenantId"), now, pic)))], fb)
-        db.collection("scanAttempts").document(feedback.attempt_key(base)).set({"tenantId": tenant, "dir": base, "createdAt": now})
+        groups.append(([(f"{base}/picture.jpg", a["picture"])], f"{base}/answer.json",
+                       lambda paths, a=a: datastore.as_json(feedback.attempt_record(a, claims.get("tenantId"), now, paths[0]))))
         dirs[a["id"]] = base
         teach += a["outcome"] != "closed"   # one no one looked at (closed without Done) is kept, but makes no training due
+    if groups:
+        # every picture and answer in one commit to the bucket (each two steps in Firebase when it refuses), then the
+        # owner notes in one Firestore batch
+        datastore.put_with_records(groups, fb)
+        notes = db.batch()
+        for base in dirs.values():
+            notes.set(db.collection("scanAttempts").document(feedback.attempt_key(base)), {"tenantId": tenant, "dir": base, "createdAt": now})
+        notes.commit()
     if dirs:
         stats_ref.set({"attemptsSince": firestore.Increment(teach), "attempts": firestore.Increment(len(dirs)), "updatedAt": now}, merge=True)
     return _json({"ok": True, "kept": len(dirs), "refused": refused, "dirs": dirs})
@@ -409,6 +430,7 @@ def _scan_add(payload, claims, db, stats_ref, storage):
     kept = right = bad = fixes = 0
     moved_sum = 0.0
     doctypes, shadow, owned = {}, {}, {}
+    pending = []  # (Firestore ref, example, its copies) kept: stored together below
     for raw in examples[:feedback.MAX_EXAMPLES]:
         ex, why = feedback.check(raw)
         # a supplier's example names only its own worker (a device's queue may still hold another login's): refused
@@ -429,18 +451,12 @@ def _scan_add(payload, claims, db, stats_ref, storage):
         if ex["pageImage"] is not None:
             files.append((f"doctype/{now:%Y-%m}/{ref.id}.jpg", ex["pageImage"]))
             doctypes[ex["doctypeFixed"]] = doctypes.get(ex["doctypeFixed"], 0) + 1
-        stored = dict(zip([f[0].split("/", 1)[0] for f in files], datastore.put(files, fb)))
-        rec = feedback.record(ex, claims.get("tenantId"), now, stored.get("edges"), stored.get("doctype"))
-        if all(not str(p or "").startswith("training/") for p in (rec.get("image"), rec.get("pageImage"))) and datastore.on_hf():
-            # the copies went to the bucket: the record goes beside them; nothing about the example stays in Firebase
-            rec.pop("deleteAt", None)
-            if datastore.put([(f"records/{now:%Y-%m}/{ref.id}.json", datastore.as_json({"id": ref.id, **rec}))], fb)[0].startswith("training/"):
-                ref.set(rec)  # the bucket refused the record: it stays in Firestore with its copies' paths
-        else:
-            ref.set(rec)
+        pending.append((ref, ex, files))
         kept += 1
         fixes += feedback.edges_correction(ex)
         moved_sum += ex["moved"]
+    if pending:
+        _keep_examples(db, pending, claims.get("tenantId"), now, fb)
     # edgesSince counts the corrections only: they make a retraining due, the kept right pages do not
     # doctypesSince: the page copies of each document type (by the type the user left), for the document type model
     update = {"edgesSince": firestore.Increment(fixes), "kept": firestore.Increment(kept),
@@ -450,6 +466,31 @@ def _scan_add(payload, claims, db, stats_ref, storage):
     update.update({k: firestore.Increment(n) for k, n in shadow.items()})
     stats_ref.set(update, merge=True)
     return _json({"ok": True, "kept": kept, "right": right, "refused": bad})
+
+
+def _keep_examples(db, pending, tenant_id, now, fb):
+    """The kept page examples [(ref, example, copies)]: with the token, every copy and every record (the record beside
+    its copies, nothing about the example in Firebase) in ONE commit to the bucket; without it, or when the bucket
+    refuses, each example's copies in Firebase and its record in Firestore (with its copies' paths) — the records in
+    one Firestore batch."""
+    def record(ex, files, paths):
+        stored = dict(zip([f[0].split("/", 1)[0] for f in files], paths))
+        return feedback.record(ex, tenant_id, now, stored.get("edges"), stored.get("doctype"))
+    if datastore.on_hf():
+        add = []
+        for ref, ex, files in pending:
+            rec = record(ex, files, [p for p, _ in files])
+            rec.pop("deleteAt", None)
+            add += files + [(f"records/{now:%Y-%m}/{ref.id}.json", datastore.as_json({"id": ref.id, **rec}))]
+        if datastore.commit_hf(add):
+            return
+        keep = lambda files: datastore.to_firebase(files, fb)  # refused: straight to Firebase, not asked again
+    else:
+        keep = lambda files: datastore.put(files, fb)
+    batch = db.batch()
+    for ref, ex, files in pending:
+        batch.set(ref, record(ex, files, keep(files)))
+    batch.commit()
 
 
 @https_fn.on_request(
@@ -562,8 +603,8 @@ def _scan_stats(db, stats_ref):
     memory=options.MemoryOption.GB_1,
     cpu=1,
     concurrency=20,
-    # a Word file's prepare converts twice in a row (the file, then its sample filled in Word), each up to 110 s on a
-    # cold docx2pdf service: 300 s, so a cold start never cuts the upload off
+    # a Word file's prepare converts twice (the file and its sample filled in Word, side by side), each up to 110 s on a
+    # cold docx2pdf service (two instances may both start cold): 300 s, so a cold start never cuts the upload off
     timeout_sec=300,
 )
 def contract_templates(req: https_fn.Request) -> https_fn.Response:
@@ -582,6 +623,7 @@ def contract_templates(req: https_fn.Request) -> https_fn.Response:
         if status:
             return _json({"error": error}, status)
         from firebase_admin import firestore, storage
+        import contracts
         return _json(contracts.run(firestore.client(), _model_bucket(storage), claims, payload, req.headers.get("Authorization") or ""))
     except ValueError as e:
         return _json({"error": str(e)}, 400)
@@ -614,6 +656,7 @@ def sign_documents(req: https_fn.Request) -> https_fn.Response:
         if pong:
             return pong
         from firebase_admin import firestore, storage
+        import signing
         _init_app()
         db, bucket = firestore.client(), _model_bucket(storage)
         build101 = build_form101_pdf
@@ -660,6 +703,7 @@ def worker_docs(req: https_fn.Request) -> https_fn.Response:
         if status:
             return _json({"error": error}, status)
         from firebase_admin import firestore, storage
+        import workerdocs
         out = workerdocs.run(firestore.client(), _model_bucket(storage), claims, payload, build_form101_pdf)
         if out.get("error"):
             return _json({"error": out["error"]}, out.get("status") or 400)

@@ -110,3 +110,51 @@ def test_a_file_is_read_back_from_where_it_went(monkeypatch):
     monkeypatch.delenv("HF_DATA_TOKEN")
     asked.clear()
     assert datastore.get("attempts/new/site/2026-10-24/b/answer.json", lambda: fb) == b'{"tenantId": "t2"}' and asked == []
+
+
+def _hf(monkeypatch, refuse=False):
+    import sys
+    import types
+    calls = []
+
+    class Api:
+        def __init__(self, token):
+            pass
+
+        def batch_bucket_files(self, bucket_id, add):
+            calls.append([(p, d) for d, p in add])
+            if refuse:
+                raise RuntimeError("no such bucket")
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(HfApi=Api))
+    monkeypatch.setenv("HF_DATA_TOKEN", "t")
+    return calls
+
+
+def test_files_with_their_records_go_in_one_commit(monkeypatch):
+    """perf review functions-misc-3 / -8: several groups of files, each with a record naming where they went — one
+    commit to the bucket, the records naming the bucket paths."""
+    calls = _hf(monkeypatch)
+    rec = lambda paths: ("|".join(paths)).encode()
+    got = datastore.put_with_records([([("documents/t1/2026-10/d/page-1.jpg", b"1"), ("documents/t1/2026-10/d/page-2.jpg", b"2")],
+                                       "documents/t1/2026-10/d/record.json", rec),
+                                      ([("attempts/new/site/2026-10-24/a/picture.jpg", b"3")], "attempts/new/site/2026-10-24/a/answer.json", rec)],
+                                     lambda: (_ for _ in ()).throw(AssertionError("no Firebase")))
+    assert len(calls) == 1 and [p for p, _ in calls[0]] == ["documents/t1/2026-10/d/page-1.jpg", "documents/t1/2026-10/d/page-2.jpg",
+                                                            "documents/t1/2026-10/d/record.json", "attempts/new/site/2026-10-24/a/picture.jpg",
+                                                            "attempts/new/site/2026-10-24/a/answer.json"]
+    assert dict(calls[0])["documents/t1/2026-10/d/record.json"] == b"documents/t1/2026-10/d/page-1.jpg|documents/t1/2026-10/d/page-2.jpg"
+    assert got[1] == (["attempts/new/site/2026-10-24/a/picture.jpg"], "attempts/new/site/2026-10-24/a/answer.json")
+
+
+def test_files_with_their_records_refused_are_kept_in_firebase_in_two_steps(monkeypatch):
+    calls = _hf(monkeypatch, refuse=True)
+    b = Bucket()
+    rec = lambda paths: ("|".join(paths)).encode()
+    got = datastore.put_with_records([([("documents/t1/2026-10/d/page-1.jpg", b"1")], "documents/t1/2026-10/d/record.json", rec)], lambda: b)
+    assert len(calls) == 1   # the bucket asked once, not again file by file
+    assert got == [(["training/documents/t1/2026-10/d/page-1.jpg"], "training/documents/t1/2026-10/d/record.json")]
+    assert b.files["training/documents/t1/2026-10/d/record.json"][0] == b"training/documents/t1/2026-10/d/page-1.jpg"
+    # no token: Firebase, two steps, as before
+    monkeypatch.delenv("HF_DATA_TOKEN")
+    b = Bucket()
+    assert datastore.put_with_records([([("edges/2026-10/a.jpg", b"1")], None, None)], lambda: b) == [(["training/scan/2026-10/a.jpg"], None)]

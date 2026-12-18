@@ -145,8 +145,8 @@ class Reader:
     def _try(self, path):
         from google.api_core.exceptions import ClientError
         try:
-            b = self.bucket.blob(path)
-            return b.download_as_bytes() if b.exists() else None
+            # one round trip: no exists() first — an object not there is NotFound, a 404 ClientError (below)
+            return self.bucket.blob(path).download_as_bytes()
         except ClientError as e:
             # a lasting 4xx (NotFound, Forbidden, BadRequest on a bad file id): the file is missing, retrying will not help;
             # 408 / 429 pass, as a 5xx does
@@ -282,6 +282,27 @@ def preview_signature(w, requests, reader):
     return reader.read([sig]).get(sig)
 
 
+def _preview_paths(w, requests, with_pages, sig=True):
+    """Every file the Form 101 preview reads (preview_signature, then _pages_of and _visa_of when with_pages), so a
+    caller reads them in one parallel round before the build (the reader keeps them: nothing is read or counted twice).
+    Only what the preview certainly reads — a file read ahead and then not used would count toward MAX_BYTES."""
+    out = []
+    files = _page_files(w)
+    if sig and not _signed(w):
+        s = str(w.get("sigFileId") or "")
+        if s and not any(str(r.get("sigPath") or "") == s for r in requests):
+            out.append(s)
+        elif not s and not files and w.get("assetsFileId"):
+            out.append(w["assetsFileId"])
+    if with_pages:
+        if files:
+            out += [p["fileId"] for p in files]
+        elif w.get("assetsFileId"):
+            out.append(w["assetsFileId"])
+        out += [str(d.get("fileId")) for d in _current_visa(w)]
+    return out
+
+
 def _mark_preview(pdf_bytes):
     """The preview as a pymupdf document. No mark is printed on its pages (owner, 2026-12-07: the red "preview, not
     signed" at the top right is gone); it stays a preview by carrying no signing date and no signing's signature."""
@@ -289,11 +310,12 @@ def _mark_preview(pdf_bytes):
     return pymupdf.open(stream=pdf_bytes, filetype="pdf")
 
 
-def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=None, visas=None, seen=None):
+def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=None, visas=None, seen=None, bytes_too=None):
     """→ (pymupdf document of the preview, dropped count): the sent values, the stored pages and the current visa (with_pages) and a scan's
     signature when allowed, built by build101 (builders/form101_b1.py build_form101_pdf, not strict: a signature it
     could not place is counted) and marked as a preview. `visas` (a dict, when given) gets each visa file's
-    (placed, dropped) — idsheet.add_scans; `seen` every visa file asked for (_visa_of)."""
+    (placed, dropped) — idsheet.add_scans; `seen` every visa file asked for (_visa_of); `bytes_too` (a list, when
+    given) gets the builder's own bytes when no page was appended (they are the document: no second save), else None."""
     import pymupdf
     p = dict(payload, extraPages=[])
     sig = preview_signature(w, requests, reader)
@@ -303,13 +325,18 @@ def _form101_preview(w, payload, requests, reader, build101, with_pages, lang=No
     data, _name = build101(p, report=report)
     doc = _mark_preview(data)
     dropped = report.get("dropped", 0)
+    built = data  # the builder's own bytes (saved with garbage=4): given as they are while nothing is appended
     if with_pages:
         pages = _pages_of(w, reader) + _visa_of(w, reader, seen)
         if pages:
             tail = pymupdf.open()
             _l, _k, lost = idsheet.add_scans(tail, pages, w.get("docType") == "passport", FONT, lang, visa_out=visas)
             dropped += lost
-            doc.insert_pdf(tail)
+            if tail.page_count:
+                doc.insert_pdf(tail)
+                built = None
+    if bytes_too is not None:
+        bytes_too.append(built)
     return doc, dropped
 
 
@@ -416,18 +443,43 @@ def file_name(w, company):
     return " - ".join(x for x in (full, no, _fn_part(company)) if x) + ".pdf"
 
 
-def summary_rows(db, tenant, w):
-    """The summary page's facts (never pay or rates)."""
+def _name_refs(db, tenant, w, firm=False):
+    """The documents the summary page and the file name read: the worker's clients and supplier (and, firm, the firm)."""
     t = db.collection("tenants").document(tenant)
+    refs = [t.collection("clients").document(str(i)) for i in (w.get("clientIds") or []) if i and "/" not in str(i)]
+    if w.get("supplierId") and "/" not in str(w["supplierId"]):
+        refs.append(t.collection("suppliers").document(str(w["supplierId"])))
+    return refs + ([t] if firm else [])
+
+
+def _path(ref):
+    p = ref.path
+    return p if isinstance(p, str) else "/".join(p)
+
+
+def read_names(db, tenant, w, firm=False):
+    """{document path: its data} of _name_refs, read in one get_all (its answers come in any order: matched by path);
+    a document not there is left out."""
+    refs = _name_refs(db, tenant, w, firm)
+    if not refs:
+        return {}
+    return {_path(s.reference): (s.to_dict() or {}) for s in db.get_all(refs) if s.exists}
+
+
+def summary_rows(db, tenant, w, found=None):
+    """The summary page's facts (never pay or rates). found: read_names' answer when already read."""
+    t = db.collection("tenants").document(tenant)
+    if found is None:
+        found = read_names(db, tenant, w)
 
     def names(coll, ids):
         out = []
         for i in ids:
             if not i or "/" in str(i):
                 continue
-            s = t.collection(coll).document(str(i)).get()
-            if s.exists:
-                out.append((s.to_dict() or {}).get("name") or "")
+            d = found.get(_path(t.collection(coll).document(str(i))))
+            if d is not None:
+                out.append(d.get("name") or "")
         return ", ".join(x for x in out if x)
 
     passport = w.get("docType") == "passport"
@@ -467,6 +519,10 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     import pymupdf
     from signing import may_see_pay
     reader = Reader(bucket, tenant, wid)
+    # the summary's names and the firm's (one get_all) read beside the files
+    names_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    names = names_pool.submit(read_names, db, tenant, w, True)
+    names_pool.shutdown(wait=False)
     requests = _requests(db, tenant, wid)
     writer = idsheet.Writer(FONT)
     sections = []  # (Hebrew label, key, pymupdf document) in order
@@ -479,8 +535,37 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
     visa_tried = {}
     visa_seen = set()  # every visa file the form or the scans asked for: one not there is already counted dropped by the reader
 
+    docs = [d for d in (w.get("docs") if isinstance(w.get("docs"), list) else []) if isinstance(d, dict)]
+    contracts_ = sorted([d for d in docs if d.get("type") == "contract"], key=lambda d: (not d.get("signed"), str(d.get("uploadedAt") or "")))
+    sees_pay = may_see_pay(claims)
+
+    def allowed(d):
+        if contract_needs_pay(d.get("fileId"), requests) and not sees_pay:
+            withheld.append("contract")
+            return False
+        return True
+
+    stored = (_signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)) if include.get("form101") else None
+    preview = bool(include.get("form101")) and not stored and not _signed(w)
+    if preview and payload is None:
+        raise Refused(400, E_NO_FORM101)
+    contract = next((d for d in contracts_[:1] if allowed(d)), None) if include.get("contract") else None
+    # Every file the bundle will certainly read, in one parallel round (the reader keeps them for the parts below). Not
+    # what may stay unread — a visa a signed Form 101 already holds, a withheld contract: read ahead, it would count
+    # toward MAX_BYTES (a false 413); those are read, if at all, where they are needed.
+    plan = [stored] if stored else []
+    if preview:
+        plan += _preview_paths(w, requests, with_pages=not include.get("scans"))
+    if contract:
+        plan.append(contract.get("fileId"))
+    if include.get("scans") and not stored:
+        plan += _preview_paths(w, requests, with_pages=True, sig=False)
+    if include.get("docs"):
+        visa_files = {str(d.get("fileId")) for d in _current_visa(w)}
+        plan += [d.get("fileId") for d in _current_docs(docs) if d.get("type") != "contract" and str(d.get("fileId") or "") not in visa_files]
+    reader.read(plan)
+
     if include.get("form101"):
-        stored = _signed_form101_path(w, requests) or (w.get("docFileId") if kept_in_file(w) else None)
         if stored:
             data = reader.read([stored]).get(stored)
             if data:
@@ -521,26 +606,12 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
         elif _signed(w):
             dropped += 1  # signed, but its signed copy is not found: never a preview in its place
         else:
-            if payload is None:
-                raise Refused(400, E_NO_FORM101)
             doc, d = _form101_preview(w, payload, requests, reader, build101, with_pages=not include.get("scans"), lang=lang, visas=visa_tried, seen=visa_seen)
             dropped += d
             sections.append(("טופס 101 (טיוטה)", "form101-preview", doc))
 
-    docs = [d for d in (w.get("docs") if isinstance(w.get("docs"), list) else []) if isinstance(d, dict)]
-    contracts_ = sorted([d for d in docs if d.get("type") == "contract"], key=lambda d: (not d.get("signed"), str(d.get("uploadedAt") or "")))
-    sees_pay = may_see_pay(claims)
-
-    def allowed(d):
-        if contract_needs_pay(d.get("fileId"), requests) and not sees_pay:
-            withheld.append("contract")
-            return False
-        return True
-
-    if include.get("contract"):
-        for d in contracts_[:1]:
-            if not allowed(d):
-                continue
+    if contract:
+        for d in (contract,):
             data = reader.read([d.get("fileId")]).get(str(d.get("fileId") or ""))
             if data:
                 one = pymupdf.open()
@@ -585,16 +656,17 @@ def build_bundle(db, bucket, tenant, claims, wid, w, include, payload, build101,
             if one.page_count:
                 sections.append((label, "doc", one))
 
+    found = names.result()
     out = pymupdf.open()
-    summary_page(out, summary_rows(db, tenant, w), [s[0] for s in sections], (w.get("name") or "").strip() or "עובד")
+    summary_page(out, summary_rows(db, tenant, w, found), [s[0] for s in sections], (w.get("name") or "").strip() or "עובד")
     for _label, _key, doc in sections:
         if doc is not None:
             out.insert_pdf(doc)
     data = out.tobytes(garbage=4, deflate=True)
     if len(data) > MAX_BYTES:
         raise Refused(413, E_TOO_BIG)
-    firm = db.collection("tenants").document(tenant).get()
-    name = file_name(w, ((firm.to_dict() or {}).get("companyName") or "") if firm.exists else "")
+    firm = found.get(_path(db.collection("tenants").document(tenant)))
+    name = file_name(w, ((firm or {}).get("companyName") or ""))
     return {"pdf": data, "name": name, "pages": out.page_count, "parts": ["summary"] + [s[1] for s in sections if s[1]],
             "labels": [s[0] for s in sections], "dropped": dropped + reader.dropped, "withheld": sorted(set(withheld))}
 
@@ -604,8 +676,12 @@ def build_preview(db, bucket, tenant, wid, w, payload, build101, lang=None):
     if payload is None:
         raise Refused(400, E_NO_FORM101)
     reader = Reader(bucket, tenant, wid)
-    doc, dropped = _form101_preview(w, payload, _requests(db, tenant, wid), reader, build101, with_pages=True, lang=lang)
-    data = doc.tobytes(garbage=4, deflate=True)
+    requests = _requests(db, tenant, wid)
+    reader.read(_preview_paths(w, requests, with_pages=True))  # every file the preview reads, in one parallel round
+    built = []
+    doc, dropped = _form101_preview(w, payload, requests, reader, build101, with_pages=True, lang=lang, bytes_too=built)
+    # nothing appended: the builder's bytes are the PDF (already saved with garbage=4) — not serialized a second time
+    data = built[0] if built and built[0] is not None else doc.tobytes(garbage=4, deflate=True)
     if len(data) > MAX_BYTES:
         raise Refused(413, E_TOO_BIG)
     name = re.sub(r"[\\/:*?\"<>|]", " ", (w.get("name") or "worker").strip()) + " - Form 101.pdf"

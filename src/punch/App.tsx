@@ -10,7 +10,7 @@ import { LoadingScreen } from './LoadingScreen';
 import { PunchScreen } from './PunchScreen';
 import { HoursSheet, ScheduleSheet, useSheetClose } from './Sheets';
 import { DocumentsSheet, TransferSheet } from './Documents';
-import { loadSignState, loadTransferState } from './sign';
+import { loadSignState } from './sign';
 
 const watched = () => [location.pathname, '/og.css'];
 
@@ -21,8 +21,8 @@ export function App() {
   const s = usePunch();
   useVersionWatch(watched);
   useSheetClose();
-  // documents to sign: read once the worker is known (and again when it changes)
-  React.useEffect(() => { if (s.worker) { void loadSignState(); void loadTransferState(); } }, [s.worker?.token]); // eslint-disable-line react-hooks/exhaustive-deps
+  // documents to sign and another firm's request: one call once the worker is known (and again when it changes)
+  React.useEffect(() => { if (s.worker) void loadSignState(); }, [s.worker?.token]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => {
     if (started) return;
     started = true;

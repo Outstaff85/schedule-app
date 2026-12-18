@@ -67,8 +67,10 @@ def test_an_expected_refusal_keeps_its_own_text(functions_main, monkeypatch, nam
     import firebase_admin.firestore
     monkeypatch.setattr(firebase_admin.firestore, "client", lambda: None)
     monkeypatch.setattr(functions_main, "_model_bucket", lambda storage: None)
-    monkeypatch.setattr(functions_main.contracts, "run", _refuse)
-    monkeypatch.setattr(functions_main.signing, "run", _refuse)
+    import contracts   # the handlers import them when called (C21): the same modules
+    import signing
+    monkeypatch.setattr(contracts, "run", _refuse)
+    monkeypatch.setattr(signing, "run", _refuse)
     status, body = call(getattr(functions_main, name), json.dumps({"action": "list"}))
     assert (status, body) == (400, {"error": "The template is not a PDF"})
 
@@ -169,3 +171,21 @@ def test_three_of_the_largest_documents_fit_the_budget_and_a_fourth_waits(functi
     for _ in range(3):
         m._release(big)
     assert m._budget_used == 0
+
+
+def test_main_does_not_load_the_pdf_stack_at_import():
+    """C21: functions/main.py imports builders / contracts / signing / workerdocs only inside the handlers that need
+    them, so scan_feedback and fill_form_101's warm-up never pay for pymupdf, bidi, PIL and the assets' hash check.
+    In a fresh process: loading main leaves them out of sys.modules."""
+    import pathlib
+    import subprocess
+    import sys
+    fn = pathlib.Path(__file__).resolve().parents[2] / "functions"
+    code = ("import importlib.util, sys; sys.path.insert(0, %r); "
+            "spec = importlib.util.spec_from_file_location('fmain', %r); m = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(m); "
+            "print(sorted(n for n in ('builders', 'contracts', 'signing', 'workerdocs', 'pymupdf', 'bidi', 'PIL') if n in sys.modules))"
+            ) % (str(fn), str(fn / "main.py"))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "[]"

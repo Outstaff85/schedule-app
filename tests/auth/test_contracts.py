@@ -168,6 +168,8 @@ class Blob:
         self._staged = {}
 
     def download_as_bytes(self):
+        if self.path not in self.store:  # as GCS: a download of an object that is not there raises NotFound
+            raise NotFound("404 " + self.path)
         return self.store[self.path]
 
     def upload_from_string(self, data, content_type=None, if_generation_match=None):
@@ -196,8 +198,14 @@ class Forbidden(Exception):
     pass
 
 
-class NotFound(Exception):
-    pass
+try:
+    from google.api_core.exceptions import NotFound as _GcsNotFound
+except Exception:  # pragma: no cover - the functions' packages always have it
+    _GcsNotFound = Exception
+
+
+class NotFound(_GcsNotFound):
+    """What GCS raises for an object that is not there (google.api_core's NotFound, a 404 ClientError)."""
 
 
 class Bucket:
@@ -237,8 +245,11 @@ class Doc:
     def get(self):
         return Snap(self.id, self.db.data.get(self.path))
 
-    def set(self, d):
-        self.db.data[self.path] = dict(d)
+    def set(self, d, merge=False):
+        if merge and self.path in self.db.data:
+            self.db.data[self.path] = dict(self.db.data[self.path], **d)
+        else:
+            self.db.data[self.path] = dict(d)
 
     def update(self, d):
         for k, v in d.items():  # a dotted key is a field inside a map, as in Firestore
@@ -281,6 +292,9 @@ class Coll:
     def order_by(self, field, direction="ASCENDING"):
         return Query(self.db, self.path).order_by(field, direction=direction)
 
+    def limit(self, n):
+        return Query(self.db, self.path).limit(n)
+
     def add(self, d):
         self.db.data[self.path + (str(len(self.db.data)),)] = dict(d)
 
@@ -298,38 +312,55 @@ def _field(d, path):
 _OPS = {"==": lambda a, b: type(a) is type(b) and a == b, "<": lambda a, b: type(a) is type(b) and a < b}
 
 
+from google.api_core.exceptions import FailedPrecondition as _FailedPrecondition  # noqa: E402
+
+
+class MissingIndex(_FailedPrecondition):
+    """What Firestore raises for a query whose composite index is not built yet (FailedPrecondition)."""
+
+
 class Query:
     """A collection's query: the FieldFilters it was given (== and <, as Firestore runs them: a value of another type,
-    or a missing field, never matches), its rows in document-id order, as Firestore returns an equality query. Every
-    stream is written down in db.streams as (collection path, ((field, op, value), ...), rows read), so a test sees
-    what a read asked the store for and how many documents it read."""
+    or a missing field, never matches), its rows in document-id order, as Firestore returns an equality query; an
+    order_by (a document without the field left out, as Firestore does) and a limit. Every stream is written down in
+    db.streams as (collection path, ((field, op, value), ...), rows read) — with a fourth element (order, limit) when it
+    was ordered or cut — so a test sees what a read asked the store for and how many documents it read. A query with
+    both a filter and an order (one needing a composite index) raises the `db.missing_index` exception when it is set."""
     def __init__(self, db, path, filters=(), order=None, cap=None):
         self.db, self.path, self.filters, self.order, self.cap = db, path, tuple(filters), order, cap
 
     def where(self, filter=None):
-        return Query(self.db, self.path, self.filters + ((filter.field_path, filter.op_string, filter.value),),
-                     self.order, self.cap)
+        return Query(self.db, self.path, self.filters + ((filter.field_path, filter.op_string, filter.value),), self.order, self.cap)
 
     def order_by(self, field, direction="ASCENDING"):
-        """Firestore's order_by: only the rows that have the field, in its order (DESCENDING reversed)."""
-        return Query(self.db, self.path, self.filters, (field, str(direction).upper().startswith("DESC")), self.cap)
+        return Query(self.db, self.path, self.filters, (field, str(direction)), self.cap)
 
     def limit(self, n):
         return Query(self.db, self.path, self.filters, self.order, n)
 
+    def select(self, fields):
+        """A projection: its rows carry only these fields (as Firestore's select); db.selects records it."""
+        q = Query(self.db, self.path, self.filters, self.order, self.cap)
+        q.fields = list(fields)
+        return q
+
     def stream(self):
+        if self.order and self.filters and getattr(self.db, "missing_index", None):
+            raise self.db.missing_index("400 The query requires an index")
         rows = []
         for p, d in sorted(list(self.db.data.items()), key=lambda kv: kv[0][-1]):
             if p[:-1] != self.path:
                 continue
             if all(f[0] and _OPS[op](v, val) for name, op, val in self.filters for f in [_field(d, name)] for v in [f[1]]):
-                rows.append(Snap(p[-1], d))
+                fields = getattr(self, "fields", None)
+                rows.append(Snap(p[-1], d if fields is None else {k: v for k, v in d.items() if k in fields}))
         if self.order:
-            field, desc = self.order
-            rows = sorted((r for r in rows if _field(r._d, field)[0]), key=lambda r: _field(r._d, field)[1], reverse=desc)
+            field, direction = self.order
+            rows = [r for r in rows if _field(r._d, field)[0]]
+            rows.sort(key=lambda r: _field(r._d, field)[1], reverse=direction.upper().startswith("DESC"))
         if self.cap is not None:
             rows = rows[:self.cap]
-        self.db.streams.append(("/".join(self.path), self.filters, len(rows)))
+        self.db.streams.append(("/".join(self.path), self.filters, len(rows)) + (((self.order, self.cap),) if self.order or self.cap is not None else ()))
         return rows
 
 
@@ -337,9 +368,38 @@ class Db:
     def __init__(self):
         self.data = {}
         self.streams = []  # every collection read: (path, filters, rows read) — Query.stream
+        self.gets = []     # every get_all: the paths it read at once
+        self.missing_index = None
+        self.commits = []  # every batch commit: how many writes it carried
 
     def collection(self, name):
         return Coll(self, (name,))
+
+    def batch(self):
+        db = self
+
+        class Batch:
+            def __init__(self):
+                self.ops = []
+
+            def set(self, ref, data, merge=False):
+                self.ops.append((ref, data, merge))
+
+            def commit(self):
+                db.commits.append(len(self.ops))
+                for ref, data, merge in self.ops:
+                    ref.set(data, merge=merge)
+        return Batch()
+
+    def get_all(self, refs):
+        refs = list(refs)
+        self.gets.append(["/".join(r.path) for r in refs])
+        out = []
+        for r in reversed(refs):  # in no promised order, as Firestore's get_all: the caller matches them by reference
+            snap = r.get()
+            snap.reference = r
+            out.append(snap)
+        return out
 
 
 OWNER = {"uid": "u1", "role": "tenant_admin", "tenantId": "t1"}

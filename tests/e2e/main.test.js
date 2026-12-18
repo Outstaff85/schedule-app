@@ -2687,10 +2687,10 @@ let fsSeen = 0;
   const stuckRoute = async r => {
     const b = JSON.parse(r.request().postData() || '{}');
     const answer = o => r.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify(o)});
-    if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action);
+    if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action + (b.transfer ? '-transfer' : ''));
     if (b.action === 'build') return answer({error: STUCK});
     if (b.action === 'withdraw') return answer({ok: true});
-    if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}});
+    if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}, transfer: null});
     if (b.action === 'list') return answer({ok: true, requests: [{id: 'r-stuck', workerId: 'w2', status: 'signing', signDate: '01/11/2026', sentAt: '2026-10-31T10:00:00.000Z',
       signedAtIso: new Date().toISOString(), buildError: STUCK}]});
     return r.fallback();
@@ -2707,6 +2707,8 @@ let fsSeen = 0;
   await spg.click('[data-testid="documents-retry"]');
   ok(autoBuilds === 2 && await waitFor(spg, () => !document.querySelector('[data-testid="documents-retry"]')?.disabled, 10000) && stuckCalls.filter(x => x === 'build').length === 4
     && !(await spg.$('[data-testid="documents-signed"]')), "signing: the worker's page built it again once by itself, and Try again builds it again " + JSON.stringify(stuckCalls));
+  // the page's open asks once (the sign `mine` carries another firm's request too — perf review C27), never the transfer `mine` apart
+  ok(!stuckCalls.includes('mine-transfer') && stuckCalls[0] === 'mine', "signing: the worker's page reads its documents and a move's request in one call " + JSON.stringify(stuckCalls));
   await spg.close();
   stuckCalls.length = 0;
   await p.route(/cloudfunctions\.net\/sign_documents$/, stuckRoute);
@@ -2957,8 +2959,14 @@ let fsSeen = 0;
   await p.waitForSelector('[data-testid="card-sign"]');
   await p.click('[data-testid="card-sign"]');
   await p.waitForSelector('[data-testid="sign-window"][data-state="ready"]', {timeout: 30000});
+  const personCalls = [];
+  const personSeen = r => { if (/sign_documents$/.test(r.url()) && r.method() === 'POST') { try { personCalls.push(JSON.parse(r.postData() || '{}').action); } catch { /* not JSON */ } } };
+  p.on('request', personSeen);
   await p.click('[data-testid="sign-person"]');
   ok(await waitFor(p, () => [...document.querySelectorAll('[data-testid="sign-window"] [data-testid="pdf-doc"]')].filter(d => Number(d.dataset.pages) > 0).length === 2, 40000), 'signing in person: both documents in the window');
+  p.off('request', personSeen);
+  // the send answers both documents (perf review signing-contracts-6): no `view` call after it
+  ok(personCalls.includes('send') && !personCalls.includes('view'), 'signing in person: the documents come with the send, no view calls ' + JSON.stringify(personCalls));
   await p.evaluate(() => document.querySelector('[data-testid="sign-window"] [data-testid="pdf-end"]').scrollIntoView());
   await p.waitForSelector('[data-testid="sign-window"] [data-testid="sign-button"]', {timeout: 10000});
   const sgPad2 = await p.$('[data-testid="sign-window"] [data-testid="sign-documents"] canvas:not([data-page])');
