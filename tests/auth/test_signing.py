@@ -1076,3 +1076,30 @@ def test_the_current_request_is_read_by_the_worker_alone_and_picked_as_before():
     assert rid == "r2" and req["sentAt"] == "2026-03-01"
     assert signing._current(db, "t1", "w3") == (None, None)
     assert db.streams[0] == ("tenants/t1/signRequests", (("workerId", "==", "w1"),), 4)
+
+
+def test_the_manager_list_reads_its_newest_rows_the_signed_fields_and_the_defaults_only(monkeypatch):
+    """perf review signing-contracts-3: `list` reads the firm's newest LIST_MAX requests by sentAt (an own-workers HR its
+    own, by hrId — the composite index, else sorted here while it builds), the signed requests' few fields for the
+    pending apply (never their values), and only the default templates."""
+    import test_contracts
+    db, bucket, t = _setup()
+    assert _send(db, bucket, OWNER, t)["ok"] and _send(db, bucket, OWNER, t, workerId="w2")["ok"]
+    assert _send(db, bucket, OWNER, t)["ok"]   # replaces w1's first send
+    for i, k in enumerate(sorted(k for k in db.data if "signRequests" in k)):
+        db.data[k]["sentAt"] = f"2026-11-0{i + 1}T10:00:00Z"
+    newest = sorted((k for k in db.data if "signRequests" in k), key=lambda k: db.data[k]["sentAt"], reverse=True)
+    db.streams.clear()
+    monkeypatch.setattr(signing, "LIST_MAX", 2)
+    out = signing.run(db, bucket, OWNER, {"action": "list"}, build101)
+    assert [r["id"] for r in out["requests"]] == [k[-1] for k in newest[:2]]
+    assert ("tenants/t1/signRequests", (), 2, (("sentAt", "DESCENDING"), 2)) in db.streams
+    assert not any(s[0] == "tenants/t1/signRequests" and s[1] == () and len(s) == 3 for s in db.streams)  # never the whole firm
+    assert any(s[0] == "tenants/t1/signRequests" and s[1] == (("status", "==", "signed"),) for s in db.streams)
+    assert any(s[0] == "tenants/t1/contractTemplates" and s[1] == (("isDefault", "==", True),) for s in db.streams)
+    assert out["defaultContract"] is True
+    # an own-workers HR: its own by hrId and sentAt; while the index builds, the same rows sorted here
+    hr_rows = [r["id"] for r in signing.run(db, bucket, HR_OWN, {"action": "list"}, build101)["requests"]]
+    assert hr_rows and all(db.data[("tenants", "t1", "signRequests", r)]["hrId"] == HR_OWN["uid"] for r in hr_rows)
+    db.missing_index = test_contracts.MissingIndex
+    assert [r["id"] for r in signing.run(db, bucket, HR_OWN, {"action": "list"}, build101)["requests"]] == hr_rows

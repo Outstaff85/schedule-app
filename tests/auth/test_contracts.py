@@ -305,7 +305,10 @@ def _field(d, path):
 _OPS = {"==": lambda a, b: type(a) is type(b) and a == b, "<": lambda a, b: type(a) is type(b) and a < b}
 
 
-class MissingIndex(Exception):
+from google.api_core.exceptions import FailedPrecondition as _FailedPrecondition  # noqa: E402
+
+
+class MissingIndex(_FailedPrecondition):
     """What Firestore raises for a query whose composite index is not built yet (FailedPrecondition)."""
 
 
@@ -328,6 +331,12 @@ class Query:
     def limit(self, n):
         return Query(self.db, self.path, self.filters, self.order, n)
 
+    def select(self, fields):
+        """A projection: its rows carry only these fields (as Firestore's select); db.selects records it."""
+        q = Query(self.db, self.path, self.filters, self.order, self.cap)
+        q.fields = list(fields)
+        return q
+
     def stream(self):
         if self.order and self.filters and getattr(self.db, "missing_index", None):
             raise self.db.missing_index("400 The query requires an index")
@@ -336,7 +345,8 @@ class Query:
             if p[:-1] != self.path:
                 continue
             if all(f[0] and _OPS[op](v, val) for name, op, val in self.filters for f in [_field(d, name)] for v in [f[1]]):
-                rows.append(Snap(p[-1], d))
+                fields = getattr(self, "fields", None)
+                rows.append(Snap(p[-1], d if fields is None else {k: v for k, v in d.items() if k in fields}))
         if self.order:
             field, direction = self.order
             rows = [r for r in rows if _field(r._d, field)[0]]

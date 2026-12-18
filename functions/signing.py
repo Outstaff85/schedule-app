@@ -549,6 +549,27 @@ def stuck(x, now=None):
     return ((now or datetime.datetime.now(datetime.timezone.utc)) - at).total_seconds() > STUCK_AFTER_S
 
 
+# the manager's `list`: its newest LIST_MAX requests by sentAt; at most DEFAULTS_MAX default templates read for its flag
+LIST_MAX = 300
+DEFAULTS_MAX = 50
+
+
+def _list_rows(col, hr_uid=None):
+    """The manager list's requests: the firm's newest LIST_MAX by sentAt (one field's order: an automatic index), or an
+    own-workers HR's own (hrId == its uid) — that one needs the composite index signRequests (hrId, sentAt desc); while
+    it is not built (FailedPrecondition) the HR's requests are read by the equality alone and sorted here."""
+    from google.api_core.exceptions import FailedPrecondition
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    if hr_uid is None:
+        return list(col.order_by("sentAt", direction="DESCENDING").limit(LIST_MAX).stream())
+    mine = col.where(filter=FieldFilter("hrId", "==", hr_uid))
+    try:
+        return list(mine.order_by("sentAt", direction="DESCENDING").limit(LIST_MAX).stream())
+    except FailedPrecondition:
+        _log.warning("sign_documents list: the signRequests (hrId, sentAt desc) index is missing; sorting in Python")
+        return sorted(mine.stream(), key=lambda d: str((d.to_dict() or {}).get("sentAt") or ""), reverse=True)[:LIST_MAX]
+
+
 def _both(x):
     """Both documents are built."""
     return all(k in (x.get("parts") or {}) for k in WHICH)
@@ -567,18 +588,18 @@ def run(db, bucket, claims, body, build101, server_time=None):
     col = db.collection("tenants").document(tenant).collection("signRequests")
 
     if action == "list":
-        rows = []
+        from google.cloud.firestore_v1.base_query import FieldFilter
+        rows = [_summary(d.id, d.to_dict() or {}) for d in _list_rows(col, claims.get("uid") if own else None)]
         latest = {}  # worker id -> (signed at, id, request): only a worker's latest signing is ever put on it
-        for d in col.stream():
+        # the firm's signed requests, only the fields this needs (never their values, seal or frozen data)
+        signed = col.where(filter=FieldFilter("status", "==", "signed")).select(["workerId", "status", "parts", "signedAtIso", "sentAt", "appliedAt"])
+        for d in signed.stream():
             x = d.to_dict() or {}
             if x.get("status") == "signed" and _both(x):
                 key = (str(x.get("signedAtIso") or ""), str(x.get("sentAt") or ""), d.id)
                 wid = str(x.get("workerId") or "")
                 if wid not in latest or key > latest[wid][0]:
                     latest[wid] = (key, d.id, x)
-            if own and x.get("hrId") != claims.get("uid"):
-                continue
-            rows.append(_summary(d.id, x))
         # a worker's latest signed request the server has not put on it yet (an apply at its build that failed, or one
         # signed before N2): put on now, by whoever reads the list (documents plan N6: the browser's `applied` call is
         # gone). An older signing of the same worker is never put on (it would replace the newer documents) — as the
@@ -589,9 +610,11 @@ def run(db, bucket, claims, body, build101, server_time=None):
             rows = [_summary(r["id"], dict(col.document(r["id"]).get().to_dict() or {})) if r["id"] in applied else r for r in rows]
         rows.sort(key=lambda r: str(r.get("sentAt") or ""), reverse=True)
         # whether a worker with no contract counts as missing one (workerDocStatus): a yes or no, nothing of the templates
-        templates = db.collection("tenants").document(tenant).collection("contractTemplates").stream()
+        # — only the defaults are read (one per category and kind: a few)
+        templates = (db.collection("tenants").document(tenant).collection("contractTemplates")
+                     .where(filter=FieldFilter("isDefault", "==", True)).limit(DEFAULTS_MAX).stream())
         default = any((d.to_dict() or {}).get("isDefault") and contracts._firm_of_kind(d.to_dict(), "worker") for d in templates)
-        return {"ok": True, "requests": rows[:300], "defaultContract": default}
+        return {"ok": True, "requests": rows[:LIST_MAX], "defaultContract": default}
 
     if action.startswith("client"):  # a client's contract (client_signing.py)
         import client_signing
