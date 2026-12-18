@@ -167,7 +167,8 @@ def _reserve_attempt(db, secret_ref, now):
     password (the right one resets the counter). Concurrent guesses each see
     the others' reservations, so at most LOCK_AFTER_FAILS reach the password
     check in a lock window. The counter restarts once the window has passed.
-    Returns (count, seconds the lock still lasts or 0)."""
+    Returns (count, seconds the lock still lasts or 0, the secret as the
+    transaction read it — what the password is then checked against)."""
     @firestore.transactional
     def reserve(tx):
         snap = secret_ref.get(transaction=tx)
@@ -175,9 +176,9 @@ def _reserve_attempt(db, secret_ref, now):
         last = float(cur.get("lastFailAt") or 0)
         fails = int(cur.get("failCount") or 0) if now - last < LOCK_SECONDS else 0
         if fails >= LOCK_AFTER_FAILS:
-            return fails, LOCK_SECONDS - (now - last)
+            return fails, LOCK_SECONDS - (now - last), cur
         tx.update(secret_ref, {"failCount": fails + 1, "lastFailAt": now})
-        return fails + 1, 0
+        return fails + 1, 0, cur
     return reserve(db.transaction())
 
 
@@ -200,20 +201,31 @@ def login(db, username, password, mint_token, now=None, on_refused=None):
     if not username or not password:
         return {"error": "Enter a username and password"}
 
-    convert_old_rights(db)
-    name_doc = db.collection("usernames").document(username).get()
+    # The round trips that do not depend on each other go together (perf review C33): the rights' conversion check
+    # beside the username's lookup (the user's record is read only after both), the login's two records in one
+    # get_all, and after the right password the counter's reset, the firm's profile and the token at once. The order
+    # of the reservation and the checks is the same as before.
+    name_ref = db.collection("usernames").document(username)
+    if _converted:
+        name_doc = name_ref.get()
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            conv = pool.submit(convert_old_rights, db)
+            name_doc = name_ref.get()
+            conv.result()
     if not name_doc.exists:
         return refused("no such username (usernames/{name} missing)")
     uid = name_doc.get("uid")
-    user_snap = db.collection("users").document(uid).get()
+    user_ref = db.collection("users").document(uid)
     secret_ref = db.collection("authSecrets").document(uid)
-    secret_snap = secret_ref.get()
-    if not user_snap.exists or not secret_snap.exists:
-        return refused(f"users doc exists={user_snap.exists}, authSecrets doc exists={secret_snap.exists}")
+    got = {s.reference.path: s for s in db.get_all([user_ref, secret_ref])}
+    user_snap, secret_snap = got.get(user_ref.path), got.get(secret_ref.path)
+    user_ok, secret_ok = bool(user_snap and user_snap.exists), bool(secret_snap and secret_snap.exists)
+    if not user_ok or not secret_ok:
+        return refused(f"users doc exists={user_ok}, authSecrets doc exists={secret_ok}")
     user = user_snap.to_dict()
-    secret = secret_snap.to_dict()
 
-    fails, wait = _reserve_attempt(db, secret_ref, now)
+    fails, wait, secret = _reserve_attempt(db, secret_ref, now)
     if wait > 0:
         wait_min = max(1, int((wait + 59) // 60))
         return refused("locked after wrong passwords", f"Too many wrong attempts — wait {wait_min} min.")
@@ -225,22 +237,29 @@ def login(db, username, password, mint_token, now=None, on_refused=None):
     update = {"failCount": 0, "lastFailAt": 0}
     if secret.get("algo") != "scrypt" and user.get("active") is not False:
         update.update(hash_password(password))  # upgrade the legacy hash
-    secret_ref.update(update)
 
     # Only a caller who knows the password learns the account is disabled.
     if user.get("active") is False:
+        secret_ref.update(update)
         return refused("account inactive", "Account disabled")
 
     claims = claims_for(user)
     tenant_id = user.get("tenantId") or None
-    profile = None
-    if tenant_id:
+
+    def read_profile():
+        if not tenant_id:
+            return None
         t = db.collection("tenants").document(tenant_id).get()
-        if t.exists:
-            profile = dict(t.to_dict(), tenantId=tenant_id)
+        return dict(t.to_dict(), tenantId=tenant_id) if t.exists else None
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        reset = pool.submit(secret_ref.update, update)
+        prof = pool.submit(read_profile)
+        token = mint_token(uid, claims)
+        reset.result()
+        profile = prof.result()
     return {
         "ok": True,
-        "token": mint_token(uid, claims),
+        "token": token,
         "uid": uid,
         "username": username,
         "role": claims["role"],
@@ -313,7 +332,8 @@ def list_users(db, caller):
     if not _can_manage(caller):
         return {"error": E_NO_RIGHTS}
     q = db.collection("users")
-    if not _is_super(caller):
+    # an owner: its own firm; a super-admin viewing a firm (asTenantId): that firm only; a super-admin viewing none: all
+    if not _is_super(caller) or caller.get("tenantId"):
         q = q.where(filter=FieldFilter("tenantId", "==", caller.get("tenantId")))
     users = []
     for s in q.stream():
@@ -688,16 +708,25 @@ def _seed_templates(db):
                 raise
 
 
+_seeded = False  # appMeta/templates seen on this instance: later calls read nothing (as _converted)
+
+
 def _seed_templates_once(db):
     """The default templates are seeded once (appMeta/templates remembers it):
     a superadmin who deletes them all keeps an empty set. A deployment that
-    already has templates but no flag only gets the flag."""
+    already has templates but no flag only gets the flag. Once the flag is
+    seen, this instance does not read it again."""
+    global _seeded
+    if _seeded:
+        return
     flag = db.collection("appMeta").document("templates")
     if flag.get().exists:
+        _seeded = True
         return
     if not list(db.collection("permTemplates").limit(1).stream()):
         _seed_templates(db)
     flag.set({"seeded": _now_iso()})
+    _seeded = True
 
 
 def _load_template(db, tid, role=None):
@@ -820,7 +849,8 @@ def list_templates(db, caller):
         return {"error": E_NO_RIGHTS}
     _seed_templates_once(db)
     snaps = list(db.collection("permTemplates").stream())
-    q = db.collection("users")
+    # only the two fields the count needs (a projection), not every login's whole record
+    q = db.collection("users").select(["templateId", "role"])
     if not _is_super(caller):
         q = q.where(filter=FieldFilter("tenantId", "==", caller.get("tenantId")))
     counts, unlinked = {}, 0
