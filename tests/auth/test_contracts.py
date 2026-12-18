@@ -241,8 +241,11 @@ class Doc:
     def get(self):
         return Snap(self.id, self.db.data.get(self.path))
 
-    def set(self, d):
-        self.db.data[self.path] = dict(d)
+    def set(self, d, merge=False):
+        if merge and self.path in self.db.data:
+            self.db.data[self.path] = dict(self.db.data[self.path], **d)
+        else:
+            self.db.data[self.path] = dict(d)
 
     def update(self, d):
         for k, v in d.items():  # a dotted key is a field inside a map, as in Firestore
@@ -363,9 +366,26 @@ class Db:
         self.streams = []  # every collection read: (path, filters, rows read) — Query.stream
         self.gets = []     # every get_all: the paths it read at once
         self.missing_index = None
+        self.commits = []  # every batch commit: how many writes it carried
 
     def collection(self, name):
         return Coll(self, (name,))
+
+    def batch(self):
+        db = self
+
+        class Batch:
+            def __init__(self):
+                self.ops = []
+
+            def set(self, ref, data, merge=False):
+                self.ops.append((ref, data, merge))
+
+            def commit(self):
+                db.commits.append(len(self.ops))
+                for ref, data, merge in self.ops:
+                    ref.set(data, merge=merge)
+        return Batch()
 
     def get_all(self, refs):
         refs = list(refs)
