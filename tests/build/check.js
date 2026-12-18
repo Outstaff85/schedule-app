@@ -160,6 +160,18 @@ function walk(dir, base = '') {
   if (!globRe('/**/*.js').test('/assets/a-12345678.js') || globRe('/*.js').test('/assets/a-12345678.js') || !globRe('/*.js').test('/payroll.js'))
     errs.push('tests/build/check.js: the glob check itself is wrong');
   if (cc(rule('/*.js')) !== 'no-cache, must-revalidate') errs.push('firebase.json: the root scripts (/*.js: payroll.js, firestore-backend.js) must stay no-cache, must-revalidate');
+  // payroll.js deferred, before the page's module (they run in document order: window.Payroll is there for it);
+  // the text's two DM Sans faces preloaded on the manager and punch pages, at the URLs their CSS asks for
+  const mgr = fs.readFileSync(path.join(DIST, 'schedule-manager.html'), 'utf8');
+  const payTag = mgr.search(/<script src="payroll\.js" defer\s*><\/script>/), modTag = mgr.search(/<script type="module"[^>]*src="\/assets\/manager-/);
+  if (payTag < 0 || modTag < 0 || payTag > modTag) errs.push('dist/schedule-manager.html: payroll.js must be a deferred script before the page\'s module');
+  for (const w of ['400', '500']) {
+    if (!mgr.includes(`<link rel="preload" href="fonts/dm-sans-latin-${w}-normal.woff2" as="font" type="font/woff2" crossorigin`)) errs.push(`dist/schedule-manager.html: DM Sans ${w} not preloaded from fonts/`);
+    const punch = fs.readFileSync(path.join(DIST, 'worker-punch.html'), 'utf8');
+    const m = punch.match(new RegExp(`<link rel="preload" href="/assets/(dm-sans-latin-${w}-normal-[A-Za-z0-9_-]+\\.woff2)" as="font" type="font/woff2" crossorigin`));
+    if (!m || !assetFiles.includes(m[1]) || !fs.readdirSync(path.join(DIST, 'assets')).filter(f => f.endsWith('.css')).some(f => fs.readFileSync(path.join(DIST, 'assets', f), 'utf8').includes(m[1])))
+      errs.push(`dist/worker-punch.html: DM Sans ${w} not preloaded at the hashed name its CSS uses`);
+  }
   // /supplier and /client (docs/portals.md): a Hosting redirect to the manager app, no page served to only send on
   for (const src of ['/supplier', '/client']) {
     const r = (fb.hosting.redirects || []).find(x => x.source === src);

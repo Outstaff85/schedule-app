@@ -17,6 +17,10 @@
 <!-- The worker punch page (/punch) — a page of the new stack (docs/punch.md,
      docs/build.md): built by Vite from src/punch/. The same og.css and fonts as
      every page; Vite bundles them into this page's CSS. -->
+<!-- the text's two faces (DM Sans 400 / 500), found before the CSS is read: Vite gives them the same hashed
+     names as the fonts.css it bundles -->
+<link rel="preload" href="/fonts/dm-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/dm-sans-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/og.css">
 </head>
