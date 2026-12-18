@@ -272,6 +272,16 @@ const accWorkers = [{ id: 'w1', name: 'W1', hourlyRate: 40, supplierId: 's1', hr
 const accClients = [{ id: 'c1', name: 'Site', billRate: 60, defaultHourlyRate: 35 }];
 const accSuppliers = [{ id: 's1', name: 'Sup', commission: [{ rate: 7 }] }];
 
+await run("a supplier's commission rate changed on its record in place computes the payable again, in the same revision", () => {
+  const sups = [{ id: 's1', name: 'Sup', commission: [{ rate: 7 }] }];
+  const d = { log: accLog(), workers: accWorkers, clients: accClients, suppliers: sups, tr, rev: '9.9.en' };
+  const a = M.salaryEntriesFor(d, 'month');
+  sups[0].commission = [{ rate: 14 }];
+  const b = M.salaryEntriesFor(d, 'month');
+  assert.notEqual(b, a, 'not the kept rows');
+  assert.equal(b.byWorker.w1.supCom, a.byWorker.w1.supCom * 2, 'the new rate counts');
+});
+
 await run('the Salary rows are computed once per revision and period, and again when the revision moves', () => {
   const log = accLog();
   const d = (rev) => ({ log, workers: accWorkers, clients: accClients, suppliers: accSuppliers, tr, rev });

@@ -238,7 +238,9 @@ let salaryMemo: { base: string; d: AccData; byPeriod: Map<string, SalaryResult> 
 const sameData = (a: AccData, b: AccData) => a === b || (a.log === b.log && a.workers === b.workers && a.clients === b.clients && a.suppliers === b.suppliers && a.tr === b.tr);
 export function salaryEntriesFor(d: AccData, period: string): SalaryResult {
   if (d.rev == null) return computeSalaryEntries(d, period);
-  const base = d.rev + '|' + Math.floor(Date.now() / 60000);
+  // the suppliers' own commission rates are part of the key: they are small, and a rate set on the record in place
+  // (without a new revision yet) must not give a stale payable
+  const base = d.rev + '|' + Math.floor(Date.now() / 60000) + '|' + JSON.stringify((d.suppliers || []).map(s => (s as { commission?: unknown }).commission ?? null));
   if (!salaryMemo || salaryMemo.base !== base || !sameData(salaryMemo.d, d)) salaryMemo = { base, d, byPeriod: new Map() };
   let out = salaryMemo.byPeriod.get(period);
   if (!out) { out = computeSalaryEntries(d, period); salaryMemo.byPeriod.set(period, out); }
