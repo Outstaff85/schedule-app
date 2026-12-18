@@ -19,6 +19,9 @@ export const AI_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.n
 export const USERS_ADMIN_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/users_admin';
 // Admin → Archive: the signed archive, the super-admin's alone (functions-auth/archive_admin.py; docs/admin.md → Archive pane).
 export const ARCHIVE_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/archive';
+/** the functions a contract uses (C32): woken when a screen that may sign or fill one opens — the Clients tab, a client's or
+ * a worker's window — so a first Sign here / Send to sign / template list does not wait for a cold start */
+export function CONTRACT_WARM_URLS(): string[] { return [SIGN_FN_URL, CONTRACTS_FN_URL]; }
 /** the functions a scan uses */
 export function SCAN_WARM_URLS(): string[] { return [AI_FN_URL]; }
 

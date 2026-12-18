@@ -10,7 +10,6 @@ import { byId } from './dom';
 import { I18N_LANGS, loadI18n, onNewerDictionary, tr } from '../logic/i18n';
 import { getSession } from '../data/session';
 import { API_URL } from '../data/api';
-import { isAccTab } from '../logic/access';
 import { setFrame } from '../frame-core';
 import { island } from '../bridge';
 Object.defineProperties(window, {
@@ -89,8 +88,7 @@ function redrawForLanguage(){
   // the sign-in screen follows the frame's language (syncLangButtons); the Firms screen is drawn again
   try{ if(byId('firmsScreen')?.style.display === 'block' && island()) island()!.renderFirmsScreen(); }catch(e: any){}
   try{ const s = getSession(); if(s) renderAccountControl(s); }catch(e: any){}
-  try{ if(typeof render === 'function') render(); }catch(e: any){}
-  try{ if(typeof currentTab !== 'undefined' && isAccTab(currentTab)) renderAccounting(); }catch(e: any){}
+  try{ if(typeof render === 'function') render(); }catch(e: any){}  // render() draws the Accounting tabs too (isAccTab)
 }
 // ═══ CANONICAL punch-hours calculation — single source of truth. ═══
 // The one copy is src/lib/payroll.ts, loaded as payroll.js (the global

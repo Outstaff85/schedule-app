@@ -364,7 +364,8 @@ export type WorkerBridge = {
   genToken(): string;
   newId(): string;
   // documents and hours
-  fileForStorage(f: File): Promise<{ b64: string; fileName: string; mediaType: string }>;
+  /** an image shrunk (its b64), any other file as it is (`blob`, sent as `file`) */
+  fileForStorage(f: File): Promise<{ b64?: string; blob?: Blob; fileName: string; mediaType: string }>;
   uploadWorkerFile(body: Record<string, unknown>, onProgress: (loaded: number, total: number) => void): Promise<{ ok?: boolean; id?: string; url?: string; error?: string } | null>;
   addDocs(workerId: string, docs: WorkerDoc[]): void;
   reportError(msg: string, where: string): void;

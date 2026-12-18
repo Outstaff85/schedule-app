@@ -21,6 +21,7 @@ import { Line } from './pieces';
 import { hoursShort } from './today-core';
 import { island } from './bridge';
 import { downloadClientContract } from './ClientContract';
+import { CONTRACT_WARM_URLS, warmCloudFunctions } from './logic/functions';
 
 // Deleted here and still inside their Undo time: left out of the list.
 const hiddenClients = new Set<string>();
@@ -111,6 +112,7 @@ function Directory<R extends { id: string; name: string }>({ kind, rows, canEdit
 
 export function Clients({ snap, api }: { snap: ClientsSnapshot; api: ManagerBridge }) {
   const tap = useTapOpen(id => api.openClient(id));
+  React.useEffect(() => { warmCloudFunctions(CONTRACT_WARM_URLS()); }, []);  // a client's contract is signed / sent from here (C32)
   if (!snap.ready) return <Loading id="clients-loading" />;
   const can = snap.canEdit;
   const plate = (c: ClientRow, sel: { on: boolean; picked: boolean; toggle: () => void }, remove: (ids: string[]) => void) => {

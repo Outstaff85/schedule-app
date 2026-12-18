@@ -2409,8 +2409,14 @@ let fsSeen = 0;
     const back = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerAssets', fileId:sideId})})).json();
     const del = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:r.id})})).json();
     const old = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:'1AbCdriveId'})})).json();
-    return {r, gone, back, del, old};
+    // a document sent as the file itself (Add document's PDFs: no base64 made and decoded — fileForStorage's blob)
+    const rb = await uploadWorkerFile({action:'saveWorkerFile', workerId:'w1', file:new Blob(['%PDF-1.4 blob'], {type:'application/pdf'}), fileName:'blob.pdf'}, ()=>{});
+    const pick = await ManagerBridge.fileForStorage(new File(['%PDF-1.4 picked'], 'picked.pdf', {type:'application/pdf'}));
+    const blob = {ok: !!rb.ok && /^tenants\/tenant-one\/workers\/w1\/docs\/.*blob\.pdf$/.test(rb.id || ''), asIs: pick.blob instanceof Blob && !pick.b64 && pick.mediaType === 'application/pdf' && pick.fileName === 'picked.pdf'};
+    if (rb.id) await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:rb.id})});
+    return {r, gone, back, del, old, blob};
   }, upSide.id);
+  ok(up.blob.ok && up.blob.asIs, 'upload: a document picked as a PDF goes up as the file itself (fileForStorage blob → uploadWorkerFile file), no base64 ' + JSON.stringify(up.blob));
   ok(up.r.ok && /^tenants\/tenant-one\/workers\/w1\/docs\//.test(up.r.id) && !up.r.url, 'upload: worker document to Storage, no token link (opened through worker_docs)');
   ok(up.gone.every(g => !g.ok && !g.id), 'upload: the Form 101 and sidecar upload kinds are gone (documents plan N6) ' + JSON.stringify(up.gone));
   ok(up.back.ok && up.back.scanB64 === 'SCAN' && up.back.extraPages.length === 1, 'loadWorkerAssets reads the sidecar back');
@@ -3765,8 +3771,9 @@ let fsSeen = 0;
     await T.until(() => document.querySelector('#workersRoot [data-testid="workers-search"]'), 5000);
     const box = document.querySelector('#workersRoot [data-testid="workers-search"]');
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    // kept as a short pause: the filtered list has no sign of its own to wait for (React draws it with the input event)
-    const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true})); await new Promise(r => setTimeout(r, 50));
+    // the list follows the typed text at a lower priority (useDeferredValue): the head's data-q says which text it is filtered by
+    const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true}));
+      await T.until(() => document.querySelector('#workersRoot [data-testid="workers-head"]').dataset.q === q, 3000); await T.tick(50);  // kept: the plates' exit settles
       return ' ' + document.querySelectorAll('#workersRoot [data-testid="worker-plate"]').length; };
     const out = {id: await find('123456782')};
     out.count = (document.querySelector('#workersRoot [data-testid="workers-count"]') || {}).textContent;

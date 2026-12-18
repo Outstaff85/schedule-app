@@ -86,17 +86,18 @@ export async function fileToUploadPages(file: File): Promise<UploadPage[]> {
   return [{b64: d.b64, mediaType: d.mediaType, text: '', fileName: file.name || '', orig: d.b64 !== raw.b64 ? raw : null}];
 }
 // One file prepared for STORAGE (kept as a single file, unlike the per-page
-// AI path above): an image is shrunk like every upload, anything else (PDF,
-// Word, ...) is sent as-is. -> {b64, mediaType, fileName}
-export async function fileForStorage(file: File): Promise<UploadImage & {fileName: string}> {
-  const raw = await readFileB64(file);
+// AI path above): an image is shrunk like every upload (-> its b64), anything else (PDF,
+// Word, ...) is sent as-is — the file itself (`blob`), never turned into base64 and back
+// (worker-window-8; uploadWorkerFile takes `file`). -> {b64 | blob, mediaType, fileName}
+export async function fileForStorage(file: File): Promise<{b64?: string; blob?: Blob; mediaType: string; fileName: string}> {
   const type = file.type || 'application/octet-stream';
   if (/^image\//.test(type)) {
+    const raw = await readFileB64(file);
     const d = await downscaleForUpload(raw, type);
     const name = d.mediaType === type ? file.name : String(file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg';
     return {b64: d.b64, mediaType: d.mediaType, fileName: name};
   }
-  return {b64: raw, mediaType: type, fileName: file.name || 'document'};
+  return {blob: file, mediaType: type, fileName: file.name || 'document'};
 }
 // Many files -> one flat, ordered page list; all files processed in parallel.
 export async function filesToUploadPages(files: Iterable<File> | ArrayLike<File> | null | undefined): Promise<UploadPage[]> {

@@ -18,7 +18,7 @@ Each warms the Cloud Functions (`warmCloudFunctions(SCAN_WARM_URLS())` — `{"pi
 | `downscaleForUpload(b64, mediaType)` | Shrinks to `UPLOAD_MAX_DIM` = 1800 px (JPEG 0.9). Never upscales; any failure returns the original. |
 | `fileToUploadPages(file)` | → `[{b64, mediaType, text, fileName}]`. An image is one page. A PDF goes through pdf.js (`loadPdfJs()`, cdnjs 3.11.174) at scale 2.5, all pages in parallel, keeping the text layer in `text`. |
 | `filesToUploadPages(files)` | All files in parallel, as one ordered list. |
-| `fileForStorage(file)` | One file kept whole: an image is shrunk, anything else is sent as-is. Used by worker documents. |
+| `fileForStorage(file)` | One file kept whole: an image is shrunk (`{b64}`), anything else is sent as-is — the file itself (`{blob}`, uploaded as `file`, never turned into base64). Used by worker documents. |
 
 **Rule:** a new upload feature must go through these and send its per-page requests in parallel.
 

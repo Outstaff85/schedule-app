@@ -35,8 +35,9 @@ import { DownloadData } from './DownloadData';
 import { isFirmAdminSession } from './logic/access';
 import { Line, MoreChip, NoticeChip, TodayPin } from './pieces';
 import { hoursShort } from './today-core';
+import { WORKER_DOCS_FN_URL, warmCloudFunctions } from './logic/functions';
 import {
-  NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive,
+  NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive, searchIndex,
   type DocsFilter, type Filters, type GroupBy, type StatusFilter,
 } from './workers-core';
 
@@ -93,10 +94,18 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const set = (next: Partial<Filters>) => setF(cur => (kept = { ...cur, ...next }));
 
   const all = React.useMemo(() => snap.workers.filter(w => !hidden.has(w.id)), [snap.workers, hidden.size]); // eslint-disable-line react-hooks/exhaustive-deps
-  const list = React.useMemo(() => filterWorkers(all, f, snap.clients), [all, f, snap.clients]);
+  // the search text made once per data change, and the list filtered by the typed text at a lower priority: the box
+  // follows every key at once, the list catches up (useDeferredValue)
+  const index = React.useMemo(() => searchIndex(all, snap.clients), [all, snap.clients]);
+  const q = React.useDeferredValue(f.q);
+  const fq = React.useMemo(() => ({ ...f, q }), [f.status, f.docs, f.client, f.supplier, f.hr, f.group, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = React.useMemo(() => filterWorkers(all, fq, snap.clients, index), [all, fq, snap.clients, index]);
   const groups = React.useMemo(() => groupWorkers(list, f.group, snap), [list, f.group, snap]);
   const ids = React.useMemo(() => list.map(w => w.id), [list]);
   const sel = useSelection(ids);
+  // Download (Select mode's bulk Form 101 / contracts, the list's Form 101 button) builds in worker_docs: woken when the
+  // list mounts and again when Select starts (at most once per 4 minutes — warmCloudFunctions)
+  React.useEffect(() => { warmCloudFunctions([WORKER_DOCS_FN_URL]); }, [sel.on]);
   const inactiveN = snap.workers.filter(w => !isActive(w)).length;
   const clientOf = React.useMemo(() => new Map(snap.clients.map(c => [c.id, c])), [snap.clients]);
   const supplierOf = React.useMemo(() => new Map(snap.suppliers.map(s => [s.id, s])), [snap.suppliers]);
@@ -223,7 +232,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   return (
     <div data-testid="workers">
       {downloadW && <DownloadData w={downloadW} api={api} onClose={() => setDownloading(null)} />}
-      <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="workers-head">
+      <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="workers-head" data-q={q}>
         {can && (
           // One create button (owner, 2026-10-26): its main part scans a new worker's passport / ID, its menu
           // adds a worker by hand, or from another firm (owner, 2026-10-31; Filters stand at the right of this line).
@@ -302,7 +311,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
         <Button size="sm" disabled={!sel.picked.size} data-testid="sel-vacation" onClick={() => { api.setStatus([...sel.picked], 'vacation'); sel.end(); }}><IconBeach className="size-4" />{tr('Vacation')}</Button>
         <Button size="sm" disabled={!sel.picked.size} data-testid="sel-active" onClick={() => { api.setStatus([...sel.picked], 'active'); sel.end(); }}><IconCircleCheck className="size-4" />{tr('Active')}</Button>
         {/* Each picked worker's Form 101 or contract, saved as its own file (owner, 2026-12-08) */}
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={o => { if (o) warmCloudFunctions([WORKER_DOCS_FN_URL]); }}>
           <DropdownMenuTrigger asChild>
             <Button size="sm" disabled={!sel.picked.size || !!dl} data-testid="sel-download"><IconDownload className="size-4" />{dl ? `${dl.done}/${dl.total}` : tr('Download')}</Button>
           </DropdownMenuTrigger>

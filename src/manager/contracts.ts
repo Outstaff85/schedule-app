@@ -6,7 +6,7 @@
 // carries the login's ID token; a super-admin works in the firm it is viewing (asTenantId).
 import { CONTRACTS_FN_URL } from './logic/functions';
 import { loadFirestoreBackend } from './data/api';
-import { gsAuth } from './data/session';
+import { getSession, gsAuth } from './data/session';
 
 /** A mark placed by hand on a page (a page that is a picture, or a mark the search missed): PDF points from the page's top left. */
 export type Placed = { mark: string; page: number; x: number; y: number; w: number; h: number; rtl?: boolean };
@@ -74,9 +74,31 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 export type SealFlags = { hasStamp: boolean; hasSignature: boolean };
 /** The firm's templates of a kind (a worker's when none is given; 'all' for Admin → Contract templates), with a worker's
  * or a client's own when its id is given. */
-export const listTemplates = (workerId?: string, opts: { clientId?: string; kind?: TemplateKind | 'all' } = {}) =>
-  call<{ templates: ContractTemplate[]; canManage: boolean; canFirmSign?: boolean; seal?: SealFlags }>({ action: 'list',
+type TemplateList = { templates: ContractTemplate[]; canManage: boolean; canFirmSign?: boolean; seal?: SealFlags };
+const listCall = (workerId?: string, opts: { clientId?: string; kind?: TemplateKind | 'all' } = {}) =>
+  call<TemplateList>({ action: 'list',
     ...(workerId ? { workerId } : {}), ...(opts.clientId ? { clientId: opts.clientId } : {}), ...(opts.kind ? { kind: opts.kind } : {}) });
+/** A worker's list (the worker window's Contract section, the sign window) is kept 5 minutes per login, firm and worker
+ * (worker-window-7): each window open no longer reads it again. Any change made here — a template saved, changed or
+ * deleted, the firm's signature or stamp — forgets every kept list (forgetTemplates); a failed read is not kept. The
+ * other lists (Admin → Contract templates, a client's) are read afresh each time. */
+export const TEMPLATES_TTL_MS = 5 * 60 * 1000;
+const kept = new Map<string, { at: number; p: Promise<TemplateList> }>();
+export function forgetTemplates(): void { kept.clear(); }
+export function listTemplates(workerId?: string, opts: { clientId?: string; kind?: TemplateKind | 'all' } = {}): Promise<TemplateList> {
+  if (opts.clientId || opts.kind) return listCall(workerId, opts);
+  const s = getSession();
+  const key = JSON.stringify([s?.uid || '', s?.tenantId || '', gsAuth().asTenantId || '', workerId || '']);
+  const hit = kept.get(key), now = Date.now();
+  if (hit && now - hit.at < TEMPLATES_TTL_MS) return hit.p;
+  const p = listCall(workerId);
+  const entry = { at: now, p };
+  kept.set(key, entry);
+  p.catch(() => { if (kept.get(key) === entry) kept.delete(key); });
+  return p;
+}
+/** a change's call, then every kept list forgotten (also when it failed: the server may have done part of it) */
+const changing = <T,>(p: Promise<T>): Promise<T> => { forgetTemplates(); return p.finally(forgetTemplates); };
 export const templateFile = (id: string, sample = false) => call<{ pdfBase64: string; name: string }>({ action: 'file', id, sample });
 /** A PDF, or a Word file (.docx — the server has it turned into a PDF first, D7). */
 export const prepareTemplate = (b64: string, name: string, word = false, sealEveryPage = true, kind: TemplateKind = 'worker') =>
@@ -91,10 +113,10 @@ export const sampleTemplate = (pdfBase64: string, placed: Placed[], sealEveryPag
 export const saveTemplate = (b: {
   pdfBase64: string; name: string; category?: string; placed?: Placed[]; origSize?: number; workerId?: string; replaceId?: string; sealEveryPage?: boolean;
   kind?: TemplateKind; clientId?: string; docxBase64?: string;
-}) => call<{ template: ContractTemplate }>({ action: 'save', ...b });
+}) => changing(call<{ template: ContractTemplate }>({ action: 'save', ...b }));
 export const updateTemplate = (id: string, ch: { name?: string; category?: string; isDefault?: boolean; sealEveryPage?: boolean }) =>
-  call<{ template: ContractTemplate }>({ action: 'update', id, ...ch });
-export const deleteTemplate = (id: string) => call<{ ok: true }>({ action: 'delete', id });
+  changing(call<{ template: ContractTemplate }>({ action: 'update', id, ...ch }));
+export const deleteTemplate = (id: string) => changing(call<{ ok: true }>({ action: 'delete', id }));
 
 /** The firm's signature and stamp (functions/seal.py; docs/contracts.md → The firm's signature and stamp): whether each
  * is set and, for a login that may change them, small previews (base64 PNG). `tenantId`: the firm a super-admin edits. */
@@ -106,8 +128,8 @@ const firm = (tenantId?: string | null) => (tenantId ? { asTenantId: tenantId } 
 export const sealInfo = (tenantId?: string | null) => call<SealInfo>({ action: 'seal', ...firm(tenantId) });
 /** A picture (any image, its paper made transparent on the server) or the signature drawn on the pad (`drawn`). */
 export const saveSeal = (kind: SealKind, imageBase64: string, drawn = false, tenantId?: string | null) =>
-  call<SealInfo>({ action: 'sealSave', kind, imageBase64, drawn, ...firm(tenantId) });
-export const deleteSeal = (kind: SealKind, tenantId?: string | null) => call<SealInfo>({ action: 'sealDelete', kind, ...firm(tenantId) });
+  changing(call<SealInfo>({ action: 'sealSave', kind, imageBase64, drawn, ...firm(tenantId) }));
+export const deleteSeal = (kind: SealKind, tenantId?: string | null) => changing(call<SealInfo>({ action: 'sealDelete', kind, ...firm(tenantId) }));
 
 /** A PDF in base64 opened in a new tab (a template, its sample). */
 export function openPdf(b64: string, name = 'contract.pdf'): void {

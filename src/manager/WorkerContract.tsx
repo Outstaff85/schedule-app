@@ -16,6 +16,7 @@ import { TEMPLATE_ACCEPT, defaultFor, listTemplates, type ContractTemplate } fro
 import { UploadWindow } from './ContractTemplates';
 import { FirmSealWindow } from './FirmSeal';
 import { canFirmSign } from './logic/access';
+import { CONTRACT_WARM_URLS, warmCloudFunctions } from './logic/functions';
 import type { FormKey, WorkerForm } from './worker';
 
 const DEFAULT = '-';
@@ -29,6 +30,7 @@ export function ContractSection({ v, set, workerId, opened, toast }: {
   const pick = React.useRef<HTMLInputElement>(null);
   const load = React.useCallback(() => { listTemplates(workerId || undefined).then(r => setList(r.templates), () => setList([])); }, [workerId]);
   React.useEffect(() => { if (opened && list === null) load(); }, [opened, list, load]);
+  React.useEffect(() => { warmCloudFunctions(CONTRACT_WARM_URLS()); }, []);  // the worker window: its templates and Send to sign (C32)
   const firm = (list || []).filter(t => !t.workerId);
   const own = (list || []).filter(t => t.workerId && t.workerId === workerId);
   const categories = [...new Set(firm.map(t => t.category || ''))].filter(Boolean).sort();

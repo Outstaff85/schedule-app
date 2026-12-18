@@ -639,15 +639,21 @@ async function hoursCall(body?: any){
 // Kept for a minute per month: Accounting redraws on every punch, which must
 // not ask the server each time; opening the tab and an accept / reject
 // drop the copy, the accountant report always reads afresh (fresh).
+// A read still on its way is shared (C30: the bell and Accounting asking at once send one list): the copy holds its
+// promise until the answer comes; dropping the copy drops it too, and a failed read is not kept.
 const HOUR_APPROVALS_TTL=60e3;
 let __hourApprovalsCache: any=null;
 async function hourApprovalsOf(month?: any, fresh?: any){
   const c=!fresh&&__hourApprovalsCache, key=fsTenantId()+'|'+month;
-  if(c&&c.key===key&&Date.now()-c.at<HOUR_APPROVALS_TTL) return c.docs;
-  const r=await hoursCall({action:'list', month, tenantId:fsTenantId()});
-  if(r.error) throw new Error(r.error);
-  __hourApprovalsCache={key, at:Date.now(), docs:r.docs||[]};
-  return __hourApprovalsCache.docs;
+  if(c&&c.key===key&&(c.load||Date.now()-c.at<HOUR_APPROVALS_TTL)) return c.load||c.docs;
+  const entry: any={key, at:0, docs:null};
+  entry.load=hoursCall({action:'list', month, tenantId:fsTenantId()}).then((r?: any)=>{
+    if(r.error) throw new Error(r.error);
+    entry.docs=r.docs||[]; entry.at=Date.now(); entry.load=null;
+    return entry.docs;
+  }).catch((e?: any)=>{ if(__hourApprovalsCache===entry) __hourApprovalsCache=null; throw e; });
+  __hourApprovalsCache=entry;
+  return entry.load;
 }
 // A client's signed month: the PDF opens in a new tab (storage.rules: the firm's managers read).
 async function openSignedHours(path?: any){
