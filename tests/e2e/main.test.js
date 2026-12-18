@@ -4030,6 +4030,25 @@ let fsSeen = 0;
     'worker card: no month\'s hours at the top; the boxes in equal pairs (ID | Clients, HR | Supplier — "—" when none, an HR not known to the login "Assigned", Start date | Shift today, Address city over street, the street alone on the first line without a city | Income, Documents | Hours sent); the documents box across both with + Add; Saved at the bottom left, Edit and ⋮ at the right ' + JSON.stringify(wcd));
   ok(/Upload hours/.test(wcd.menu) && /Export hours/.test(wcd.menu) && /Download documents/.test(wcd.menu) && !/Download document(?!s)/.test(wcd.menu) && !/Add document/.test(wcd.menu) && wcd.add,
     'worker card: the hours actions under ⋮; + Add in the documents box opens Add document ' + JSON.stringify({menu: wcd.menu, add: wcd.add}));
+  // The tap that opens a worker's card is not also a tap on the card: the browser's click after the lift lands on what
+  // the card put under the finger (a tap-to-copy value: "Copied" on every open, owner 2026-12-18) — the plate drops it.
+  await p.evaluate(async () => { switchTab('workers');
+    await T.until(() => [...document.querySelectorAll('#workersRoot [data-testid="worker-plate"]')].some(c => c.getBoundingClientRect().height > 0), 5000);
+    window.__ghost = {copied: [], clicks: 0};
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: t => { window.__ghost.copied.push(t); return Promise.resolve(); }}});
+    window.__ghostCount = () => { window.__ghost.clicks++; }; document.addEventListener('click', window.__ghostCount); });
+  const gpt = await p.evaluate(() => { const c = [...document.querySelectorAll('#workersRoot [data-testid="worker-plate"] .og-plate')].find(x => x.getBoundingClientRect().height > 0);
+    const r = c.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; });
+  await p.mouse.click(gpt.x, gpt.y);
+  const ghost = await p.evaluate(async () => {
+    const opened = await T.until(() => document.getElementById('workerCardOverlay').classList.contains('open') && !!document.querySelector('#workerCardModal [data-testid="card-copy-name"]'), 5000);
+    await T.tick(700); const r = {opened, copied: window.__ghost.copied.slice(), clicks: window.__ghost.clicks};
+    document.querySelector('#workerCardModal [data-testid="card-copy-name"]').click(); await T.until(() => window.__ghost.copied.length > 0, 2000);
+    r.later = window.__ghost.copied.slice(); document.removeEventListener('click', window.__ghostCount);
+    document.querySelectorAll('.overlay.open').forEach(o => { o.__returnTo = null; closeModal(o.id); }); return r; });
+  await waitFor(p, () => !document.querySelector('.overlay.open'), 5000);
+  ok(ghost.opened && ghost.copied.length === 0 && ghost.clicks === 0 && ghost.later.length === 1,
+    'worker card: the tap that opens it copies nothing (the click after the lift is dropped), a later tap on the name still copies ' + JSON.stringify(ghost));
   // Editors as section plates (redesign stage 4): worker, client, supplier, user.
   const ed = await p.evaluate(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms)), r = {};
