@@ -118,9 +118,10 @@ def test_prepare_fills_the_sample_in_word_and_save_keeps_the_docx_with_its_hash(
     dx = word(LINES)
     c = Converter()
     p = contracts.run(db, bucket, OWNER, {"action": "prepare", "docxBase64": _b64(dx), "name": "Word"}, docx=c)
-    # converted twice: the file as it came (marks, preview) and the sample filled in Word
-    assert p["word"] and len(c.got) == 2 and c.got[0] == dx and "Name: ישראל   ID: 123456782" in lines_of(c.got[1])
-    assert "{{signature}}" in lines_of(c.got[1])[3]  # the picture mark left for the PDF stage
+    # converted twice, side by side (in either order): the file as it came (marks, preview) and the sample filled in Word
+    sample = [g for g in c.got if g != dx]
+    assert p["word"] and len(c.got) == 2 and dx in c.got and len(sample) == 1 and "Name: ישראל   ID: 123456782" in lines_of(sample[0])
+    assert "{{signature}}" in lines_of(sample[0])[3]  # the picture mark left for the PDF stage
     t = contracts.run(db, bucket, OWNER, {"action": "save", "pdfBase64": p["lightBase64"], "docxBase64": _b64(dx), "name": "Word"})["template"]
     rec, v1 = _tpl(db, t["id"]), db.data[("tenants", "t1", "contractTemplates", t["id"], "versions", "1")]
     path = "tenants/t1/contracts/" + t["id"] + "/v1.docx"
