@@ -484,6 +484,14 @@ def test_supplier_scan_pages_go_with_a_new_worker_never_over_a_stored_scan():
     assert portal.supplier_action(DB, SUP1, page(2, b64=base64.b64encode(b"%PDF").decode()), b)["error"] == "Bad page"
     assert portal.supplier_action(DB, SUP1, page(99), b)["error"] == "Bad page"
     assert portal.supplier_action(DB, SUP1, page(2, batch=1), b)["error"] == "Bad page"
+    # the batch is the phone's clock: a phone days off (the browser tests' fixed day) is still taken, a month off not
+    assert portal.supplier_action(DB, SUP1, page(2, batch=batch - 31 * 86400 * 1000), b)["error"] == "Bad page"
+    assert portal.supplier_action(DB, SUP1, page(2, batch=batch + 31 * 86400 * 1000), b)["error"] == "Bad page"
+    off = int(time.time() * 1000) - 6 * 86400 * 1000
+    wid2 = portal.supplier_action(DB, SUP1, {"action": "supplierAddWorker", "worker": {"docGiven": "Clock", "docSurname": "Off"}})["worker"]["id"]
+    assert portal.supplier_action(DB, SUP1, page(0, workerId=wid2, batch=off), b) == {"ok": True}
+    assert W(T1, wid2).get().to_dict()["scanPages"][0]["fileId"].startswith(f"tenants/{T1}/workers/{wid2}/pages/{off}-")
+    del b.store[W(T1, wid2).get().to_dict()["scanPages"][0]["fileId"]]
     assert portal.supplier_action(DB, SUP1, page(0, workerId="w2"), b)["error"] == "Worker not found"
     assert portal.supplier_action(DB, SUP1, page(0, workerId="w1", batch=batch), b)["error"] == "This worker already has a scan"
     assert portal.supplier_action(DB, SUP1, page(0, batch=batch + 1), b)["error"] == "This worker already has a scan"

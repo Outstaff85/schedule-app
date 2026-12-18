@@ -27,6 +27,19 @@ const SIZES = {
 const SWIPE_OPEN = 128;
 const LONG_PRESS_MS = 550;
 
+/** A plate opens its card on the finger's lift (pointerup); the browser's own click follows at the same spot, and
+ * it lands on whatever the card has just put there (the worker card's tap-to-copy values: "Copied" on every open).
+ * That one click is dropped: only a real one (isTrusted), within 12px of the lift and 500 ms of it. */
+function swallowGhostClick(x: number, y: number) {
+  const drop = (ev: MouseEvent) => {
+    if (!ev.isTrusted || Math.abs(ev.clientX - x) > 12 || Math.abs(ev.clientY - y) > 12) return;
+    ev.stopPropagation(); ev.preventDefault(); stop();
+  };
+  const stop = () => { window.clearTimeout(timer); document.removeEventListener('click', drop, true); };
+  const timer = window.setTimeout(stop, 500);
+  document.addEventListener('click', drop, true);
+}
+
 
 /** The text a title shows (its strings, also inside elements). */
 function textOf(n: React.ReactNode): string {
@@ -123,7 +136,7 @@ export function Plate({
     if (drag) { setDrag(false); setDx(dx < -SWIPE_OPEN / 2 ? -SWIPE_OPEN : 0); return; }
     if (st.moved || st.long || inControl(e)) return;
     if (dx !== 0) { setDx(0); return; }
-    if (selecting) onToggle?.(); else onOpen?.();
+    if (selecting) onToggle?.(); else { if (onOpen) swallowGhostClick(e.clientX, e.clientY); onOpen?.(); }
   };
   const cancel = () => { g.current.id = -1; window.clearTimeout(g.current.t); setDrag(false); setDx(d => (d < -SWIPE_OPEN / 2 ? -SWIPE_OPEN : 0)); };
 

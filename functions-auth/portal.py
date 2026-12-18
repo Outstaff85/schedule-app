@@ -723,7 +723,9 @@ SCAN_PAGE_KINDS = ("id_front", "id_back", "sefach", "passport", "other")
 MAX_SCAN_PAGES = 12
 MAX_PAGE_BYTES = 4 * 1024 * 1024
 MAX_WAITING_PAGES = 2 * MAX_SCAN_PAGES   # a rescan's files not yet committed (security review, 2026-12-17)
-_BATCH_SLACK_MS = 24 * 3600 * 1000
+# The batch is the scan's time on the phone, only the prefix of its files' names: a phone whose clock is off by days
+# (and the browser tests' fixed day, up to six days back) still saves its pages; a value far off is refused.
+_BATCH_SLACK_MS = 30 * 24 * 3600 * 1000
 
 
 def _scan_page(db, t_ref, tid, sid, body, bucket):

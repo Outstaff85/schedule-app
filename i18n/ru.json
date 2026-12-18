@@ -1523,6 +1523,7 @@
   "A contract for this worker only": "Договор только для этого работника",
   "The firm's contracts, filled with each worker's data and signed with Form 101": "Договоры фирмы, заполненные данными каждого работника и подписываемые вместе с Формой 101",
   "Fix corners": "Исправить углы",
+  "Corners": "Углы",
   "Preparing the document…": "Готовим документ…",
   "Signing date: {0}": "Дата подписания: {0}",
   "Scroll to the end of both documents to sign": "Прокрутите оба документа до конца, чтобы подписать",
