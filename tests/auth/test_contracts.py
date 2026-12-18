@@ -210,6 +210,10 @@ class Bucket:
     def blob(self, path):
         return Blob(self.store, path, self)
 
+    def get_blob(self, path):
+        """GCS's get_blob: the object with its metadata in one call, None when there is none."""
+        return Blob(self.store, path, self) if path in self.store else None
+
     def list_blobs(self, prefix=""):
         return [Blob(self.store, k, self) for k in sorted(self.store) if k.startswith(prefix)]
 
@@ -274,6 +278,9 @@ class Coll:
     def where(self, filter=None):
         return Query(self.db, self.path).where(filter=filter)
 
+    def order_by(self, field, direction="ASCENDING"):
+        return Query(self.db, self.path).order_by(field, direction=direction)
+
     def add(self, d):
         self.db.data[self.path + (str(len(self.db.data)),)] = dict(d)
 
@@ -296,11 +303,19 @@ class Query:
     or a missing field, never matches), its rows in document-id order, as Firestore returns an equality query. Every
     stream is written down in db.streams as (collection path, ((field, op, value), ...), rows read), so a test sees
     what a read asked the store for and how many documents it read."""
-    def __init__(self, db, path, filters=()):
-        self.db, self.path, self.filters = db, path, tuple(filters)
+    def __init__(self, db, path, filters=(), order=None, cap=None):
+        self.db, self.path, self.filters, self.order, self.cap = db, path, tuple(filters), order, cap
 
     def where(self, filter=None):
-        return Query(self.db, self.path, self.filters + ((filter.field_path, filter.op_string, filter.value),))
+        return Query(self.db, self.path, self.filters + ((filter.field_path, filter.op_string, filter.value),),
+                     self.order, self.cap)
+
+    def order_by(self, field, direction="ASCENDING"):
+        """Firestore's order_by: only the rows that have the field, in its order (DESCENDING reversed)."""
+        return Query(self.db, self.path, self.filters, (field, str(direction).upper().startswith("DESC")), self.cap)
+
+    def limit(self, n):
+        return Query(self.db, self.path, self.filters, self.order, n)
 
     def stream(self):
         rows = []
@@ -309,6 +324,11 @@ class Query:
                 continue
             if all(f[0] and _OPS[op](v, val) for name, op, val in self.filters for f in [_field(d, name)] for v in [f[1]]):
                 rows.append(Snap(p[-1], d))
+        if self.order:
+            field, desc = self.order
+            rows = sorted((r for r in rows if _field(r._d, field)[0]), key=lambda r: _field(r._d, field)[1], reverse=desc)
+        if self.cap is not None:
+            rows = rows[:self.cap]
         self.db.streams.append(("/".join(self.path), self.filters, len(rows)))
         return rows
 

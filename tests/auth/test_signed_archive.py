@@ -212,6 +212,27 @@ def test_delete_worker_in_one_call_archives_then_deletes_files_and_record():
     assert [g.split("/")[0] for g in got] == ["Contracts"] * 3 + ["Form 101"] * 2 + ["Scans"], got
 
 
+def test_delete_worker_names_the_firm_s_folder_once_and_keeps_the_record_when_a_file_delete_fails(monkeypatch):
+    db, b = _world()
+    t = db.collection("tenants").document(T)
+    t.collection("workers").document("w1").set({k: v for k, v in WORKER.items() if k != "id"})
+    t.collection("signRequests").document("r1abcdef").set({k: v for k, v in REQ.items() if k != "_id"})
+    named = []
+    real_folder = signed_archive.firm_folder
+    monkeypatch.setattr(signed_archive, "firm_folder", lambda db_, tenant: named.append(tenant) or real_folder(db_, tenant))
+    b.fail_delete = lambda path: path.startswith(W + "/") and path.endswith(".jpg")
+    try:
+        signed_archive.delete_worker(db, b, T, "w1")
+        assert False, "a failed delete raises"
+    except ConnectionError:
+        pass
+    assert named == [T]  # two documents archived, the firm's folder looked up once
+    assert t.collection("workers").document("w1").get().exists  # the record goes only after every file
+    b.fail_delete = None
+    assert signed_archive.delete_worker(db, b, T, "w1")["ok"]
+    assert not [k for k in b.store if k.startswith(W + "/")] and not t.collection("workers").document("w1").get().exists
+
+
 def test_delete_worker_deletes_nothing_when_a_copy_fails():
     db, b = _world()
     t = db.collection("tenants").document(T)

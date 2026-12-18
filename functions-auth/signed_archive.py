@@ -45,6 +45,7 @@ import hashlib
 import io
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = "archive"
 FOLDERS = {"form101": "Form 101", "contract": "Contracts", "scan": "Scans"}
@@ -258,8 +259,9 @@ def put(db, bucket, tenant, path, worker, requests, firm=None):
         sign_date = req.get("signDate") or fz.get("date") or (worker or {}).get("signDate") or ""
         day = _date(sign_date)
         key = rid[:6] or hashlib.sha256(path.encode()).hexdigest()[:6]  # two signings on one day never share a name
-        sbase = "/".join((ROOT, firm or firm_folder(db, tenant), worker_folder(worker, req, wid), FOLDERS["scan"]))
-        base = "/".join((ROOT, firm or firm_folder(db, tenant), worker_folder(worker, req, wid), FOLDERS[which]))
+        firm = firm or firm_folder(db, tenant)  # resolved once per document
+        sbase = "/".join((ROOT, firm, worker_folder(worker, req, wid), FOLDERS["scan"]))
+        base = "/".join((ROOT, firm, worker_folder(worker, req, wid), FOLDERS[which]))
         stem = clean(" ".join(x for x in (day, re.sub(r"\.pdf$", "", path.rsplit("/", 1)[-1].split("-", 1)[-1], flags=re.I)) if x), which)
         stem += " " + key
         files = [{"file": stem + ".pdf", "from": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}]
@@ -317,17 +319,33 @@ def _signings(db, tenant, wid=None):
     return by_worker
 
 
-def archive_worker(db, bucket, tenant, wid, worker, requests, firm=None):
-    """Every document the worker signed by hand (with its scans) copied into the archive -> how many. Raises
-    NotArchived on the first that cannot be kept."""
+def _archive_worker(db, bucket, tenant, worker, requests, firm=None):
+    """archive_worker's work -> (how many, the firm's folder once one copy named it, else the `firm` given): the firm's
+    folder is looked up at the first copy only (put → firm_folder), and reused for the rest."""
     paths = [p.get("path") for r in requests for p in (r.get("parts") or {}).values() if isinstance(p, dict)]
     if worker:
         paths += [worker.get("docFileId")] + [d.get("fileId") for d in worker.get("docs") or [] if isinstance(d, dict)]
     n = 0
     for p in dict.fromkeys(x for x in paths if x):
-        if put(db, bucket, tenant, p, worker, requests, firm):
+        got = put(db, bucket, tenant, p, worker, requests, firm)
+        if got:
             n += 1
-    return n
+            firm = firm or got.split("/")[1]  # archive/<firm>/<worker>/<kind>/<file>
+    return n, firm
+
+
+def archive_worker(db, bucket, tenant, wid, worker, requests, firm=None):
+    """Every document the worker signed by hand (with its scans) copied into the archive -> how many. Raises
+    NotArchived on the first that cannot be kept."""
+    return _archive_worker(db, bucket, tenant, worker, requests, firm)[0]
+
+
+DELETE_THREADS = 8  # a worker's files deleted at once
+
+
+def _delete(blob):
+    blob.delete()
+    return 1
 
 
 def delete_worker(db, bucket, tenant, wid):
@@ -340,10 +358,11 @@ def delete_worker(db, bucket, tenant, wid):
     snap = ref.get()
     worker = snap.to_dict() if snap.exists else None
     archived = archive_worker(db, bucket, tenant, wid, worker, _signings(db, tenant, wid).get(wid, []))
-    files = 0
-    for blob in bucket.list_blobs(prefix=f"tenants/{tenant}/workers/{wid}/"):
-        blob.delete()
-        files += 1
+    # the files in parallel; a failed delete raises and the record stays (deleted only after every file), so the
+    # Delete worker can be tried again
+    blobs = list(bucket.list_blobs(prefix=f"tenants/{tenant}/workers/{wid}/"))
+    with ThreadPoolExecutor(max_workers=DELETE_THREADS) as pool:
+        files = sum(pool.map(_delete, blobs))
     ref.delete()
     return {"ok": True, "archived": archived, "files": files}
 
@@ -354,7 +373,10 @@ def archive_tenant(db, bucket, tenant):
     t = db.collection("tenants").document(tenant)
     workers = {d.id: d.to_dict() or {} for d in t.collection("workers").stream()}
     by_worker = _signings(db, tenant)
-    n = 0  # the firm's folder is named at its first copy (put → firm_folder): a firm with nothing to keep gets none
+    # the firm's folder is named at its first copy (put → firm_folder) and reused for every later one: a firm with
+    # nothing to keep gets none
+    n, firm = 0, None
     for wid in sorted(set(workers) | set(by_worker)):
-        n += archive_worker(db, bucket, tenant, wid, workers.get(wid), by_worker.get(wid, []))
+        got, firm = _archive_worker(db, bucket, tenant, workers.get(wid), by_worker.get(wid, []), firm)
+        n += got
     return n

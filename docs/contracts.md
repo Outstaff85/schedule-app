@@ -165,7 +165,7 @@ the company name alone) stays as it is, shown in Admin → Archive by its folder
 `docSurname`, `docId` / `passportNo` / `israeliId`), else what the signing kept (its values, a move's personal fields);
 path characters become spaces. A copy is never written over (`if_generation_match=0`).
 
-Where: Delete worker — the manager's (`users_admin` `deleteWorker`) and the supplier's (`supplierDeleteWorker`) — is one server call, `signed_archive.delete_worker`: the archive, then every file under the worker, then the record, nothing deleted when a copy fails (documents plan N1); `files.run` `deleteWorkerDoc` (a person's delete of one document, `manual`) calls `keep` → `signed_archive.put` before the delete — a copy that fails stops it ("The signed document could not
+Where: Delete worker — the manager's (`users_admin` `deleteWorker`) and the supplier's (`supplierDeleteWorker`) — is one server call, `signed_archive.delete_worker`: the archive (the firm's folder looked up once, at the first copy), then every file under the worker (deleted 8 at once; a failed one raises and the record stays), then the record, nothing deleted when a copy fails (documents plan N1); `files.run` `deleteWorkerDoc` (a person's delete of one document, `manual`) calls `keep` → `signed_archive.put` before the delete — a copy that fails stops it ("The signed document could not
 be put in the archive…"); `users_admin` `deleteTenant` first runs `signed_archive.archive_tenant` over every worker,
 signing and move of the firm — a failure stops the whole delete, nothing removed. `archive/` lies outside
 `tenants/<t>/`, so no delete reaches it; nothing is archived or deleted on its own. No browser reads or writes `archive/`
