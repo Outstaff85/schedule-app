@@ -1,16 +1,16 @@
 // The full-screen scanner (docs/scan-plan.md → S9, the owner's template "6 · Camera — selected photo grows",
-// 2026-10-26): the strip of the photos taken, above the bottom bar — each a small picture with how sure the
-// document type model is under it (its %: green when sure, amber below SURE; a spinner while it is being read;
-// the type itself for a page the host kept or typed with no %), a tick once Looks good was tapped on it, and what
-// the host adds under it (`note`: the site's "Not saved" on a page typed Other, the super-admin's model chip).
+// 2026-10-26; the tiles as the owner picked them, 2026-12-18): the strip of the photos taken, above the bottom bar —
+// each a square tile with its type on a band at its foot and a thin line in the model's colour under it (green when
+// sure, amber below SURE; a spinner while it is being read), a tick once Looks good was tapped on it, and what the
+// host adds under it (`note`: the site's "Not saved" on a page typed Other, the super-admin's model chip).
 //
-// A tap on a photo makes it grow in place (about 190×124 for a card, its own shape for a page): its type and % on
-// top — a tap there opens the page large (PageView: the type chips, Looks good) —, a round Edit corners button
-// on its left side (the corner editor; not on a page the host kept: its photo is gone) and a round red Delete
-// on its right side (no question: the Undo snack). A tap on it again, or on another photo, shrinks it. The newest
-// photo is scrolled into view as it comes (unless one is grown), the grown one when it grows.
+// A tap on a photo makes it a larger square: its type at its top left, the model's % at its bottom right, and under
+// it a glass bar — Open (the page large: PageView, the type chips, Looks good), Corners (the corner editor; not on a
+// page the host kept: its photo is gone) and a red Delete (no question: the Undo snack). A tap on it again, or on
+// another photo, shrinks it. The newest photo is scrolled into view as it comes (unless one is grown), the grown one
+// when it grows.
 import * as React from 'react';
-import { IconBorderCorners, IconCheck, IconTrash } from '@tabler/icons-react';
+import { IconBorderCorners, IconCheck, IconFocus2, IconTrash } from '@tabler/icons-react';
 import { cn } from '@/lib/utils';
 import { tr } from '@/lib/i18n';
 import { Spinner } from '@/components/ui/spinner';
@@ -21,31 +21,34 @@ import { kindOf, type UiPage } from './useScanSession';
 /** The model is sure of a type from here (the % in green; amber below). */
 export const SURE = 0.9;
 
-/** A page's type as its chip says it (with the model's % when the type shown is the model's). */
-export function KindChip({ page, className }: { page: UiPage; className?: string }) {
+/** The tiles' sides (owner, 2026-12-18, his picks of six designs): a small photo is a square (design C), the type
+ * written on a dark band at its foot and a thin line under it — green when the model is sure, amber below SURE —; the
+ * photo tapped is a larger square (design F) with its type at its top left, the model's % at its bottom right, and
+ * its buttons on a glass bar under it, never over the picture. The page is drawn whole inside either square. */
+export const THUMB = 76;
+export const THUMB_GROWN = 96;
+
+/** The model's % when the type shown is the model's, else null. */
+function modelPct(page: UiPage): number | null {
   const kind = kindOf(page);
-  if (page.reading && !page.chosen) return <span data-testid="scan-thumb-kind" data-reading className={cn('inline-flex items-center gap-1', className)}><Spinner className="size-3" />{tr('Reading…')}</span>;
-  const pct = kind && kind === page.model && page.conf != null ? ' ' + percent(page.conf) : '';
-  return <span data-testid="scan-thumb-kind" className={className}>{kind ? tr(DOCTYPE_LABELS[kind]) + pct : tr('Unknown type')}</span>;
+  return kind && kind === page.model && page.conf != null ? page.conf : null;
 }
 
-/** A page's shape (width / height): its cut's, else its picture's once loaded, else a card's. */
-function shapeOf(p: UiPage, loaded: Record<string, number>): number {
-  const pg = p.shot?.page;
-  if (pg && pg.width && pg.height) return pg.width / pg.height;
-  return loaded[p.id] || 1.5;
-}
-
-const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
-
-/** The line under a small photo: the model's %, or the type, or a spinner while it is read. */
-function Under({ page }: { page: UiPage }) {
-  const kind = kindOf(page);
-  if (page.reading && !page.chosen) return <span data-testid="scan-thumb-pct" data-reading className="grid h-4 place-items-center"><Spinner className="size-3" /></span>;
-  if (kind && kind === page.model && page.conf != null) {
-    return <span data-testid="scan-thumb-pct" className={cn('h-4 font-mono text-[11px] leading-4', page.conf >= SURE ? 'text-ok' : 'text-warn')}>{percent(page.conf)}</span>;
-  }
-  return <span data-testid="scan-thumb-pct" className="h-4 max-w-full truncate text-[10px] leading-4 text-ink-2">{kind ? tr(DOCTYPE_LABELS[kind]) : '?'}</span>;
+/** A small photo's foot (design C): its type on a dark band — a spinner while it is read —, and a 3px line under it
+ * in the model's colour (green sure, amber below SURE; none without the model's %). The % itself is the line's
+ * label (scan-thumb-pct: its aria-label and data-pct). */
+function Foot({ page }: { page: UiPage }) {
+  const kind = kindOf(page), pct = modelPct(page);
+  const reading = page.reading && !page.chosen;
+  return (
+    <>
+      <span data-testid="scan-thumb-type" className="absolute inset-x-0 bottom-0 grid h-[22px] place-items-center bg-background/90 px-1 pb-[3px] text-[11px] font-semibold leading-none text-ink">
+        {reading ? <Spinner data-reading className="size-3" /> : <span className="max-w-full truncate">{kind ? tr(DOCTYPE_LABELS[kind]) : tr('Unknown type')}</span>}
+      </span>
+      {!reading && pct != null &&
+        <span data-testid="scan-thumb-pct" data-pct={percent(pct)} aria-label={percent(pct)} className={cn('absolute inset-x-0 bottom-0 h-[3px]', pct >= SURE ? 'bg-ok' : 'bg-warn')} />}
+    </>
+  );
 }
 
 export function Thumbs({ pages, selected, onSelect, onOpen, onFix, onDelete, note, locked }: {
@@ -62,7 +65,6 @@ export function Thumbs({ pages, selected, onSelect, onOpen, onFix, onDelete, not
   locked?: boolean;
 }) {
   const strip = React.useRef<HTMLDivElement>(null);
-  const [loaded, setLoaded] = React.useState<Record<string, number>>({});
   const last = pages.length ? pages[pages.length - 1].id : '';
   React.useEffect(() => {
     const el = strip.current;
@@ -76,47 +78,51 @@ export function Thumbs({ pages, selected, onSelect, onOpen, onFix, onDelete, not
   return (
     <div ref={strip} data-testid="scan-thumbs" className="flex items-end gap-2.5 overflow-x-auto px-4 pb-2.5 pt-3 [scrollbar-width:none]">
       {pages.map((p, i) => {
-        const grown = selected === p.id, shape = shapeOf(p, loaded);
-        const w = grown ? clamp(124 * shape, 150, 190) : clamp(44 * shape, 32, 66), h = grown ? 124 : 44;
+        const grown = selected === p.id, side = grown ? THUMB_GROWN : THUMB, pct = modelPct(p), kind = kindOf(p);
+        const reading = p.reading && !p.chosen;
         const toggle = () => { if (!locked) onSelect(grown ? null : p.id); };
+        const act = (fn: (id: string) => void) => (e: React.MouseEvent) => { e.stopPropagation(); if (!locked) fn(p.id); };
         return (
           <div key={p.id} role="button" tabIndex={0} data-testid="scan-thumb" data-id={p.id} data-looked={p.looked || undefined}
-            data-kind={!p.reading || p.chosen ? kindOf(p) || undefined : undefined} data-kept={p.kept || undefined} data-selected={grown || undefined}
+            data-kind={!p.reading || p.chosen ? kind || undefined : undefined} data-kept={p.kept || undefined} data-selected={grown || undefined}
             aria-label={tr('Page {n}', { n: i + 1 })} aria-pressed={grown}
             onClick={toggle}
             onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); } }}
-            className="grid shrink-0 cursor-pointer justify-items-center gap-1 outline-none">
+            className="grid shrink-0 cursor-pointer justify-items-start gap-2 outline-none">
             <span className={cn('relative grid place-items-center overflow-hidden rounded-[var(--radius-md)] border border-white/15 bg-sheet shadow-[var(--shadow-glass)] transition-[width,height] duration-200',
-              grown && 'outline outline-2 outline-offset-2 outline-[var(--cyan-text)]')} style={{ width: w, height: h }}>
+              grown && 'outline outline-2 outline-offset-2 outline-[var(--cyan-text)]')} style={{ width: side, height: side }}>
               {p.src
-                ? <img src={p.src} alt="" draggable={false} className="size-full object-contain"
-                    onLoad={e => { const im = e.currentTarget; if (im.naturalWidth && im.naturalHeight && !p.shot) setLoaded(m => ({ ...m, [p.id]: im.naturalWidth / im.naturalHeight })); }} />
+                ? <img src={p.src} alt="" draggable={false} className={cn('size-full object-contain', !grown && 'pb-[22px]')} />
                 : <Spinner className="size-4" />}
-              {p.looked && !grown && <span data-testid="scan-thumb-looked" className="absolute right-0.5 top-0.5 grid size-4 place-items-center rounded-full bg-ok text-[var(--tick-mark)]"><IconCheck className="size-3" stroke={3} /></span>}
-              {grown && (
-                <>
-                  <button type="button" data-testid="scan-thumb-open" aria-label={tr('Open the page')}
-                    onClick={e => { e.stopPropagation(); if (!locked) onOpen(p.id); }}
-                    className={cn('absolute inset-x-0 top-1.5 mx-auto w-max max-w-[calc(100%-12px)] truncate rounded-[var(--radius-sm)] bg-background/85 px-2 py-0.5 font-mono text-[11px]',
-                      kindOf(p) && kindOf(p) === p.model && p.conf != null && p.conf < SURE ? 'text-warn' : 'text-ok')}>
-                    <KindChip page={p} />
-                  </button>
-                  {!p.kept && (
-                    <button type="button" data-testid="scan-thumb-fix" aria-label={tr('Fix corners')}
-                      onClick={e => { e.stopPropagation(); if (!locked) onFix(p.id); }}
-                      className="absolute left-1.5 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-white/35 bg-background/80 text-ink">
-                      <IconBorderCorners className="size-5" />
-                    </button>
-                  )}
-                  <button type="button" data-testid="scan-thumb-delete" aria-label={tr('Delete')}
-                    onClick={e => { e.stopPropagation(); if (!locked) onDelete(p.id); }}
-                    className="absolute right-1.5 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full bg-bad/85 text-ink">
-                    <IconTrash className="size-5" />
-                  </button>
-                </>
-              )}
+              {p.looked && <span data-testid="scan-thumb-looked" className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-ok text-[var(--tick-mark)]"><IconCheck className="size-3" stroke={3} /></span>}
+              {grown
+                ? <>
+                    <span data-testid="scan-thumb-kind" className="absolute left-1 top-1 max-w-[calc(100%-8px)] truncate rounded-[var(--radius-sm)] bg-background/90 px-1.5 py-0.5 text-[11px] font-semibold text-ink">
+                      {reading ? tr('Reading…') : kind ? tr(DOCTYPE_LABELS[kind]) : tr('Unknown type')}
+                    </span>
+                    {!reading && pct != null &&
+                      <span data-testid="scan-thumb-pct" data-pct={percent(pct)} className={cn('absolute bottom-1 right-1 rounded-[var(--radius-sm)] bg-background/90 px-1.5 py-0.5 font-mono text-[11px]', pct >= SURE ? 'text-ok' : 'text-warn')}>{percent(pct)}</span>}
+                  </>
+                : <Foot page={p} />}
             </span>
-            {!grown && <Under page={p} />}
+            {grown && (
+              <span data-testid="scan-thumb-bar" className="flex gap-1.5 rounded-[var(--radius-lg)] border border-[var(--glass-edge)] bg-[var(--glass-menu)] p-1 backdrop-blur-md">
+                <button type="button" data-testid="scan-thumb-open" onClick={act(onOpen)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--glass-edge)] bg-[var(--glass)] px-2.5 text-[13px] font-semibold text-ink">
+                  <IconFocus2 className="size-[18px]" />{tr('Open')}
+                </button>
+                {!p.kept && (
+                  <button type="button" data-testid="scan-thumb-fix" aria-label={tr('Fix corners')} onClick={act(onFix)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--glass-edge)] bg-[var(--glass)] px-2.5 text-[13px] font-semibold text-ink">
+                    <IconBorderCorners className="size-[18px]" />{tr('Corners')}
+                  </button>
+                )}
+                <button type="button" data-testid="scan-thumb-delete" aria-label={tr('Delete')} onClick={act(onDelete)}
+                  className="grid size-9 place-items-center rounded-[var(--radius-md)] border border-[var(--glass-edge)] bg-bad/25 text-[var(--red-soft)]">
+                  <IconTrash className="size-[18px]" />
+                </button>
+              </span>
+            )}
             {note && note(p)}
           </div>
         );

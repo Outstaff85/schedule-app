@@ -1523,6 +1523,7 @@
   "A contract for this worker only": "חוזה לעובד זה בלבד",
   "The firm's contracts, filled with each worker's data and signed with Form 101": "חוזי החברה, ממולאים בפרטי כל עובד ונחתמים יחד עם טופס 101",
   "Fix corners": "תיקון פינות",
+  "Corners": "פינות",
   "Preparing the document…": "מכין את המסמך…",
   "Signing date: {0}": "תאריך החתימה: {0}",
   "Scroll to the end of both documents to sign": "גללו עד סוף שני המסמכים כדי לחתום",
