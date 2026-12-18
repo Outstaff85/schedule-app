@@ -2959,8 +2959,14 @@ let fsSeen = 0;
   await p.waitForSelector('[data-testid="card-sign"]');
   await p.click('[data-testid="card-sign"]');
   await p.waitForSelector('[data-testid="sign-window"][data-state="ready"]', {timeout: 30000});
+  const personCalls = [];
+  const personSeen = r => { if (/sign_documents$/.test(r.url()) && r.method() === 'POST') { try { personCalls.push(JSON.parse(r.postData() || '{}').action); } catch { /* not JSON */ } } };
+  p.on('request', personSeen);
   await p.click('[data-testid="sign-person"]');
   ok(await waitFor(p, () => [...document.querySelectorAll('[data-testid="sign-window"] [data-testid="pdf-doc"]')].filter(d => Number(d.dataset.pages) > 0).length === 2, 40000), 'signing in person: both documents in the window');
+  p.off('request', personSeen);
+  // the send answers both documents (perf review signing-contracts-6): no `view` call after it
+  ok(personCalls.includes('send') && !personCalls.includes('view'), 'signing in person: the documents come with the send, no view calls ' + JSON.stringify(personCalls));
   await p.evaluate(() => document.querySelector('[data-testid="sign-window"] [data-testid="pdf-end"]').scrollIntoView());
   await p.waitForSelector('[data-testid="sign-window"] [data-testid="sign-button"]', {timeout: 10000});
   const sgPad2 = await p.$('[data-testid="sign-window"] [data-testid="sign-documents"] canvas:not([data-page])');

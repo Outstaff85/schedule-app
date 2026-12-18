@@ -1103,3 +1103,61 @@ def test_the_manager_list_reads_its_newest_rows_the_signed_fields_and_the_defaul
     assert hr_rows and all(db.data[("tenants", "t1", "signRequests", r)]["hrId"] == HR_OWN["uid"] for r in hr_rows)
     db.missing_index = test_contracts.MissingIndex
     assert [r["id"] for r in signing.run(db, bucket, HR_OWN, {"action": "list"}, build101)["requests"]] == hr_rows
+
+
+def test_the_signature_s_gate_reads_each_page_once_and_never_asks_exists(monkeypatch):
+    """perf review signing-contracts-4: `sign` reads the pages it freezes once (no exists() first) and builds both
+    documents from those same bytes; the pages are read at once."""
+    import test_contracts
+    db, bucket, t = _setup()
+    rid = _send(db, bucket, OWNER, t)["id"]
+    downloads = {}
+    real = test_contracts.Blob.download_as_bytes
+
+    def counted(self):
+        downloads[self.path] = downloads.get(self.path, 0) + 1
+        return real(self)
+    monkeypatch.setattr(test_contracts.Blob, "download_as_bytes", counted)
+    asked = []
+    real_exists = test_contracts.Blob.exists
+    monkeypatch.setattr(test_contracts.Blob, "exists", lambda self: asked.append(self.path) or real_exists(self))
+    assert signing.run_worker(db, bucket, {"action": "sign", "token": "tok-avi", "signaturePng": base64.b64encode(PNG).decode()},
+                              build101, finder=finder(db))["ok"]
+    pages = [p["fileId"] for p in db.data[("tenants", "t1", "workers", "w1")].get("scanPages") or []]
+    assert pages and all(downloads.get(p) == 1 for p in pages), downloads
+    assert not [p for p in asked if p in pages or "/contracts/" in p], asked   # the pages and the template: no exists()
+    assert db.data[("tenants", "t1", "signRequests", rid)]["status"] == "signing"
+
+
+def test_the_gate_builds_both_documents_at_once_and_reports_form_101_first(monkeypatch):
+    """perf review signing-contracts-5: not_ready builds Form 101 and the contract at once; a refusal of both is told
+    as Form 101's, as when they were built one after the other."""
+    import threading
+    both = threading.Barrier(2, timeout=5)
+
+    def at_once(req, which, *a, **k):
+        both.wait()   # only passes when the other document is being built at the same time
+        return b"%PDF", which
+    monkeypatch.setattr(signing, "_pdf", at_once)
+    keep = {}
+    assert signing.not_ready({}, {}, None, build101, keep=keep) is None and keep == {"form101": (b"%PDF", "form101"), "contract": (b"%PDF", "contract")}
+
+    def refuse(req, which, *a, **k):
+        raise ValueError(which)
+    monkeypatch.setattr(signing, "_pdf", refuse)
+    assert signing.not_ready({}, {}, None, build101) == signing.E_PAGE_DAMAGED
+
+
+def test_an_in_person_send_answers_both_documents(monkeypatch):
+    """perf review signing-contracts-6: a send signed here (way person, with the language it is viewed in) answers both
+    documents as `view` builds them; a send to the worker's page answers none."""
+    db, bucket, t = _setup()
+    remote = _send(db, bucket, OWNER, t, lang="he")
+    assert remote["ok"] and "views" not in remote
+    sent = _send(db, bucket, OWNER, t, way="person", lang="he", signDate="01/09/2026")
+    assert [v["which"] for v in sent["views"]] == ["form101", "contract"]
+    for v in sent["views"]:
+        seen = signing.run(db, bucket, OWNER, {"action": "view", "id": sent["id"], "which": v["which"], "lang": "he"}, build101)
+        got = lambda b64: "".join(pg.get_text() for pg in pymupdf.open(stream=base64.b64decode(b64)))
+        assert got(v["pdfBase64"]) == got(seen["pdfBase64"]) and v["name"] == seen["name"]
+        assert v["signDate"] == seen["signDate"] == "01/09/2026" and v["dateFixed"] is True and v["signed"] is False
