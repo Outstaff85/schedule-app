@@ -37,6 +37,7 @@ def _refuse(*_a, **_k):
 @pytest.mark.parametrize("name", HANDLERS)
 def test_an_unexpected_error_is_answered_with_an_id_never_its_own_text(functions_main, monkeypatch, caplog, name):
     monkeypatch.setattr(functions_main.gate, "claims_of", _boom)
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", _boom)  # scan_feedback's own gate
     monkeypatch.setattr(functions_main, "_init_app", lambda: None)
     import firebase_admin.firestore
     monkeypatch.setattr(firebase_admin.firestore, "client", _boom)   # sign_documents reaches Firestore before the gate
@@ -53,6 +54,7 @@ def test_an_unexpected_error_is_answered_with_an_id_never_its_own_text(functions
 
 def test_each_error_gets_its_own_id(functions_main, monkeypatch):
     monkeypatch.setattr(functions_main.gate, "claims_of", _boom)
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", _boom)  # scan_feedback's own gate
     ids = {call(functions_main.worker_docs, json.dumps({"action": "bundle"}))[1]["errorId"] for _ in range(3)}
     assert len(ids) == 3
 
@@ -61,6 +63,7 @@ def test_each_error_gets_its_own_id(functions_main, monkeypatch):
 def test_an_expected_refusal_keeps_its_own_text(functions_main, monkeypatch, name):
     monkeypatch.setattr(functions_main, "_init_app", lambda: None)
     monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: (0, None, {"role": "tenant_admin", "tenantId": "t1"}))
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", functions_main.gate.claims_of)  # scan_feedback's gate: the same answer
     import firebase_admin.firestore
     monkeypatch.setattr(firebase_admin.firestore, "client", lambda: None)
     monkeypatch.setattr(functions_main, "_model_bucket", lambda storage: None)
@@ -84,6 +87,7 @@ def test_a_body_over_the_limit_is_refused_before_it_is_read(functions_main, monk
     monkeypatch.setattr(flask.Request, "get_json", lambda self, *a, **k: read.append(1) or {})
     monkeypatch.setattr(flask.Request, "get_data", lambda self, *a, **k: read.append(1) or b"")
     monkeypatch.setattr(functions_main.gate, "claims_of", _boom)
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", _boom)  # scan_feedback's own gate
     big = str(functions_main.SCAN_MAX_BODY + 1)
     status, body = call(functions_main.scan_feedback, b'{"action":"document"}', {"CONTENT_LENGTH": big})
     assert (status, body) == (413, {"error": functions_main.E_BODY_TOO_BIG}) and read == []
@@ -92,6 +96,7 @@ def test_a_body_over_the_limit_is_refused_before_it_is_read(functions_main, monk
 def test_a_body_at_the_limit_is_read(functions_main, monkeypatch):
     seen = []
     monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: seen.append(1) or (401, "no token", None))
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", functions_main.gate.claims_of)  # scan_feedback's gate: the same answer
     status, _ = call(functions_main.scan_feedback, b'{"action":"document"}')
     assert status == 401 and seen == [1]
 
@@ -109,6 +114,7 @@ def test_a_chunked_body_is_never_read_past_the_limit(functions_main, monkeypatch
         return data
     monkeypatch.setattr(flask.Request, "get_data", spy)
     monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: (401, "no token", None))
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", functions_main.gate.claims_of)  # scan_feedback's gate: the same answer
     body = b'{"action":"document","pages":["' + b"x" * 10_000 + b'"]}'
     status, _ = call(functions_main.scan_feedback, body, chunked=True)
     assert status in (401, 413) and got and all(n <= 100 for n in got)
@@ -132,6 +138,7 @@ def test_the_budget_is_held_while_a_call_runs_and_given_back_after_its_answer(fu
     seen = []
     monkeypatch.setattr(functions_main, "_budget_used", 0)
     monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: seen.append(functions_main._budget_used) or (401, "no token", None))
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", functions_main.gate.claims_of)  # scan_feedback's gate: the same answer
     body = b'{"action":"document"}'
     status, _ = call(functions_main.scan_feedback, body)
     assert status == 401 and seen == [functions_main.BODY_FACTOR * len(body)] and functions_main._budget_used == 0
@@ -140,6 +147,7 @@ def test_the_budget_is_held_while_a_call_runs_and_given_back_after_its_answer(fu
 def test_the_budget_is_given_back_after_an_exception(functions_main, monkeypatch):
     monkeypatch.setattr(functions_main, "_budget_used", 0)
     monkeypatch.setattr(functions_main.gate, "claims_of", _boom)
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", _boom)  # scan_feedback's own gate
     assert call(functions_main.scan_feedback, b'{"action":"document"}')[0] == 500
     assert functions_main._budget_used == 0
 
@@ -148,6 +156,7 @@ def test_a_chunked_body_reserves_the_whole_limit(functions_main, monkeypatch):
     seen = []
     monkeypatch.setattr(functions_main, "_budget_used", 0)
     monkeypatch.setattr(functions_main.gate, "claims_of", lambda *_a: seen.append(functions_main._budget_used) or (401, "no token", None))
+    monkeypatch.setattr(functions_main.gate, "scan_claims_of", functions_main.gate.claims_of)  # scan_feedback's gate: the same answer
     call(functions_main.scan_feedback, b'{"action":"document"}', chunked=True)
     assert seen == [functions_main.BODY_FACTOR * functions_main.SCAN_MAX_BODY] and functions_main._budget_used == 0
 

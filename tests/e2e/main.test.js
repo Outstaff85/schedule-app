@@ -4803,7 +4803,8 @@ let fsSeen = 0;
   ok(await waitFor(p, () => document.querySelectorAll('#adminRoot [data-testid="payable-row"]').length === 2, 20000), 'boss: summary rendered');
   const sum = await p.evaluate(() => [...document.querySelectorAll('#adminRoot [data-testid="payable-row"]')].map(r => r.innerText.replace(/\s+/g, ' ')).join(' | '));
   ok(/Firm Two Hours \(this week\): 2\.0h ₪200/.test(sum), 'summary: Firm Two pays 2h × its own client rate 100 = ₪200 ' + sum);
-  ok(await p.evaluate(() => clients.length === 2 && clients[0].id === 'c1'), 'summary: the loaded firm\'s clients are back');
+  const cBack = await p.evaluate(() => clients.map(c => c.id));
+  ok(cBack.length === 2 && cBack[0] === 'c1', 'summary: the loaded firm\'s clients are back ' + JSON.stringify(cBack));
   // From another firm, as a super-admin (owner, 2026-10-26): the worker is picked from a list — the other firms' workers
   // with an ID / passport, a search on top (name or ID), five in view at a time — and fills the number sent.
   await fetch(FN_URL + '/transferSetup', {method: 'POST'});
