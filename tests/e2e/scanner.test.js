@@ -401,33 +401,34 @@ const READS = {
     && fr.width && fr.width.ideal === 1280 && fr.height && fr.height.ideal === 720,
     'site: the camera is asked for the back camera at 1280×720 and 30 frames a second (no 60, no 1920×1080) ' + JSON.stringify(asked));
 
-  // The strip (owner's picks, 2026-12-18): each photo a square with its type on it and the model's % as its line's
-  // colour; a tap makes it a larger square, its type and % on it, and Open / Corners / Delete on a bar under it
+  // The strip (owner's pick, 2026-12-18: design C before and after a tap): each photo a square with its type and the
+  // model's % on a band at its foot; a tap makes it larger, the same band, and Open / Fix corners / Delete in a column beside it
   const doneBefore = await p.evaluate(() => T.rect('[data-testid="scan-done"]'));
-  const small = await p.evaluate(() => T.all('[data-testid="scan-thumb-pct"]').map(e => e.dataset.pct).join());
-  // owner, 2026-12-18: a square tile, its type written on it (not only once it is tapped)
-  const tiles = await p.evaluate(() => T.all('[data-testid="scan-thumb"]').map(e => { const b = e.firstElementChild.getBoundingClientRect();
-    return Math.round(b.width) + 'x' + Math.round(b.height) + ':' + ((e.querySelector('[data-testid="scan-thumb-type"]') || {}).textContent || ''); }).join());
+  const small = await p.evaluate(() => T.all('[data-testid="scan-thumb-pct"]').map(e => e.offsetWidth > 0 && e.textContent === e.dataset.pct ? e.textContent : 'hidden').join());
+  // owner, 2026-12-18: a square tile, its type and % written on it (not only once it is tapped)
+  const tiles = await p.evaluate(() => T.all('[data-testid="scan-thumb"]').map(e => { const b = e.querySelector('[data-testid="scan-thumb-pic"]').getBoundingClientRect();
+    return Math.round(b.width) + 'x' + Math.round(b.height) + ':' + ((e.querySelector('[data-testid="scan-thumb-kind"]') || {}).textContent || ''); }).join());
   await p.locator('[data-testid="scan-thumb"]').first().tap();
   const grown = await p.evaluate(async () => {
     const t = T.q('[data-testid="scan-thumb"]'), r = {selected: await T.until(() => t.dataset.selected === 'true', 3000)};
     // it grows: wait for its full height and its type on top (a miss fails the check below with the size read)
-    await T.until(() => Math.round(t.firstElementChild.getBoundingClientRect().height) === 96 && !!t.querySelector('[data-testid="scan-thumb-open"]')
-      && T.all('[data-testid="scan-thumb"]:not([data-selected])').every(e => Math.round(e.firstElementChild.getBoundingClientRect().height) === 76), 3000);
-    const pic = t.firstElementChild.getBoundingClientRect(), box = s => t.querySelector(s) && t.querySelector(s).getBoundingClientRect();
+    const picOf = e => e.querySelector('[data-testid="scan-thumb-pic"]').getBoundingClientRect();
+    await T.until(() => Math.round(picOf(t).height) === 170 && !!t.querySelector('[data-testid="scan-thumb-open"]')
+      && T.all('[data-testid="scan-thumb"]:not([data-selected])').every(e => Math.round(picOf(e).height) === 76), 3000);
+    const pic = picOf(t), box = s => t.querySelector(s) && t.querySelector(s).getBoundingClientRect();
     const fix = box('[data-testid="scan-thumb-fix"]'), del = box('[data-testid="scan-thumb-delete"]'), top = box('[data-testid="scan-thumb-open"]');
     r.size = Math.round(pic.width) + 'x' + Math.round(pic.height);
     r.kind = (t.querySelector('[data-testid="scan-thumb-kind"]') || {}).textContent;
     r.pct = (t.querySelector('[data-testid="scan-thumb-pct"]') || {}).textContent;
-    // the buttons on a bar under the picture, never over it: Open, Corners, Delete, each 36px tall
-    r.under = !!fix && !!del && !!top && [top, fix, del].every(x => x.top >= pic.bottom && Math.round(x.height) === 36) && top.left < fix.left && fix.left < del.left;
-    r.others = T.all('[data-testid="scan-thumb"]:not([data-selected])').map(e => Math.round(e.firstElementChild.getBoundingClientRect().height)).join();
+    // the buttons in a column beside the picture, never over it: Open, Fix corners, Delete, each 40px
+    r.beside = !!fix && !!del && !!top && [top, fix, del].every(x => x.left >= pic.right && x.top >= pic.top && x.bottom <= pic.bottom && Math.round(x.height) === 40) && top.top < fix.top && fix.top < del.top;
+    r.others = T.all('[data-testid="scan-thumb"]:not([data-selected])').map(e => Math.round(picOf(e).height)).join();
     return r;
   });
   await p.screenshot({path: SP + '/scanner-site-grown.png'});
-  ok(/^\d+%,\d+%$/.test(small) && grown.selected && grown.size === '96x96' && grown.kind === 'ID card' && grown.pct === '97%' && grown.under && grown.others === '76'
+  ok(/^\d+%,\d+%$/.test(small) && grown.selected && grown.size === '150x170' && grown.kind === 'ID card' && grown.pct === '97%' && grown.beside && grown.others === '76'
     && /^76x76:ID card( back)?,76x76:\S/.test(tiles),
-    'site, the strip: each photo a 76×76 square with its type written on it and the model\'s % as its line; a tap makes it a 96×96 square, its type and % on it, Open / Corners / Delete on a bar under it ' + JSON.stringify({small, tiles, grown}));
+    'site, the strip: each photo a 76×76 square with its type and the model\'s % on its band; a tap makes it 150×170, the same band, Open / Fix corners / Delete in a column beside it ' + JSON.stringify({small, tiles, grown}));
   // Screen 2: its type tapped opens the page large — its type chips (the model's answer marked with its %), Fix
   // corners, Delete, Looks good; Done in the same place before and after
   await p.locator('[data-testid="scan-thumb-open"]').tap();
