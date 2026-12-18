@@ -176,8 +176,8 @@ function fetchAdminUsers(){
     .finally(()=>{ __usersFetch=null; });
   return __usersFetch;
 }
-// The firm's logins (listUsers returns more for a super-admin: this firm's
-// only), cached; then what shows them is drawn again.
+// The firm's logins (listUsers is scoped to the viewed firm on the server;
+// filtered by it again here), cached; then what shows them is drawn again.
 export function prefetchAdminUsers(){
   const tenantId=activeTenantIdForAdmin();
   return fetchAdminUsers().then((json?: any)=>{
