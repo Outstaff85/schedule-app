@@ -59,7 +59,6 @@ export interface SWorker extends PayWorker {
   supplierRate?: number | null;
   supplierDayRate?: number | null;
   createdAt?: string;
-  avatarB64?: string;
 }
 export interface SClient extends PayClient { name: string; object?: string }
 export interface SPunch extends Punch { id?: string; workerId: string; workerName?: string; clientId?: string; site?: string; date?: string }
@@ -91,17 +90,23 @@ export const queryClient = new QueryClient({ defaultOptions: { queries: { retry:
 export const DATA_KEY = ['supplier', 'data'] as const;
 export const SENT_KEY = ['supplier', 'sentHours'] as const;
 
+/** The sites of its workers (loadSchedule) and those its punches name (loadPunchLog: a worker since moved), each once. */
+export function mergeClients(a: SClient[], b: SClient[]): SClient[] {
+  const seen = new Set(a.map(c => c.id));
+  return [...a, ...b.filter(c => c && !seen.has(c.id) && (seen.add(c.id), true))];
+}
+
 async function loadData(): Promise<SupplierData> {
   const [sch, pl] = await Promise.all([
     supplierCall<Partial<SupplierData> & { entries?: never }>({ action: 'loadSchedule' }),
-    supplierCall<{ entries?: SPunch[] }>({ action: 'loadPunchLog' }),
+    supplierCall<{ entries?: SPunch[]; clients?: SClient[] }>({ action: 'loadPunchLog' }),
   ]);
   if (sch.error) throw new Error(sch.error);
   // a failed punch log is an error (the Retry state), never "no punches": ₪0 pay and false No punch alerts
   if (pl.error) throw new Error(pl.error);
   return {
     workers: sch.workers || [],
-    clients: sch.clients || [],
+    clients: mergeClients(sch.clients || [], pl.clients || []),
     punches: pl.entries || [],
     showPay: sch.showPay === true,
     commission: Array.isArray(sch.commission) ? sch.commission : [],

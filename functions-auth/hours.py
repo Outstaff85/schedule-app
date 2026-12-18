@@ -44,9 +44,12 @@ Actions (body.action):
 """
 
 import base64
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from google.api_core.exceptions import FailedPrecondition
 from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 from google.cloud.firestore_v1.field_path import FieldPath
@@ -112,8 +115,9 @@ def _is_manager(caller):
     return role in ("tenant_admin", "superadmin") or (role == "staff" and "accounting" in (caller.get("rights") or set()))
 
 
-def _scope_workers(t_ref, kind, owner, own):
-    """{workerId: worker dict} of the scope."""
+def _scope_workers(t_ref, kind, owner, own, fields=("name",)):
+    """{workerId: worker dict} of the scope, each with only `fields` (the scope's filter is the query's, never a
+    field read back)."""
     col = t_ref.collection("workers")
     if kind == "client":
         q = col.where(filter=FieldFilter("clientIds", "array_contains", owner))
@@ -123,11 +127,82 @@ def _scope_workers(t_ref, kind, owner, own):
         q = col.where(filter=FieldFilter("hrId", "==", owner))
     else:
         q = col
-    return {w.id: (w.to_dict() or {}) for w in q.stream()}
+    return {w.id: (w.to_dict() or {}) for w in q.select(list(fields)).stream()}
 
 
-def _scope_punches(t_ref, kind, owner, own, ids, start, nxt):
-    lo, hi = start - timedelta(days=1), nxt + timedelta(days=1)
+# What a load reads of a punch: the fields handed out, its time and its worker's name (a worker since moved).
+_PUNCH_READ = list(PUNCH_FIELDS) + ["ts", "workerName"]
+# Above this many workers named by one approve, a client's check reads the site's month once (its workers' ids only)
+# instead of one query per worker.
+CLIENT_CHECK_MAX = 10
+
+
+def _window(start, nxt):
+    """The month's punches with a day of margin each side (the device's time zone), as the load reads them."""
+    return start - timedelta(days=1), nxt + timedelta(days=1)
+
+
+def _ok_id(v):
+    """A worker id that can name a document (never '', '/', '.', '..' or '__…__'), at most 100 characters."""
+    v = str(v)
+    return bool(v) and "/" not in v and v not in (".", "..") and not (v.startswith("__") and v.endswith("__")) and len(v) <= 100
+
+
+def _site_workers(t_ref, owner, start, nxt):
+    """The ids of the workers with a punch at the client's site in the month's window (ids only)."""
+    lo, hi = _window(start, nxt)
+    q = (t_ref.collection("punches").where(filter=FieldFilter("clientId", "==", owner))
+         .where(filter=FieldFilter("ts", ">=", lo)).where(filter=FieldFilter("ts", "<", hi)).select(["workerId"]))
+    return {str((p.to_dict() or {}).get("workerId") or "") for p in q.stream()}
+
+
+def _worked_at(t_ref, owner, wid, start, nxt):
+    """Whether the worker has a punch at the client's site in the month's window: one punch read (the (clientId,
+    workerId, ts) index), or — while that index builds — the worker's own window (the (workerId, ts) index), its
+    sites checked here."""
+    lo, hi = _window(start, nxt)
+    col = t_ref.collection("punches")
+    rng = [FieldFilter("ts", ">=", lo), FieldFilter("ts", "<", hi)]
+    q = col.where(filter=FieldFilter("clientId", "==", owner)).where(filter=FieldFilter("workerId", "==", wid))
+    for f in rng:
+        q = q.where(filter=f)
+    try:
+        return bool(list(q.select(["workerId"]).limit(1).stream()))
+    except FailedPrecondition:
+        logging.warning("hours: the punches (clientId, workerId, ts) index is missing; checking the worker's punches")
+        q = col.where(filter=FieldFilter("workerId", "==", wid))
+        for f in rng:
+            q = q.where(filter=f)
+        return any((p.to_dict() or {}).get("clientId") == owner for p in q.select(["clientId"]).stream())
+
+
+def _allowed(db, t_ref, kind, owner, own, wids, start, nxt, pool):
+    """Which of the named workers the scope may review — the same workers its load lists: a client's are the ones
+    with punches at its site in the month's window (never any worker id the page sends), a supplier's its own
+    (supplierId), an own-workers HR's its own (hrId), an all-workers HR's any worker of the firm. Only the named
+    workers are read, never the whole scope."""
+    wids = sorted({str(w) for w in wids if _ok_id(w)})
+    if not wids:
+        return set()
+    if kind == "client":
+        if len(wids) > CLIENT_CHECK_MAX:
+            return set(wids) & _site_workers(t_ref, owner, start, nxt)
+        return {w for w, ok in zip(wids, pool.map(lambda w: _worked_at(t_ref, owner, w, start, nxt), wids)) if ok}
+    field = "supplierId" if kind == "supplier" else "hrId"
+    col = t_ref.collection("workers")
+    out = set()
+    for snap in db.get_all([col.document(w) for w in wids], field_paths=[field]):
+        if not snap.exists:
+            continue
+        if kind == "hr" and not own:
+            out.add(snap.id)
+        elif (snap.to_dict() or {}).get(field) == owner:
+            out.add(snap.id)
+    return out
+
+
+def _scope_punches(t_ref, kind, owner, own, ids, start, nxt, pool=None):
+    lo, hi = _window(start, nxt)
     col = t_ref.collection("punches")
     rng = [FieldFilter("ts", ">=", lo), FieldFilter("ts", "<", hi)]
     queries = []
@@ -141,12 +216,13 @@ def _scope_punches(t_ref, kind, owner, own, ids, start, nxt):
         ids = sorted(ids)
         for i in range(0, len(ids), 30):  # 'in' takes up to 30 values
             queries.append([FieldFilter("workerId", "in", ids[i:i + 30])] + rng)
-    out = []
-    for flt in queries:
+
+    def run(flt):
         q = col
         for f in flt:
             q = q.where(filter=f)
-        for p in q.stream():
+        got = []
+        for p in q.select(_PUNCH_READ).stream():
             d = p.to_dict() or {}
             ts = d.get("ts")
             if not hasattr(ts, "isoformat"):
@@ -155,16 +231,46 @@ def _scope_punches(t_ref, kind, owner, own, ids, start, nxt):
             e.setdefault("id", p.id)
             e["ts"] = ts.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
             e["_name"] = d.get("workerName")
-            out.append(e)
-    return out
+            got.append(e)
+        return got
+
+    # A supplier's chunks of 30 run at once; their punches come in the chunks' order, as one after another would.
+    parts = pool.map(run, queries) if pool is not None and len(queries) > 1 else map(run, queries)
+    return [e for got in parts for e in got]
+
+
+_NAME_FIELDS = ["fullName", "username", "name", "object"]
+
+
+def _owner_ref(db, t_ref, kind, owner):
+    if kind == "hr":
+        return db.collection("users").document(owner)
+    return t_ref.collection("clients" if kind == "client" else "suppliers").document(owner)
+
+
+def _owner_of(snap, kind):
+    """(name, object, exists) of the scope's owner document: a client or supplier's name and object, an HR login's
+    name."""
+    d = (snap.to_dict() or {}) if snap.exists else {}
+    if kind == "hr":
+        return _clip(d.get("fullName") or d.get("username") or "", 80), None, snap.exists
+    return _clip(d.get("name") or "", 80), (d.get("object") or None), snap.exists
 
 
 def _owner_name(db, t_ref, kind, owner):
-    if kind == "hr":
-        return _caller_name(db, owner)
-    doc = t_ref.collection("clients" if kind == "client" else "suppliers").document(owner).get()
-    d = (doc.to_dict() or {}) if doc.exists else {}
-    return _clip(d.get("name") or "", 80), (d.get("object") or None)
+    """(name, object, exists) of the scope's owner — one read."""
+    return _owner_of(_owner_ref(db, t_ref, kind, owner).get(), kind)
+
+
+def _names(db, t_ref, kind, owner, uid):
+    """(the caller's name, the owner's name) in one batched read (an HR's owner is the caller itself)."""
+    u_ref, o_ref = db.collection("users").document(str(uid)), _owner_ref(db, t_ref, kind, owner)
+    got = {}
+    for snap in db.get_all(list({r.path: r for r in (u_ref, o_ref)}.values()), field_paths=_NAME_FIELDS):
+        got[snap.reference.path] = snap
+    u = got[u_ref.path]
+    ud = (u.to_dict() or {}) if u.exists else {}
+    return _clip(ud.get("fullName") or ud.get("username") or "", 80), _owner_of(got[o_ref.path], kind)[0]
 
 
 def _doc_ref(t_ref, kind, owner, month):
@@ -272,10 +378,17 @@ def hours_action(db, caller, body, bucket=None):
             docs = [dict(s.to_dict() or {}, id=s.id) for s in q.stream()]
             # An HR's scope: its own workers, or all of them when its "only own
             # workers" is off — the page pairs the same punches for "changed".
+            # Every HR login of the month read in one batch, only its ownOnly.
+            hr_ids = sorted({str(d.get("ownerId") or "") for d in docs if d.get("kind") == "hr"} - {""})
+            hr_ids = [u for u in hr_ids if _ok_id(u)]
+            users = db.collection("users")
+            own_only = {}
+            if hr_ids:
+                for u in db.get_all([users.document(u) for u in hr_ids], field_paths=["ownOnly"]):
+                    own_only[u.id] = ((u.to_dict() or {}).get("ownOnly") is not False) if u.exists else True
             for d in docs:
                 if d.get("kind") == "hr":
-                    u = db.collection("users").document(str(d.get("ownerId") or "")).get()
-                    d["ownOnly"] = ((u.to_dict() or {}).get("ownOnly") is not False) if u.exists else True
+                    d["ownOnly"] = own_only.get(str(d.get("ownerId") or ""), True)
             return {"docs": docs}
         return _resolve(db, t_ref, caller, body)
 
@@ -292,11 +405,24 @@ def hours_action(db, caller, body, bucket=None):
     ref = _doc_ref(t_ref, kind, owner, month)
 
     if action == "load":
-        name = _owner_name(db, t_ref, kind, owner)
-        name, obj = name if isinstance(name, tuple) else (name, None)
-        if kind == "client" and not t_ref.collection("clients").document(owner).get().exists:
-            return {"error": "Client not found"}
-        ws = _scope_workers(t_ref, kind, owner, own)
+        hours = "hours" in perms
+        fields = ("name", "schedule", "dateShifts") if "schedule" in perms else ("name",)
+        # The owner, the scope's workers, the month's document and (but for a supplier's, which need its workers'
+        # ids) the scope's punches are independent reads: they run at once.
+        with ThreadPoolExecutor(8) as pool:
+            f_owner = pool.submit(_owner_name, db, t_ref, kind, owner)
+            f_ws = pool.submit(_scope_workers, t_ref, kind, owner, own, fields)
+            f_doc = pool.submit(ref.get) if hours else None
+            f_punches = (pool.submit(_scope_punches, t_ref, kind, owner, own, [], start, nxt)
+                         if hours and kind != "supplier" else None)
+            name, obj, found = f_owner.result()
+            if kind == "client" and not found:
+                return {"error": "Client not found"}
+            ws = f_ws.result()
+            if hours:
+                punches = (f_punches.result() if f_punches is not None
+                           else _scope_punches(t_ref, kind, owner, own, list(ws), start, nxt, pool))
+                snap = f_doc.result()
         rows = {}
         for wid, wd in ws.items():
             row = {"id": wid, "name": wd.get("name") or ""}
@@ -306,16 +432,21 @@ def hours_action(db, caller, body, bucket=None):
                 row["dates"] = _dates(wd.get("dateShifts"))
             rows[wid] = row
         out = {"owner": {"kind": kind, "id": owner, "name": name, "object": obj}, "perms": sorted(perms), "month": month}
-        if "hours" in perms:
-            punches = _scope_punches(t_ref, kind, owner, own, list(ws), start, nxt)
+        if hours:
+            moved = {}  # worked here this month, since moved: listed by name (the record's, else the punch's)
             for e in punches:
                 wid = str(e.get("workerId") or "")
                 n = e.pop("_name", None)
-                if wid and wid not in rows:  # worked here this month, since moved: listed by name
-                    w = t_ref.collection("workers").document(wid).get()
-                    rows[wid] = {"id": wid, "name": ((w.to_dict() or {}).get("name") if w.exists else "") or str(n or "")}
+                if wid and wid not in rows:
+                    moved.setdefault(wid, n)
+            ok = [w for w in moved if _ok_id(w)]
+            names = {}
+            if ok:
+                col = t_ref.collection("workers")
+                names = {w.id: (w.to_dict() or {}).get("name") for w in db.get_all([col.document(w) for w in ok], field_paths=["name"]) if w.exists}
+            for wid, n in moved.items():
+                rows[wid] = {"id": wid, "name": names.get(wid) or str(n or "")}
             out["punches"] = punches
-            snap = ref.get()
             doc = (snap.to_dict() or {}) if snap.exists else {}
             out["days"] = doc.get("days") or {}
             sg = doc.get("signed")
@@ -331,35 +462,38 @@ def hours_action(db, caller, body, bucket=None):
     need = {"approve": "approve", "dispute": "dispute", "fix": "fix", "sign": "approve"}[action]
     if need not in perms or "hours" not in perms:
         return {"error": E_NO_PERM}
-    if kind == "client":
-        # A client's workers are the ones with punches at its site this month
-        # (the load lists the same), never any worker id the page sends.
-        allowed = {str(e.get("workerId") or "") for e in _scope_punches(t_ref, kind, owner, own, [], start, nxt)}
-    else:
-        allowed = set(_scope_workers(t_ref, kind, owner, own))
-    by = _caller_name(db, caller["uid"])
-    name = _owner_name(db, t_ref, kind, owner)
-    name = name[0] if isinstance(name, tuple) else name
     if action == "sign":
+        by, name = _names(db, t_ref, kind, owner, caller["uid"])
         return _sign(t_ref, str(tid), owner, month, ref, by, name, body, bucket)
 
-    # Each action checks its input first, then changes the days map in a
-    # transaction (two reviews of the same document at once never lose one).
+    # Each action checks its input first — only the workers it names are checked against the scope, while the
+    # caller's and the owner's names are read — then changes the days map in a transaction (two reviews of the same
+    # document at once never lose one).
     if action == "approve":
         lines = body.get("lines")
         if not isinstance(lines, list) or len(lines) > MAX_LINES:
             return {"error": "Bad lines"}
+        rows = [p for p in (_clip(line, 160).split("|") for line in lines) if len(p) == 4 and p[1].startswith(month)]
+        wids = {p[0] for p in rows}
+    else:
+        wid, day = str(body.get("workerId") or ""), str(body.get("day") or "")
+        if not _ok_id(wid) or len(day) != 10 or not day.startswith(month):
+            return {"error": "Bad day"}
+        wids = {wid}
+    with ThreadPoolExecutor(8) as pool:
+        f_names = pool.submit(_names, db, t_ref, kind, owner, caller["uid"])
+        allowed = _allowed(db, t_ref, kind, owner, own, wids, start, nxt, pool)
+        by, name = f_names.result()
 
+    if action == "approve":
         def mutate(days):
-            for line in lines:
-                parts = _clip(line, 160).split("|")
-                if len(parts) != 4 or not parts[1].startswith(month) or (allowed is not None and parts[0] not in allowed):
+            for parts in rows:
+                if parts[0] not in allowed:
                     continue
                 days[f"{parts[0]}|{parts[1]}"] = {"status": "approved", "line": "|".join(parts), "byName": by, "at": _now()}
         return {"ok": True, "days": _update_days(db, ref, kind, owner, name, month, mutate)}
 
-    wid, day = str(body.get("workerId") or ""), str(body.get("day") or "")
-    if not wid or "/" in wid or len(wid) > 100 or len(day) != 10 or not day.startswith(month) or (allowed is not None and wid not in allowed):
+    if wid not in allowed:
         return {"error": "Bad day"}
     key = f"{wid}|{day}"
     comment = _clip(body.get("comment"), 500).strip()
