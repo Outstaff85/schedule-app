@@ -84,3 +84,37 @@ def test_a_failed_request_to_anthropic_is_answered_with_an_id(monkeypatch, caplo
     assert len(eid) == 12 and out["error"] == ai.E_REQUEST_FAILED.format(eid) and SECRET not in out["error"]
     rec = [r for r in caplog.records if eid in r.getMessage()]
     assert rec and rec[0].exc_info and SECRET in str(rec[0].exc_info[1])
+
+
+@pytest.mark.parametrize("name", ["login", "users_admin", "archive"])
+def test_a_ping_warms_the_firestore_channel_and_never_fails(monkeypatch, name):
+    """auth-core-3: a ping makes the one read of core.convert_old_rights (the channel and its credentials ready, the
+    flag cached); a failed read still answers the ping."""
+    reads = []
+    monkeypatch.setattr(main, "_db", lambda: "db")
+    monkeypatch.setattr(main.core, "convert_old_rights", lambda db: reads.append(db))
+    assert call(getattr(main, name), {"ping": True}) == (200, {"ok": True, "warm": True}) and reads == ["db"]
+    monkeypatch.setattr(main.core, "convert_old_rights", _boom)
+    assert call(getattr(main, name), {"ping": True}) == (200, {"ok": True, "warm": True})
+
+
+def test_delete_worker_doc_reads_the_worker_once_and_its_signings_beside_it(monkeypatch):
+    """auth-core-9: an own-workers HR's deleteWorkerDoc — the worker's record read once (the HR check and the signed
+    check share it), the signings and the moves queried at once."""
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_contracts import Bucket, Db, Doc
+    db, b = Db(), Bucket()
+    path = "tenants/t1/workers/w1/docs/1-a.pdf"
+    b.store[path] = b"%PDF"
+    db.collection("tenants").document("t1").collection("workers").document("w1").set({"hrId": "u-hr", "name": "Avi"})
+    reads = []
+    real_get = Doc.get
+    monkeypatch.setattr(Doc, "get", lambda self: reads.append(self.path) or real_get(self))
+    monkeypatch.setattr(main, "_db", lambda: db)
+    monkeypatch.setattr(main.storage, "bucket", lambda: b)
+    monkeypatch.setattr(main, "_verified", lambda req: {"uid": "u-hr", "role": "hr", "tenantId": "t1", "own": True,
+                                                        "rt": ["workers", "editWorkers"]})
+    status, out = call(main.users_admin, {"action": "deleteWorkerDoc", "fileId": path})
+    assert (status, out) == (200, {"ok": True}) and path not in b.store
+    assert reads == [("tenants", "t1", "workers", "w1")]
+    assert sorted(s[0] for s in db.streams) == ["tenants/t1/signRequests", "transferRequests"]

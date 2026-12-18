@@ -121,6 +121,16 @@ def _log_refused(username, reason):
     })
 
 
+def _warm():
+    """A ping's warm-up (perf review auth-core-3): the Admin SDK set up and one Firestore read, so the channel, its
+    credentials and core's _converted flag are ready before the real call; the read is skipped once the flag is set.
+    A failure is left for the real call to meet."""
+    try:
+        core.convert_old_rights(_db())
+    except Exception:
+        _log.warning("warm-up read failed", exc_info=True)
+
+
 def _body(req):
     # force=True: parse regardless of Content-Type (Flask's get_json() otherwise
     # returns None for a text/plain body).
@@ -139,7 +149,7 @@ def login(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": "POST only"}, 405)
     body = _body(req)
     if body.get("ping") is True:  # warm-up while the user types
-        _db()
+        _warm()
         return _json({"ok": True, "warm": True})
     try:
         return _json(core.login(_db(), body.get("username"), body.get("password"), _mint,
@@ -226,7 +236,7 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
     started = time.monotonic()
     body = _body(req)
     if body.get("ping") is True:  # warm-up when the app opens: no data, no token needed
-        _db()
+        _warm()
         return _json({"ok": True, "warm": True})
     decoded = _verified(req)
     if not decoded:
@@ -241,21 +251,30 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
             caller["rights"] = core.caller_rights(decoded)
             caller["own"] = decoded.get("own") is True
             tid = caller["tenantId"]
+            seen = {}  # a worker's record read once per call: the HR check and the signed check share it
+
+            def worker_snap(wid):
+                if wid not in seen:
+                    seen[wid] = _db().collection("tenants").document(tid).collection("workers").document(wid).get()
+                return seen[wid]
 
             def worker_hr(wid):
-                snap = _db().collection("tenants").document(tid).collection("workers").document(wid).get()
+                snap = worker_snap(wid)
                 return (snap.to_dict() or {}).get("hrId") if snap.exists else None
 
             def signed_lookup(wid):
-                # what a file delete is checked against (files.signed_file): the worker and its signings
+                # what a file delete is checked against (files.signed_file): the worker and its signings, the three
+                # reads at once (the worker's record from the HR check when it made one)
+                from concurrent.futures import ThreadPoolExecutor
                 from google.cloud.firestore_v1.base_query import FieldFilter
                 t_ref = _db().collection("tenants").document(tid)
-                snap = t_ref.collection("workers").document(wid).get()
-                reqs = [dict(d.to_dict(), _id=d.id) for d in t_ref.collection("signRequests")
-                        .where(filter=FieldFilter("workerId", "==", wid)).stream()]
-                reqs += [dict(d.to_dict(), _id=d.id) for d in _db().collection("transferRequests")
-                         .where(filter=FieldFilter("toTenant", "==", tid))
-                         .where(filter=FieldFilter("newWorkerId", "==", wid)).stream()]
+                signings = t_ref.collection("signRequests").where(filter=FieldFilter("workerId", "==", wid))
+                moves = (_db().collection("transferRequests").where(filter=FieldFilter("toTenant", "==", tid))
+                         .where(filter=FieldFilter("newWorkerId", "==", wid)))
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    got = [pool.submit(lambda q=q: [dict(d.to_dict(), _id=d.id) for d in q.stream()]) for q in (signings, moves)]
+                    snap = worker_snap(wid)
+                    reqs = got[0].result() + got[1].result()
                 return (snap.to_dict() if snap.exists else None), reqs
 
             def keep(path, worker, requests):
@@ -445,7 +464,7 @@ def archive(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": "POST only"}, 405)
     body = _body(req)
     if body.get("ping") is True:
-        _db()
+        _warm()
         return _json({"ok": True, "warm": True})
     decoded = _verified(req)
     if not decoded:

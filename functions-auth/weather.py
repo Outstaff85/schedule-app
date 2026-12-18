@@ -75,7 +75,9 @@ def _worker_point(db, token, client_id=None):
 def _firm_point(db, tid):
     if not tid:
         return None
-    docs = [d.to_dict() or {} for d in db.collection("tenants").document(tid).collection("clients").stream()]
+    # only the three fields the pick needs (a projection), not every client's whole record
+    clients = db.collection("tenants").document(tid).collection("clients").select(["lat", "lng", "sortIndex"])
+    docs = [d.to_dict() or {} for d in clients.stream()]
     docs.sort(key=lambda c: (c.get("sortIndex") if isinstance(c.get("sortIndex"), (int, float)) else 1e9))
     for c in docs:
         p = _point(c)

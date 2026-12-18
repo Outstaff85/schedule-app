@@ -201,6 +201,25 @@ def test_load_pages_in_parallel_no_exists_hr_read_once():
     assert exists_calls == [] and hr_calls == ["w1"]
 
 
+def test_delete_worker_doc_asks_exists_once():
+    # auth-core-9: one exists() for the archive's copy and the delete together
+    b, calls, kept = Bucket(), [], []
+
+    class Counted(Blob):
+        def exists(self):
+            calls.append(self.path)
+            return super().exists()
+
+    b.blob = lambda path: Counted(b.store, path)
+    r = files.run(b, ADMIN | {"rights": {"workers", "editWorkers"}}, {"action": "deleteWorkerDoc", "fileId": PDF, "manual": True},
+                  None, UNSIGNED, lambda path, worker, reqs: kept.append(path))
+    assert r == {"ok": True} and PDF not in b.store and kept == [PDF] and calls == [PDF]
+    calls.clear()
+    assert files.run(b, ADMIN, {"action": "deleteWorkerDoc", "fileId": PDF, "manual": True}, None, UNSIGNED,
+                     lambda *a: kept.append("again")) == {"ok": True}
+    assert calls == [PDF] and kept == [PDF]   # gone: nothing copied, nothing deleted
+
+
 # ── Signed files are kept (documents plan S0b; docs/contracts.md → Signed files are kept) ──
 W = f"tenants/{T1}/workers/w1"
 S101, SCTR, SSIG = W + "/form101/1-signed.pdf", W + "/docs/1-contract.pdf", W + "/signature/1-signature.png"
