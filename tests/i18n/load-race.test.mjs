@@ -5,7 +5,8 @@
 //  - Hebrew asked first (slow file, no copy on the device), then Russian (fast): Russian stays;
 //  - the same with Russian's copy on the device: Hebrew's late file does not replace it, and no redraw is asked;
 //  - Hebrew (slow) then English: English stays;
-//  - a newer file of the last language asked for still replaces its device copy and asks for a redraw.
+//  - a newer file of the last language asked for still replaces its device copy and asks for a redraw;
+//  - the same file as the device copy: nothing written to the device, no redraw (the copy is the file's own text).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -34,12 +35,14 @@ for (const o of outputs) { const f = path.join(TMP, o.fileName); fs.mkdirSync(pa
 
 // ── stubs: localStorage, document, a fetch whose answers wait until released ──
 const store = new Map();
-globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+let writes = 0;
+globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { writes++; store.set(k, String(v)); }, removeItem: k => store.delete(k) };
 globalThis.document = { documentElement: { lang: 'en' } };
 const pending = [];   // {lang, release()}
 globalThis.fetch = url => new Promise(resolve => {
   const lang = /([a-z]+)\.json$/.exec(String(url))[1];
-  pending.push({ lang, release: () => resolve({ ok: true, json: async () => ({ Hello: lang + ':hello' }) }) });
+  const text = JSON.stringify({ Hello: lang + ':hello' }, null, 2);
+  pending.push({ lang, release: () => resolve({ ok: true, text: async () => text, json: async () => JSON.parse(text) }) });
 });
 const release = lang => { const i = pending.findIndex(p => p.lang === lang); pending.splice(i, 1)[0].release(); };
 const settle = () => new Promise(r => setTimeout(r, 0));
@@ -92,6 +95,12 @@ try {
     check(`${c.name}: the device copy at once`, c.lang() === 'he' && c.tr('Hello') === 'old');
     release('he'); await settle(); await settle();
     check(`${c.name}: the newer file replaces it`, c.tr('Hello') === 'he:hello' && c.newer() === 1);
+
+    // 5. the same file again: the device copy is its text, so nothing is written and no redraw is asked
+    c.resetNewer(); writes = 0;
+    await c.load('he', onFresh);
+    release('he'); await settle(); await settle();
+    check(`${c.name}: the same file writes nothing and asks for no redraw`, writes === 0 && c.newer() === 0 && c.tr('Hello') === 'he:hello');
   }
 } finally {
   fs.rmSync(TMP, { recursive: true, force: true });

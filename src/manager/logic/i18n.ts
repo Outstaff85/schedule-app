@@ -39,13 +39,17 @@ export async function loadI18n(want: string): Promise<void> {
   const my = ++loadSeq;
   const set = (l: string, d: Record<string, string> | null) => { lang = l; dict = d || {}; document.documentElement.lang = l; };
   if (!I18N_LANGS[want] || want === 'en') { set('en', {}); return; }
-  let cached: Record<string, string> | null = null;
-  try { cached = JSON.parse(localStorage.getItem('i18n_' + want) || 'null'); } catch { /* none */ }
+  // this device's copy is the file's own text: compared as text, written only when the file changed
+  let raw: string | null = null, cached: Record<string, string> | null = null;
+  try { raw = localStorage.getItem('i18n_' + want); cached = JSON.parse(raw || 'null'); } catch { /* none */ }
   if (cached) set(want, cached);
-  const fresh = fetch('i18n/' + want + '.json', {cache: 'no-cache'}).then(r => r.ok ? r.json() : null).then(d => {
+  const fresh = fetch('i18n/' + want + '.json', {cache: 'no-cache'}).then(r => r.ok ? r.text() : null).then(text => {
+    if (text == null) return false;
+    if (cached && text === raw) return false;  // the same file: nothing parsed, nothing written
+    const d = JSON.parse(text);
     if (!d || typeof d !== 'object') return false;
     const changed = JSON.stringify(d) !== JSON.stringify(cached);
-    try { localStorage.setItem('i18n_' + want, JSON.stringify(d)); } catch { /* full */ }
+    try { localStorage.setItem('i18n_' + want, text); } catch { /* full */ }
     if (my === loadSeq) set(want, d);
     return changed;
   }).catch(() => false);

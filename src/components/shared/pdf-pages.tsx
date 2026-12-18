@@ -58,6 +58,9 @@ export function PdfPages({ docs, onEnd }: { docs: PdfDoc[]; onEnd?: () => void }
   const end = React.useRef<HTMLDivElement>(null);
   const [drawn, setDrawn] = React.useState<Set<string>>(new Set());
   const ready = docs.every(d => drawn.has(d.key));
+  // pdf.js is fetched while the server still builds the PDFs (the documents come with b64 null first), not after they arrive;
+  // a failure here is retried by the draw itself (loadPdfJs forgets a failed load)
+  React.useEffect(() => { loadPdfJs().catch(() => {}); }, []);
   React.useEffect(() => {
     if (!ready || !end.current || !onEnd) return;
     const el = end.current;

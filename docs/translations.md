@@ -37,7 +37,7 @@ The old page — the manager app — holds the core (`I18N_LANGS`, `tr`, `applyI
 - **A text handed over through a variable** (`tr(h.title)`, `tr(SALARY_PERIOD_LABELS.week)`, the export headers `[...].map(h => tr(h))`) is translated the same way, but the check script can't see it: add it to the dictionaries by hand.
 - **Loading** (`loadI18n(lang)`):
   - at startup the chosen language (`storedLanguage()`) is loaded before the page draws;
-  - this device's copy (`localStorage['i18n_' + lang]`) is used at once when there is one, and `i18n/<lang>.json` is fetched to refresh it; a newer file redraws the page (`redrawForLanguage`);
+  - this device's copy (`localStorage['i18n_' + lang]`, the file's own text) is used at once when there is one, and `i18n/<lang>.json` is fetched to refresh it; the same text is neither parsed nor written again, a newer file replaces the copy and redraws the page (`redrawForLanguage`);
   - a new choice in the select switches at once (`setLanguage`);
   - only the last choice is applied: each call takes a number, and a file (or its redraw) that arrives for an earlier call is kept on the device but never shown — a slow Hebrew file cannot replace a Russian picked after it (`tests/i18n/load-race.test.mjs`; the same rule in `loadLanguage` of the new stack).
 - **Dates** in translated parts use the language's locale, e.g. the month names of the salary periods (`toLocaleDateString(I18N_LANG)`).
