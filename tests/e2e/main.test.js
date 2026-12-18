@@ -3756,8 +3756,9 @@ let fsSeen = 0;
     await T.until(() => document.querySelector('#workersRoot [data-testid="workers-search"]'), 5000);
     const box = document.querySelector('#workersRoot [data-testid="workers-search"]');
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    // kept as a short pause: the filtered list has no sign of its own to wait for (React draws it with the input event)
-    const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true})); await new Promise(r => setTimeout(r, 50));
+    // the list follows the typed text at a lower priority (useDeferredValue): the head's data-q says which text it is filtered by
+    const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true}));
+      await T.until(() => document.querySelector('#workersRoot [data-testid="workers-head"]').dataset.q === q, 3000); await T.tick(50);  // kept: the plates' exit settles
       return ' ' + document.querySelectorAll('#workersRoot [data-testid="worker-plate"]').length; };
     const out = {id: await find('123456782')};
     out.count = (document.querySelector('#workersRoot [data-testid="workers-count"]') || {}).textContent;

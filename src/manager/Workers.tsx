@@ -36,7 +36,7 @@ import { isFirmAdminSession } from './logic/access';
 import { Line, MoreChip, NoticeChip, TodayPin } from './pieces';
 import { hoursShort } from './today-core';
 import {
-  NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive,
+  NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive, searchIndex,
   type DocsFilter, type Filters, type GroupBy, type StatusFilter,
 } from './workers-core';
 
@@ -93,7 +93,12 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const set = (next: Partial<Filters>) => setF(cur => (kept = { ...cur, ...next }));
 
   const all = React.useMemo(() => snap.workers.filter(w => !hidden.has(w.id)), [snap.workers, hidden.size]); // eslint-disable-line react-hooks/exhaustive-deps
-  const list = React.useMemo(() => filterWorkers(all, f, snap.clients), [all, f, snap.clients]);
+  // the search text made once per data change, and the list filtered by the typed text at a lower priority: the box
+  // follows every key at once, the list catches up (useDeferredValue)
+  const index = React.useMemo(() => searchIndex(all, snap.clients), [all, snap.clients]);
+  const q = React.useDeferredValue(f.q);
+  const fq = React.useMemo(() => ({ ...f, q }), [f.status, f.docs, f.client, f.supplier, f.hr, f.group, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = React.useMemo(() => filterWorkers(all, fq, snap.clients, index), [all, fq, snap.clients, index]);
   const groups = React.useMemo(() => groupWorkers(list, f.group, snap), [list, f.group, snap]);
   const ids = React.useMemo(() => list.map(w => w.id), [list]);
   const sel = useSelection(ids);
@@ -223,7 +228,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   return (
     <div data-testid="workers">
       {downloadW && <DownloadData w={downloadW} api={api} onClose={() => setDownloading(null)} />}
-      <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="workers-head">
+      <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="workers-head" data-q={q}>
         {can && (
           // One create button (owner, 2026-10-26): its main part scans a new worker's passport / ID, its menu
           // adds a worker by hand, or from another firm (owner, 2026-10-31; Filters stand at the right of this line).

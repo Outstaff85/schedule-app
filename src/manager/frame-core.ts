@@ -53,6 +53,11 @@ export function setFrame(p: Partial<FrameState>): void {
 }
 export const frameState = (): FrameState => state;
 
+const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+/** Only the language: a piece that follows nothing else (the sign-in screen) is not drawn again on every frame change. */
+export function useFrameLang(): string {
+  return useSyncExternalStore(subscribe, () => state.lang);
+}
 export function useFrame(): FrameState {
   return useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => state);
 }
