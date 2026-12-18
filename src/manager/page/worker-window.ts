@@ -187,7 +187,8 @@ function showWorkerModal(w?: any){
 // This month's commission payable to a supplier (the same figure as Accounting → Payable by supplier).
 export function supplierMonthPayable(sp?: any){
   let payable=0;
-  Object.values(salaryEntriesFor('month').byWorker||{}).forEach((e?: any)=>{ const wc=workers.find((w?: any)=>w.id===e.workerId); if(wc&&wc.supplierId===sp.id) payable+=supplierCommission(wc,e,sp.id); });
+  const byWid=new Map<any, any>(); workers.forEach((w?: any)=>{ if(!byWid.has(w.id)) byWid.set(w.id, w); }); // one lookup per row, not a scan (C14)
+  Object.values(salaryEntriesFor('month').byWorker||{}).forEach((e?: any)=>{ const wc=byWid.get(e.workerId); if(wc&&wc.supplierId===sp.id) payable+=supplierCommission(wc,e,sp.id); });
   return payable;
 }
 

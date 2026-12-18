@@ -88,6 +88,13 @@ export function localYMD(d: Date): string {
 }
 
 const tsOf = (p: Punch) => new Date(p.ts).getTime();
+// The punches by time: each stamp parsed once (not twice per comparison), the
+// same comparison and the same stable sort as before, so the order is too.
+function byTime<P extends Punch>(entries: P[]): P[] {
+  const keyed = entries.map(e => ({ e, t: tsOf(e) }));
+  keyed.sort((a, b) => a.t - b.t);
+  return keyed.map(x => x.e);
+}
 // Minutes since midnight of 'HH:MM'. Kept as each page had it: the manager's
 // full check (analyzeDayPunches with tr) reads a time with no minutes as NaN,
 // the portals' short one as HH:00.
@@ -123,7 +130,7 @@ function pairMins(a: Punch, b: Punch | null, mins: (t: string) => number, bTime:
 // punches' time stamps from 1 November 2026, from the 'HH:MM' strings before
 // (pairMins); `codes` names each warning.
 export function analyzeDayPunches(entries: Punch[], date: string | number | Date, opts?: { tr: Translate }): DayAnalysis {
-  const chrono = [...entries].sort((a, b) => tsOf(a) - tsOf(b));
+  const chrono = byTime(entries);
   let hours = 0, openIn: Punch | null = null;
   const warnings: string[] = [], codes: WarnCode[] = [];
   const tr = opts && opts.tr;
@@ -169,7 +176,7 @@ export function analyzeDayPunches(entries: Punch[], date: string | number | Date
 // whose hours would otherwise vanish from payroll). Each bucket is tagged with the
 // date of its opening punch.
 export function groupPunchesIntoShifts<P extends Punch>(entries: P[]): ShiftBucket<P>[] {
-  const chrono = [...entries].sort((a, b) => tsOf(a) - tsOf(b));
+  const chrono = byTime(entries);
   const buckets: ShiftBucket<P>[] = [];
   let cur: ShiftBucket<P> | null = null;
   chrono.forEach(e => {

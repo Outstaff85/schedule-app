@@ -119,7 +119,8 @@ export function Accounting({ snap, api }: { snap: AccountingSnapshot; api: Manag
   const calc = React.useMemo(() => {
     const d = api.accData();
     const res = salaryEntriesFor(d, snap.period);
-    const own = (wid: string) => (d.workers.find(w => w.id === wid) || { hrId: null }).hrId === snap.me.uid;
+    const firstOf = new Map<string, AccData['workers'][number]>(); d.workers.forEach(w => { if (!firstOf.has(w.id)) firstOf.set(w.id, w); });
+    const own = (wid: string) => (firstOf.get(wid) || { hrId: null }).hrId === snap.me.uid;
     const entries = Object.values(res.byWorker).filter(e => !snap.payOnly || own(e.workerId));
     return { d, res, entries, alerts: snap.payOnly ? [] : accAlerts(d, entries, res.byClient) };
   }, [snap]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -202,7 +203,10 @@ function SalaryTab({ snap, api, d, entries, onHelp, onExport }: {
   const sel = useSelection(ids);
   const tot = salaryTotals(rows);
   const myCom = (e: SalaryEntry) => hrCommission(d, e, snap.me.commissionRate, snap.me.commissionDayRate);
-  const worker = (id: string) => d.workers.find(w => w.id === id);
+  // one lookup per row (accounting-4): the first worker / row with the id, as find() gave
+  const workerOf = React.useMemo(() => { const m = new Map<string, AccData['workers'][number]>(); d.workers.forEach(w => { if (!m.has(w.id)) m.set(w.id, w); }); return m; }, [d]);
+  const entryOf = React.useMemo(() => { const m = new Map<string, SalaryEntry>(); entries.forEach(x => { const k = String(x.workerId); if (!m.has(k)) m.set(k, x); }); return m; }, [entries]);
+  const worker = (id: string) => workerOf.get(id);
   const canPay = (id: string) => !!snap.canPay[id];
   const setSearch = (open: boolean, text = q) => { keptQ = { q: open ? text : '', open }; setSearching(open); setQ(keptQ.q); };
 
@@ -254,7 +258,7 @@ function SalaryTab({ snap, api, d, entries, onHelp, onExport }: {
   const shiftIds = React.useMemo(() => periodShiftIds(d.log, snap.period), [d, snap.period]);
   const punchesOf = (id: string) => shiftIds.get(id) || [];
   const handDays = (id: string) => {
-    const e = entries.find(x => String(x.workerId) === id);
+    const e = entryOf.get(id);
     return !!e && !!snap.canPay[id] && daysByHand(d, e, snap.period);
   };
   const deletable = (id: string) => (snap.canEditPunches && punchesOf(id).length > 0) || handDays(id);
@@ -461,20 +465,24 @@ function ApprovalsTab({ snap, api, d, onHelp }: { snap: AccountingSnapshot; api:
 
 /** Pending hours: the batches waiting (owner / super-admin: ✓ / ✕ and Select → Approve / Reject; staff read only). */
 function PendingHours({ snap, api, d, onHelp }: { snap: AccountingSnapshot; api: ManagerBridge; d: AccData; onHelp: (k: string) => void }) {
-  const [list, setList] = React.useState<PendingBatch[] | null>(null);
-  const [failed, setFailed] = React.useState(false);
+  const [fetched, setList] = React.useState<PendingBatch[] | null>(null);
+  const [failed0, setFailed] = React.useState(false);
   const [seq, setSeq] = React.useState(0);
+  // The live listener's batches when it has answered (accounting-7: the same list, no read of its own); else one read.
+  const held = React.useMemo(() => (snap.batches ? (snap.batches as unknown as PendingBatch[]).filter(b => b.status === 'pending') : null), [snap.batches]);
   React.useEffect(() => {
+    if (snap.batches) return;
     let live = true;
     api.loadPendingHours().then(x => { if (live) { setFailed(false); setList((x as unknown as PendingBatch[]).filter(b => b.status === 'pending')); } })
       .catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [snap.batchesKey, seq]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [snap.batchesKey, seq, !!snap.batches]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = held || fetched, failed = !held && failed0;
   const bid = (b: PendingBatch) => String(b.batchId || b.id || '');
   const ids = React.useMemo(() => (list || []).map(bid), [list]);
   const sel = useSelection(ids);
   const can = snap.canApprove;
-  const approve = async (which: string[]) => { for (const id of which) await api.approveBatch(id); setSeq(n => n + 1); };
+  const approve = async (which: string[]) => { await (which.length === 1 ? api.approveBatch(which[0]) : api.approveBatches(which)); setSeq(n => n + 1); };
   const reject = async (which: string[]) => { await api.rejectBatches(which); setSeq(n => n + 1); };
   return (
     <Section id="accSecPending" data-testid="pending-hours" label={<SecLabel k="pending" label="Pending hours" onHelp={onHelp} />} icon={<IconFileCheck className="size-4" />} count={list ? list.length : undefined}

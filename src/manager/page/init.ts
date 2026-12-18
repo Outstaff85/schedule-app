@@ -64,12 +64,15 @@ window.addEventListener('unhandledrejection', function(ev?: any){ const r=ev.rea
 loadFirestoreBackend().catch(()=>{});
 loadI18n(storedLanguage()).catch(()=>{}).then(()=>{ applyI18n(); syncLangButtons(); try{
   gateApp(function(){
-    loadData();
-    render();
-    setSaveStatus('saved');
+    // The tabs this login has, and its home tab (Dashboard; an HR login: its first tab), are set before the first
+    // draw; then the cached data is drawn once (loadData's 'data' event → render()), not three times
+    // (manager-load-12: a render() of its own and switchTab's draw after it). With nothing cached, the one render()
+    // below draws the frame's pieces (the bell, the greeting) while the server's data comes.
     applyNavPermissions();
-    // Start on Dashboard (an HR login: its first tab)
     switchTab(homeTab());
+    setSaveStatus('saved');
+    loadData();
+    if(!__dataReady) render();
     // A staff / HR login's flat rights as the ID token has them now (a
     // template change ends the session; until then the token is the truth).
     if(isHrSession() || (getSession() || {} as any).role === 'staff') loadFirestoreBackend().then((b?: any) => b.rights()).then((rt?: any) => {

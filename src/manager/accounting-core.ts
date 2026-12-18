@@ -37,7 +37,15 @@ export type HrLogin = { id: string; fullName?: string; username?: string; commis
 /** The page's (or the module's) tr(). */
 export type AccTr = (text: string, params?: Record<string, string | number>) => string;
 /** The page's data the figures read (`ManagerBridge.accData()`). */
-export type AccData = { log: AccPunch[]; workers: AccWorker[]; clients: AccClient[]; suppliers: AccSupplier[]; tr: AccTr };
+export type AccData = {
+  log: AccPunch[]; workers: AccWorker[]; clients: AccClient[]; suppliers: AccSupplier[]; tr: AccTr;
+  /**
+   * The data's revision (the page's `accData()`: the punch log's revision, the data's — bumped by every render, save
+   * and load — and the language). With it the Salary rows of a period are computed once per revision and minute and
+   * handed to every caller (`salaryEntriesFor`); without it (the tests, a filtered log) they are computed each time.
+   */
+  rev?: string;
+};
 
 /** One worker's Salary row for a period. */
 export type SalaryEntry = {
@@ -50,7 +58,22 @@ export type SalaryEntry = {
 };
 export type ClientBill = { hours: number; total: number };
 
-const byId = <T extends { id: string }>(list: T[], id: string | null | undefined): T | undefined => list.find(x => x.id === id);
+/** A list's lookup by id, built once: the first item with that id, as `byId` (list.find) answers. */
+function indexOf<T extends { id: string }>(list: T[]): (id: string | null | undefined) => T | undefined {
+  const m = new Map<unknown, T>();
+  for (const x of list) if (!m.has(x.id)) m.set(x.id, x);
+  return id => m.get(id);
+}
+type Lookups = { worker: (id: string | null | undefined) => AccWorker | undefined; client: (id: string | null | undefined) => AccClient | undefined; supplier: (id: string | null | undefined) => AccSupplier | undefined };
+/** The data's lookups by id (accounting-5: a Map per list instead of a scan per shift), kept per data object while its lists are the same arrays of the same length. */
+const lookupsOf = new WeakMap<AccData, { w: AccWorker[]; wn: number; c: AccClient[]; cn: number; s: AccSupplier[]; sn: number; get: Lookups }>();
+function lookups(d: AccData): Lookups {
+  const k = lookupsOf.get(d);
+  if (k && k.w === d.workers && k.wn === d.workers.length && k.c === d.clients && k.cn === d.clients.length && k.s === d.suppliers && k.sn === d.suppliers.length) return k.get;
+  const get: Lookups = { worker: indexOf(d.workers), client: indexOf(d.clients), supplier: indexOf(d.suppliers) };
+  lookupsOf.set(d, { w: d.workers, wn: d.workers.length, c: d.clients, cn: d.clients.length, s: d.suppliers, sn: d.suppliers.length, get });
+  return get;
+}
 
 // ── Client billing (a separate figure; never a worker's pay) ──
 /** The client's hourly billing rate: `billRate`, else the older `defaultHourlyRate`. */
@@ -204,13 +227,35 @@ export function periodLabel(period: string, tr: AccTr, locale: string): string {
  * commission shift by shift; plus the billable-by-client figures and the
  * hours per day (the chart).
  */
-export function salaryEntriesFor(d: AccData, period: string): { byWorker: Record<string, SalaryEntry>; byClient: Record<string, ClientBill>; byDay: Record<string, number> } {
-  const { workers, clients, suppliers, tr } = d;
+export type SalaryResult = { byWorker: Record<string, SalaryEntry>; byClient: Record<string, ClientBill>; byDay: Record<string, number> };
+/**
+ * The Salary rows computed last, per period, for one data revision (C14): the Accounting tab, the client window,
+ * the Clients tab, an HR's commission and a supplier's payable all ask for them on the same draw. Kept only while
+ * the revision (`AccData.rev`), the minute (a shift still open counts up to now), the period and the data's lists
+ * and tr are the same; a call without a revision is never kept. The rows handed out are never changed by a caller.
+ */
+let salaryMemo: { base: string; d: AccData; byPeriod: Map<string, SalaryResult> } | null = null;
+const sameData = (a: AccData, b: AccData) => a === b || (a.log === b.log && a.workers === b.workers && a.clients === b.clients && a.suppliers === b.suppliers && a.tr === b.tr);
+export function salaryEntriesFor(d: AccData, period: string): SalaryResult {
+  if (d.rev == null) return computeSalaryEntries(d, period);
+  // the suppliers' own commission rates are part of the key: they are small, and a rate set on the record in place
+  // (without a new revision yet) must not give a stale payable
+  const base = d.rev + '|' + Math.floor(Date.now() / 60000) + '|' + JSON.stringify((d.suppliers || []).map(s => (s as { commission?: unknown }).commission ?? null));
+  if (!salaryMemo || salaryMemo.base !== base || !sameData(salaryMemo.d, d)) salaryMemo = { base, d, byPeriod: new Map() };
+  let out = salaryMemo.byPeriod.get(period);
+  if (!out) { out = computeSalaryEntries(d, period); salaryMemo.byPeriod.set(period, out); }
+  return out;
+}
+/** The kept Salary rows dropped (a firm switch; the tests). */
+export function dropSalaryMemo(): void { salaryMemo = null; }
+function computeSalaryEntries(d: AccData, period: string, shifts: PeriodShift[] = periodShifts(d.log, period)): SalaryResult {
+  const { clients, tr } = d;
+  const L = lookups(d);
   const byWorker: Record<string, SalaryEntry> = {};
   const byClient: Record<string, ClientBill> = {};
   const byDay: Record<string, number> = {};
   // IN/OUT paired per worker into shifts (by workerId; an overnight shift stays one, in the period it opened).
-  periodShifts(d.log, period).forEach(({ worker, workerId, date, entries }) => {
+  shifts.forEach(({ worker, workerId, date, entries }) => {
     if (!byWorker[workerId]) byWorker[workerId] = { worker, workerId, hours: 0, days: 0, regH: 0, otH: 0, shabH: 0, total: 0, travel: 0, warns: [], warnCodes: [], clientHours: {}, seen: new Set(), dayKeys: new Set(), countedDays: 0, daysUsed: 0 };
     const bw = byWorker[workerId];
     const res = analyzeDayPunches(entries, date, { tr: tr as Translate });
@@ -219,7 +264,7 @@ export function salaryEntriesFor(d: AccData, period: string): { byWorker: Record
     const h = res.hours;
     if (h > 0) {
       const isSat = date.getDay() === 6, RM = PAY_RULES.regularMax;
-      const wc = byId(workers, workerId);
+      const wc = L.worker(workerId);
       if (isSat) bw.shabH += h;
       else { bw.regH += Math.min(h, RM); bw.otH += Math.max(h - RM, 0); }
       bw.hours += h;
@@ -228,7 +273,7 @@ export function salaryEntriesFor(d: AccData, period: string): { byWorker: Record
       const cid = entries[0] && entries[0].clientId;
       bw.total += shiftPayFor(h, wc, isSat, cid, date, bw.seen, clients);
       if (wc && wc.supplierId) {
-        const sp = byId(suppliers, wc.supplierId);
+        const sp = L.supplier(wc.supplierId);
         bw.supCom = (bw.supCom || 0) + supplierShiftCommission(sp && sp.commission, h, date, bw.supDays || (bw.supDays = new Set()));
       }
       const ymd = localYMD(date);
@@ -239,7 +284,7 @@ export function salaryEntriesFor(d: AccData, period: string): { byWorker: Record
       if (cid) {
         if (!byClient[cid]) byClient[cid] = { hours: 0, total: 0 };
         byClient[cid].hours += h;
-        byClient[cid].total += clientBillPay(h, byId(clients, cid), isSat);
+        byClient[cid].total += clientBillPay(h, L.client(cid), isSat);
       }
     }
   });
@@ -247,7 +292,7 @@ export function salaryEntriesFor(d: AccData, period: string): { byWorker: Record
   const periodKey = salaryPeriodKey(period);
   Object.values(byWorker).forEach(e => {
     e.countedDays = e.dayKeys.size;
-    const wc = byId(workers, e.workerId), ov = isDailyPay(wc) ? dayOverride(wc, periodKey) : null;
+    const wc = L.worker(e.workerId), ov = isDailyPay(wc) ? dayOverride(wc, periodKey) : null;
     if (ov != null) e.total = ov * dailyRate(wc);
     e.daysUsed = ov != null ? ov : e.countedDays;
     e.travel = travelPay(wc, e.daysUsed, new Set([...e.dayKeys].map(k => k.slice(0, 7))).size);
@@ -262,7 +307,7 @@ export function mainClientOf(e: SalaryEntry, wc: AccWorker | undefined): string 
 /** A row's rate as shown: own ₪/day (or none), own ₪/h, the client's ₪/h, or none. */
 export type RateShown = { kind: 'day' | 'day-none' | 'hour' | 'client' | 'none'; value?: number | string };
 export function rateShown(d: AccData, e: SalaryEntry): RateShown {
-  const wc = byId(d.workers, e.workerId);
+  const wc = lookups(d).worker(e.workerId);
   const er = wc ? effectiveRates(wc, mainClientOf(e, wc), d.clients) : { regRate: 0 };
   const daily = isDailyPay(wc), own = wOwnRate(wc);
   if (daily) return own !== '' ? { kind: 'day', value: own as number | string } : { kind: 'day-none' };
@@ -271,7 +316,7 @@ export function rateShown(d: AccData, e: SalaryEntry): RateShown {
 }
 /** A daily-paid worker whose days for this period were set by hand. */
 export function daysByHand(d: AccData, e: SalaryEntry, period: string): boolean {
-  const wc = byId(d.workers, e.workerId);
+  const wc = lookups(d).worker(e.workerId);
   return isDailyPay(wc) && dayOverride(wc, salaryPeriodKey(period)) != null;
 }
 /** The totals over the rows shown: hours, pay, travel, pay + travel. */
@@ -287,7 +332,7 @@ export function searchRows(rows: SalaryEntry[], q: string): SalaryEntry[] {
 }
 /** An HR's commission on one of its workers' rows (its ₪/h, or ₪/day for a daily-paid worker). */
 export function hrCommission(d: AccData, e: SalaryEntry, rate: unknown, dayRate: unknown): number {
-  return commissionFor(byId(d.workers, e.workerId), e, Number(rate) || 0, Number(dayRate) || 0);
+  return commissionFor(lookups(d).worker(e.workerId), e, Number(rate) || 0, Number(dayRate) || 0);
 }
 
 // ── Alerts ──
@@ -298,9 +343,9 @@ export type AccAlert = {
 };
 /** Every accounting-only warning of the period's rows: punches (not a shift still running today), rates and pay, clients with no billing rate. */
 export function accAlerts(d: AccData, entries: SalaryEntry[], byClient: Record<string, ClientBill>): AccAlert[] {
-  const { tr } = d, out: AccAlert[] = [], money = (n: unknown) => '₪' + Math.round(Number(n) || 0);
+  const { tr } = d, out: AccAlert[] = [], money = (n: unknown) => '₪' + Math.round(Number(n) || 0), L = lookups(d);
   entries.forEach(e => {
-    const wc = byId(d.workers, e.workerId); if (!wc) return;
+    const wc = L.worker(e.workerId); if (!wc) return;
     // By the warning's code, never its (translated) text: a shift still running today is no alert; an open shift or one over 12h amber, the rest red.
     (e.warns || []).forEach((wn, i) => {
       const code = (e.warnCodes || [])[i];
@@ -315,7 +360,7 @@ export function accAlerts(d: AccData, entries: SalaryEntry[], byClient: Record<s
     if (!(wc.bank || wc.bankBranch || wc.bankAccountNumber)) out.push({ sec: 'pay', lvl: 'amber', icon: 'building-bank', title: tr('No bank details'), sub: e.worker + (e.total > 0 ? ' · ' + money(e.total) : ''), go: ['pay', wc.id] });
   });
   Object.entries(byClient || {}).forEach(([cid, v]) => {
-    const c = byId(d.clients, cid); if (!c || !(v.hours > 0)) return;
+    const c = L.client(cid); if (!c || !(v.hours > 0)) return;
     if (!hasBillRate(c)) out.push({ sec: 'client', lvl: 'red', icon: 'receipt-off', title: tr('No billing rate — billed 0'), sub: (c.name || '') + ' · ' + tr('{h}h', { h: v.hours.toFixed(1) }), go: ['client', cid] });
   });
   return out;
@@ -325,9 +370,9 @@ export function accAlerts(d: AccData, entries: SalaryEntry[], byClient: Record<s
 export type PayableRow = { id: string; name: string; color: string; hours: number; total: number };
 /** Payable by supplier: per supplier its workers' hours and commission; only suppliers with hours and a commission. */
 export function supplierPayable(d: AccData, entries: SalaryEntry[]): PayableRow[] {
-  const bySupplier: Record<string, { hours: number; total: number }> = {};
+  const bySupplier: Record<string, { hours: number; total: number }> = {}, L = lookups(d);
   entries.forEach(e => {
-    const wc = byId(d.workers, e.workerId);
+    const wc = L.worker(e.workerId);
     const sid = wc && wc.supplierId;
     if (!wc || !sid) return;
     if (!bySupplier[sid]) bySupplier[sid] = { hours: 0, total: 0 };
@@ -340,25 +385,28 @@ export function supplierPayable(d: AccData, entries: SalaryEntry[]): PayableRow[
 export type DetailRow = { name: string; hours: number; total: number };
 /** The workers behind a supplier's sum: hours and commission, the largest first. */
 export function supplierPayDetail(d: AccData, entries: SalaryEntry[], sid: string): DetailRow[] {
-  return entries.map(e => ({ e, wc: byId(d.workers, e.workerId) })).filter(x => x.wc && x.wc.supplierId === sid)
+  const L = lookups(d);
+  return entries.map(e => ({ e, wc: L.worker(e.workerId) })).filter(x => x.wc && x.wc.supplierId === sid)
     .map(({ e, wc }) => ({ name: e.worker, hours: e.hours, total: supplierCommission(wc as AccWorker, e, sid) }))
     .sort((a, b) => b.total - a.total);
 }
 export type HrPayableRow = { id: string; name: string; hours: number; rate: number; dayRate: number; total: number };
 /** Payable by HR: per HR login its workers' hours and its commission; only HRs with hours and a commission. */
 export function hrPayable(d: AccData, entries: SalaryEntry[], hrs: HrLogin[]): HrPayableRow[] {
+  const L = lookups(d);
   return hrs.map(u => {
-    const mine = entries.filter(e => (byId(d.workers, e.workerId) || { hrId: null }).hrId === u.id);
+    const mine = entries.filter(e => (L.worker(e.workerId) || { hrId: null }).hrId === u.id);
     const hours = mine.reduce((t, e) => t + e.hours, 0);
     const rate = Number(u.commissionRate) || 0, dayRate = Number(u.commissionDayRate) || 0;
-    const total = mine.reduce((t, e) => t + commissionFor(byId(d.workers, e.workerId), e, rate, dayRate), 0);
+    const total = mine.reduce((t, e) => t + commissionFor(L.worker(e.workerId), e, rate, dayRate), 0);
     return { id: u.id, name: u.fullName || u.username || '', hours, rate, dayRate, total };
   }).filter(r => r.hours > 0 && r.total > 0);
 }
 export type BillableRow = { id: string; name: string; color: string; mode: 'fixed' | 'daily' | 'tiered'; hours: number; total: number };
 /** Billable by client: only clients with hours and a bill, in the order the shifts brought them. */
 export function clientBillable(d: AccData, byClient: Record<string, ClientBill>): BillableRow[] {
-  return Object.entries(byClient).map(([clientId, v]) => ({ cl: byId(d.clients, clientId), clientId, ...v }))
+  const L = lookups(d);
+  return Object.entries(byClient).map(([clientId, v]) => ({ cl: L.client(clientId), clientId, ...v }))
     .filter(r => r.cl && r.hours > 0 && r.total > 0)
     .map(r => { const cl = r.cl as AccClient;
       return { id: cl.id, name: cl.name || '', color: cl.color || '', mode: cl.rateMode === 'fixed' ? 'fixed' : cl.rateMode === 'daily' ? 'daily' : 'tiered', hours: r.hours, total: r.total }; });
@@ -400,38 +448,40 @@ export function payPatch(w: AccWorker & { dayOverrides?: Record<string, unknown>
 export type ExportRow = { worker: string; client: string; supplier: string; date: string; firstIn: string; lastOut: string; hours: number; rate: number | string; pay: number; notes: string };
 /** The client object of a punch (its own client), else the worker's first client. */
 function shiftObject(d: AccData, e: AccPunch | undefined, wid: string): string {
-  if (e && e.clientId) { const c = byId(d.clients, e.clientId); if (c) return c.object || c.name || ''; }
-  const w = byId(d.workers, wid);
+  const L = lookups(d);
+  if (e && e.clientId) { const c = L.client(e.clientId); if (c) return c.object || c.name || ''; }
+  const w = L.worker(wid);
   if (!w) return '';
-  const c = (w.clientIds || []).map(id => byId(d.clients, id)).filter(Boolean)[0];
+  const c = (w.clientIds || []).map(id => L.client(id)).filter(Boolean)[0];
   return c ? (c.object || c.name || '') : '';
 }
 /** One row per shift (workers by name, then by date), each priced by shiftPayFor; a daily worker's days set by hand add one row. */
-export function buildSalaryExportRows(d: AccData, period: string, onlyIds?: string[] | null): ExportRow[] {
-  const { tr } = d;
+export function buildSalaryExportRows(d: AccData, period: string, onlyIds?: string[] | null, shifts?: PeriodShift[]): ExportRow[] {
+  const { tr } = d, L = lookups(d);
   const only = onlyIds && onlyIds.length ? new Set(onlyIds.map(String)) : null;
   const log = d.log.filter(e => !only || only.has(String(e.workerId))); const now = new Date();
-  const byWD = periodShifts(log, period).map(x => ({ worker: x.worker, wid: x.workerId, date: x.date, entries: x.entries }));
+  // `shifts`: the whole log's shifts of the period, already paired by the caller (the accountant workbook; never with `onlyIds`)
+  const byWD = (shifts && !only ? shifts : periodShifts(log, period)).map(x => ({ worker: x.worker, wid: x.workerId, date: x.date, entries: x.entries }));
   const rows: ExportRow[] = [], seenBy: Record<string, Set<string>> = {};
   byWD.sort((a, b) => a.worker < b.worker ? -1 : a.worker > b.worker ? 1 : (a.date.getTime() - b.date.getTime())).forEach(x => {
     const res = analyzeDayPunches(x.entries, x.date, { tr: tr as Translate });
     const ins = x.entries.filter(p => p.type === 'in').map(p => p.time as string).sort();
     const outs = x.entries.filter(p => p.type === 'out').map(p => p.time as string).sort();
-    const w = byId(d.workers, x.wid);
+    const w = L.worker(x.wid);
     const shiftClientId = x.entries[0] && x.entries[0].clientId;
     const daily = isDailyPay(w);
     const rate = daily ? dailyRate(w) : effectiveRates(w, shiftClientId, d.clients).regRate;
     const isSat = x.date.getDay() === 6;
     const seen = seenBy[x.wid] || (seenBy[x.wid] = new Set());
     const pay = res.hours > 0 ? shiftPayFor(res.hours, w, isSat, shiftClientId, x.date, seen, d.clients) : 0;
-    const supName = (byId(d.suppliers, w?.supplierId) || { name: '' }).name || '';
+    const supName = (L.supplier(w?.supplierId) || { name: '' }).name || '';
     rows.push({ worker: x.worker, client: shiftObject(d, x.entries[0], x.wid), supplier: supName, date: x.date.toLocaleDateString('en-GB'), firstIn: ins[0] || '', lastOut: outs[outs.length - 1] || '', hours: res.hours, rate: daily ? rate + tr('/day') : rate, pay, notes: res.warnings.join('; ') });
   });
   const key = salaryPeriodKey(period, now);
   Object.entries(seenBy).forEach(([wid, seen]) => {
-    const w = byId(d.workers, wid), ov = isDailyPay(w) ? dayOverride(w, key) : null;
+    const w = L.worker(wid), ov = isDailyPay(w) ? dayOverride(w, key) : null;
     if (!w || ov == null || ov === seen.size) return;
-    rows.push({ worker: w.name || '', client: '', supplier: (byId(d.suppliers, w.supplierId) || { name: '' }).name || '', date: '', firstIn: '', lastOut: '', hours: 0,
+    rows.push({ worker: w.name || '', client: '', supplier: (L.supplier(w.supplierId) || { name: '' }).name || '', date: '', firstIn: '', lastOut: '', hours: 0,
       rate: dailyRate(w) + tr('/day'), pay: (ov - seen.size) * dailyRate(w), notes: tr('Days set by hand: {n} (punches: {m})', { n: ov, m: seen.size }) });
   });
   return rows;
@@ -465,9 +515,33 @@ export const HOUR_STATES: Record<string, { color: string; icon: string; label: s
 };
 export const HOUR_KINDS: Record<string, string> = { client: 'Client', supplier: 'Supplier', hr: 'HR' };
 /** The days of a login's scope this month: {"<worker>|<day>": line}, paired like the hours review. */
+/**
+ * The lines of a login's month, kept for one data revision (accounting-6): every approval document's summary and
+ * the bell ask for them on each draw. The month's punches (the day before it to the day after it) are cut from the
+ * log once per revision and month and shared by every login's lines. Without a revision nothing is kept.
+ */
+let linesMemo: { rev: string; d: AccData; months: Map<string, AccPunch[]>; lines: Map<string, Record<string, string>> } | null = null;
 export function hourDayLines(d: AccData, doc: ApprovalDoc, month: string): Record<string, string> {
-  const [y, m] = month.split('-').map(Number), from = new Date(y, m - 1, 1), to = new Date(y, m, 1);
+  if (d.rev == null) return computeHourDayLines(d, doc, month, monthWindowLog(d.log, month));
+  if (!linesMemo || linesMemo.rev !== d.rev || !sameData(linesMemo.d, d)) linesMemo = { rev: d.rev, d, months: new Map(), lines: new Map() };
+  const key = [month, doc.kind, doc.ownerId, doc.ownOnly === false ? 'all' : 'own'].join('|');
+  let out = linesMemo.lines.get(key);
+  if (!out) {
+    let win = linesMemo.months.get(month);
+    if (!win) { win = monthWindowLog(d.log, month); linesMemo.months.set(month, win); }
+    out = computeHourDayLines(d, doc, month, win);
+    linesMemo.lines.set(key, out);
+  }
+  return out;
+}
+/** The punches from the day before a month to the day after it (a night shift at either end stays whole), in log order. */
+function monthWindowLog(log: AccPunch[], month: string): AccPunch[] {
+  const [y, m] = month.split('-').map(Number);
   const lo = new Date(y, m - 1, 0), hi = new Date(y, m, 2);
+  return log.filter(e => { const t = new Date(e.ts); return t >= lo && t < hi; });
+}
+function computeHourDayLines(d: AccData, doc: ApprovalDoc, month: string, win: AccPunch[]): Record<string, string> {
+  const [y, m] = month.split('-').map(Number), from = new Date(y, m - 1, 1), to = new Date(y, m, 1);
   let pick: (e: AccPunch) => boolean;
   if (doc.kind === 'client') pick = e => e.clientId === doc.ownerId;
   else {
@@ -477,7 +551,7 @@ export function hourDayLines(d: AccData, doc: ApprovalDoc, month: string): Recor
     pick = e => !ids || ids.has(e.workerId);
   }
   const byW: Record<string, AccPunch[]> = {};
-  d.log.filter(e => { const t = new Date(e.ts); return t >= lo && t < hi && pick(e); }).forEach(e => { (byW[e.workerId] = byW[e.workerId] || []).push(e); });
+  win.filter(pick).forEach(e => { (byW[e.workerId] = byW[e.workerId] || []).push(e); });
   const days: Record<string, [string, string][]> = {};
   Object.entries(byW).forEach(([wid, list]) => groupPunchesIntoShifts(list).forEach(b => {
     if (b.date < from || b.date >= to) return;
@@ -517,18 +591,21 @@ export function approvalDocsShown(docs: ApprovalDoc[]): ApprovalDoc[] {
 /** The accountant's workbook: Summary (a row per worker from the Salary rows, a total row), Shifts, and for a month Hours approvals. */
 export function accountantSheets(d: AccData, period: string, approvals: ApprovalDoc[] | null, firmName: string, locale: string): { summary: (string | number)[][]; shifts: (string | number)[][]; approvals?: (string | number)[][] } {
   const { tr } = d, month = salaryMonthOf(period);
-  const { byWorker } = salaryEntriesFor(d, period);
+  // the period's shifts paired once for both sheets (each keeps its own per-worker day state)
+  const pshifts = periodShifts(d.log, period);
+  const { byWorker } = d.rev != null ? salaryEntriesFor(d, period) : computeSalaryEntries(d, period, pshifts);
+  const L = lookups(d);
   const money = (v: unknown) => Math.round((Number(v) || 0) * 100) / 100, hrs = money;
   const head = ['Worker', 'ID / Passport', 'Supplier', 'Pay mode', 'Rate', 'Days', 'Regular hours', 'Overtime hours', 'Shabbat hours', 'Total hours', 'Pay (₪)', 'Travel (₪)', 'Total (₪)', 'Bank', 'Branch', 'Account', 'Warnings'].map(h => tr(h));
-  const list = Object.values(byWorker).map(e => ({ e, w: byId(d.workers, e.workerId) || ({ id: e.workerId, name: e.worker } as AccWorker) }))
+  const list = Object.values(byWorker).map(e => ({ e, w: L.worker(e.workerId) || ({ id: e.workerId, name: e.worker } as AccWorker) }))
     .sort((a, b) => String(a.w.name || '').localeCompare(String(b.w.name || '')));
-  const rows: (string | number)[][] = list.map(({ e, w }) => [w.name || e.worker, workerDocId(w) || '', (byId(d.suppliers, w.supplierId) || { name: '' }).name || '',
+  const rows: (string | number)[][] = list.map(({ e, w }) => [w.name || e.worker, workerDocId(w) || '', (L.supplier(w.supplierId) || { name: '' }).name || '',
     isDailyPay(w) ? tr('By the day') : tr('By the hour'), isDailyPay(w) ? dailyRate(w) : ((wOwnRate(w) as number | string) || ''),
     e.daysUsed, hrs(e.regH), hrs(e.otH), hrs(e.shabH), hrs(e.hours), money(e.total), money(e.travel), money(e.total + e.travel),
     w.bank || '', w.bankBranch || '', w.bankAccountNumber || '', e.warns.length]);
   const sum = (k: 'regH' | 'otH' | 'shabH' | 'hours' | 'total' | 'travel' | 'grand') => money(list.reduce((s, { e }) => s + (k === 'grand' ? e.total + e.travel : e[k]), 0));
   rows.push([tr('Total'), '', '', '', '', list.reduce((s, { e }) => s + e.daysUsed, 0), sum('regH'), sum('otH'), sum('shabH'), sum('hours'), sum('total'), sum('travel'), sum('grand'), '', '', '', '']);
-  const shifts = buildSalaryExportRows(d, period);
+  const shifts = buildSalaryExportRows(d, period, null, pshifts);
   const sRows = shifts.map(r => [r.worker, r.client, r.supplier, r.date, r.firstIn, r.lastOut, hrs(r.hours), r.rate, money(r.pay), r.notes]);
   const title = [tr('Accountant report — {period}', { period: periodLabel(period, tr, locale) })], firm = [firmName || ''];
   const out: { summary: (string | number)[][]; shifts: (string | number)[][]; approvals?: (string | number)[][] } = {
@@ -540,7 +617,7 @@ export function accountantSheets(d: AccData, period: string, approvals: Approval
       const lines = hourDayLines(d, doc, month), who = doc.ownerName || doc.ownerId, kind = tr(HOUR_KINDS[doc.kind] || HOUR_KINDS.client);
       Object.entries(doc.days || {}).sort((x, y) => x[0].split('|')[1].localeCompare(y[0].split('|')[1])).forEach(([k, e]) => {
         const [wid, day] = k.split('|');
-        aRows.push([who, kind, (byId(d.workers, wid) || { name: '' }).name || wid, day, tr((HOUR_STATES[hourEntryState(e, lines[k] || '')] || HOUR_STATES.pending).label),
+        aRows.push([who, kind, (L.worker(wid) || { name: '' }).name || wid, day, tr((HOUR_STATES[hourEntryState(e, lines[k] || '')] || HOUR_STATES.pending).label),
           e.inT ? e.inT + '–' + e.outT : '', e.comment || '', e.byName || '', e.at ? new Date(e.at).toLocaleString('en-GB') : '']);
       });
     });

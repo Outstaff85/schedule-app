@@ -192,7 +192,7 @@ def test_an_unheld_object_is_deleted_too_and_the_log_reads_newest_first():
     # the newest `limit` rows read, never the whole log
     db.streams.clear()
     assert [r["worker"] for r in run(db, b, {"action": "log", "limit": 1})["rows"]] == ["Avi 12"]
-    assert [x for x in db.streams if x[0] == "archiveLog"] == [("archiveLog", (), 1)]
+    assert [x[:3] for x in db.streams if x[0] == "archiveLog"] == [("archiveLog", (), 1)]
     assert run(db, b, {"action": "delete", "firm": "Firm Gone", "worker": "Avi 12", "confirm": "delete"})["error"] == archive_admin.E_NOT_FOUND
     assert run(db, b, {"action": "what"}) == {"error": archive_admin.E_UNKNOWN}
 

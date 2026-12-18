@@ -22,7 +22,7 @@ import { loadFirestoreBackend, gsLoad, gsSave, scheduleBaseOf, loadError } from 
 import { getSession, fsTenantId, STORAGE_KEY } from './session';
 import { syncPunchesFromGS } from './punches';
 import { markFirstContent, markFreshContent } from './telemetry';
-import { state, applyData, getDataObj, normWorker, type Rec } from './state';
+import { state, applyData, getDataObj, normWorker, touchData, type Rec } from './state';
 import { emit, notify, host, tr } from './events';
 
 // Set while local changes have not reached the server yet (2026-10-01).
@@ -94,6 +94,7 @@ let saveTimer: ReturnType<typeof setTimeout> | undefined;
 // saved (merged with this server copy against their base), else the server
 // copy replaces the local data.
 export function applyServerLoad(gd: Rec): boolean {
+  serverLoadApplied = true;
   if (queuedSave || pending || saveTimer !== undefined || hasUnsavedLocal()) {
     queuedSave = false;
     fromServer = false;
@@ -121,6 +122,7 @@ export function autoSave(opts?: {allowEmpty?: boolean}): void {
     if (hadData) { console.warn('Empty state but cache has data — skipping save'); emit('save', 'saved'); notify(tr('Empty data — save skipped')); return; }
   }
   editSeq++;
+  touchData();
   pending = true;
   emit('save', 'saving');
   if (!loadSettled) {
@@ -223,11 +225,22 @@ function settleLoad(): void {
   if (queuedSave) { queuedSave = false; autoSave(); }
 }
 
-/** After a fresh server load: the punches, the live watchers. */
+/** After a fresh server load: the punches (a listener started with the load and still healthy is kept), the live watchers. */
 function afterServerLoad(): void {
   markFreshContent('app');
   syncPunchesFromGS();
+  applyHrWorkerChanges(); // an HR's worker changes reported while the load was on its way
   emit('loaded');
+}
+// The live watchers that start with the load, not after it (C5): the punches and the hours batches for every
+// login but an own-workers HR (its cached punches are kept by the workers the server gives it, so its punches wait
+// for that list). An HR's worker list is NOT started here: listenWorkers reports changes against the load's
+// reference copy and drops every snapshot that comes before the load has set it, so a change made while the load
+// is on its way would be lost for good (the load read before it, its snapshot dropped) — it starts after the load.
+function startWatchersWithLoad(): void {
+  const s = getSession();
+  if (!s || !fsTenantId() || s.role === 'supplier' || s.role === 'client') return;
+  if (!(s.role === 'hr' && s.ownOnly)) { void syncPunchesFromGS(); watchHoursBatches(); }
 }
 
 export async function loadData(): Promise<void> {
@@ -247,6 +260,7 @@ export async function loadData(): Promise<void> {
   } catch { /* a broken cache: wait for the server */ }
 
   // 2. Always load from Firestore (primary source)
+  startWatchersWithLoad();
   try {
     const gd = await gsLoad();
     const wasReady = state.ready;
@@ -301,6 +315,9 @@ export function latestHoursBatch(workerId: unknown): Rec | null {
 type WorkerChange = {added: Rec[]; removed: string[]; changed: {data: Rec; unsaved: (item: Rec) => boolean}[]};
 let hrWorkersWatched = false;
 const hrWorkerChanges: WorkerChange[] = [];
+// The changes wait until a server load has been applied (a guard: the listener starts after the load, see
+// startWatchersWithLoad); a change applied to the cached list before the load would be replaced by the older load.
+let serverLoadApplied = false;
 
 // A worker's signed fields and the documents a signing puts on (only the server writes them: functions/signing.py
 // SIGNED_FIELDS and apply_signed; the same lists as SIGNED_FIELDS / SIGNED_DOCS in src/lib/firestore-backend.ts).
@@ -319,7 +336,7 @@ export function watchHrWorkers(): void {
 }
 let hrRetry: ReturnType<typeof setTimeout> | undefined;
 function applyHrWorkerChanges(): void {
-  if (!hrWorkerChanges.length) return;
+  if (!hrWorkerChanges.length || !serverLoadApplied) return;
   if (host.workerWindowOpen()) { clearTimeout(hrRetry); hrRetry = setTimeout(applyHrWorkerChanges, 2000); return; }
   const changes = hrWorkerChanges.splice(0);
   let n = 0;
@@ -348,6 +365,7 @@ function applyHrWorkerChanges(): void {
     });
   });
   if (!n) return;
+  touchData();
   const cacheOk = tryWriteCache(JSON.stringify(getDataObj()));
   // The base follows, so a later merged save (after a failed save, or an edit
   // made before the next load came back) neither takes the owner's edit for

@@ -10,6 +10,7 @@ import { loadNotifReads, refreshBell, renderGreeting } from './header';
 import { island } from '../bridge';
 import { isAccTab } from '../logic/access';
 import { portalInfo } from './nav';
+import { touchData } from '../data/state';
 Object.defineProperties(window, {
   "render": {get: () => render, configurable: true},
 });
@@ -18,6 +19,7 @@ Object.defineProperties(window, {
 
 // --- Render -------------------------------------------------------------------
 export function render(){
+  touchData(); // every edit is followed by a draw: what was computed from the data is computed again (C14)
   // A supplier or client login: only its portal screens (nav.ts) — no firm data here.
   if(portalInfo()){ island()?.renderPortal(); return; }
   if(currentTab==='schedule')   renderSchedulePage();
