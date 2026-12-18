@@ -2,8 +2,10 @@
 
 One conversion per process at a time: the service runs with concurrency 1 (one request per
 instance), and each conversion gets its own LibreOffice profile in a temporary folder, so two
-instances never share one. Hebrew is laid out right to left by LibreOffice itself (the image
-carries the Culmus Hebrew fonts)."""
+instances never share one. The image carries a profile LibreOffice made at build time
+(LO_PROFILE_SEED, the Dockerfile): each conversion starts from a copy of it, so LibreOffice does
+not make a fresh one every time (the isolation stays: a copy per call). Hebrew is laid out right to
+left by LibreOffice itself (the image carries the Culmus Hebrew fonts)."""
 
 import os
 import shutil
@@ -14,6 +16,8 @@ import uuid
 MAX_BYTES = 20 * 1024 * 1024
 TIMEOUT_S = 90
 SOFFICE = os.environ.get("SOFFICE", "soffice")
+# a profile made once (Dockerfile: soffice --terminate_after_init), copied for each conversion; none: a fresh one
+PROFILE_SEED = os.environ.get("LO_PROFILE_SEED", "")
 
 
 class ConvertError(Exception):
@@ -37,6 +41,20 @@ def command(src, outdir, profile):
             "--convert-to", "pdf:writer_pdf_Export", "--outdir", outdir, src]
 
 
+def seed_profile(profile, seed=None):
+    """The conversion's own profile folder, a copy of the seed (PROFILE_SEED) when there is one; a seed missing or not
+    copied leaves the folder to LibreOffice, which makes a fresh profile as before."""
+    seed = PROFILE_SEED if seed is None else seed
+    if not seed or not os.path.isdir(seed):
+        return False
+    try:
+        shutil.copytree(seed, profile)
+        return True
+    except OSError:
+        shutil.rmtree(profile, ignore_errors=True)
+        return False
+
+
 def convert(data, run=subprocess.run):
     """The PDF of a .docx; raises ConvertError with the reason."""
     if len(data) > MAX_BYTES:
@@ -49,6 +67,7 @@ def convert(data, run=subprocess.run):
         with open(src, "wb") as f:
             f.write(data)
         profile = os.path.join(work, "profile-" + uuid.uuid4().hex[:8])
+        seed_profile(profile)
         try:
             run(command(src, work, profile), check=True, timeout=TIMEOUT_S, capture_output=True)
         except subprocess.TimeoutExpired:
