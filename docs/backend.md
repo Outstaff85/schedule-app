@@ -196,7 +196,7 @@ How a feature that sends several AI requests is built, on both ends. Follow it f
 | Where | Sent in parallel |
 |---|---|
 | the scan window (`src/scan/`) | `aiDetectAlign` for every page the lab's page posts |
-| the scan process (`readPages`, `src/scan-process/read.ts`) | `aiDetectAlign` for every page with no face and no kind; every visa page's `aiReadVisa` as soon as it is upright; page 1's `aiReadDoc` as soon as it is upright; the following pages' `aiReadSefach` (two halves each, `prefetchFrom`) while page 1's digits are re-checked; the zoom batches (`aiVerifyFields`), one per page |
+| the scan process (`readPages`, `src/scan-process/read.ts`) | `aiDetectAlign` for every page with no face and no kind; every visa page's `aiReadVisa` as soon as it is upright; page 1's `aiReadDoc` as soon as it is upright; the following pages' `aiReadSefach` (two halves each, `prefetchFrom`) while page 1's digits are re-checked — a `sefach` page after a page 1 the scanner calls an ID card or passport already beside page 1's read; the zoom batches (`aiVerifyFields`), one per page |
 | `findScanFields` (`src/manager/page/worker-window.ts`) | one `aiVerifyFields` zoom batch per page after the one `aiFindField` |
 | hours import | `aiReadHoursTable` per page of every file |
 | uploads | `fileToUploadPages` / `fileForStorage` and `uploadWorkerFile` per file |
