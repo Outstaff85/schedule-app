@@ -2690,7 +2690,7 @@ let fsSeen = 0;
     if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action + (b.transfer ? '-transfer' : ''));
     if (b.action === 'build') return answer({error: STUCK});
     if (b.action === 'withdraw') return answer({ok: true});
-    if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}});
+    if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}, transfer: null});
     if (b.action === 'list') return answer({ok: true, requests: [{id: 'r-stuck', workerId: 'w2', status: 'signing', signDate: '01/11/2026', sentAt: '2026-10-31T10:00:00.000Z',
       signedAtIso: new Date().toISOString(), buildError: STUCK}]});
     return r.fallback();

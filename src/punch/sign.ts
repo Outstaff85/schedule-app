@@ -18,7 +18,7 @@ export async function signFn<T = Record<string, unknown>>(body: Record<string, u
 }
 
 /** Reads, in one call, whether documents wait for this worker's signature (or were signed) and whether another firm
- *  asks for the worker (the answer's `transfer`; a server that did not read it leaves the page's as it was). A
+ *  asks for the worker (the answer's `transfer`; a server that did not answer it: read apart, loadTransferState). A
  *  signing whose PDFs are not built yet is built, each once. Never throws. */
 export async function loadSignState(): Promise<void> {
   if (!wpToken() || !navigator.onLine) return;
@@ -27,7 +27,8 @@ export async function loadSignState(): Promise<void> {
     set(j.transfer !== undefined ? { signReq: j.request, transfer: j.transfer } : { signReq: j.request });
     const builds: Promise<void>[] = [];
     if (j.request?.status === 'signing' && builtFor !== j.request.id) builds.push(buildSigned());
-    if (j.transfer?.status === 'signing' && movedFor !== j.transfer.id) builds.push(buildTransfer());
+    if (j.transfer === undefined) builds.push(loadTransferState());  // a server (an older one, or its read failed) that did not answer it: asked apart
+    else if (j.transfer?.status === 'signing' && movedFor !== j.transfer.id) builds.push(buildTransfer());
     await Promise.all(builds);
   } catch { /* kept as it was */ }
 }
