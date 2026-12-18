@@ -9,8 +9,9 @@
 // automatic training cycle on the owner's PC: its last cycles (docs/scan-training.md → The automatic cycle → Reports).
 // The figures and the settings come from scan_feedback (src/scan/server.ts).
 import * as React from 'react';
-import { IconExternalLink } from '@tabler/icons-react';
+import { IconBook, IconCreditCard, IconExternalLink, IconFileText, IconId, IconLicense, IconWorld } from '@tabler/icons-react';
 import { tr } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
 import { CheckGrid, CheckTile } from '@/components/ui/checkbox';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -27,9 +28,10 @@ import type { AdminSnapshot, ManagerBridge } from './bridge';
 const RETRAIN_AT = 20, DOCTYPE_AT = 20; // functions/feedback.py RETRAIN_AT, DOCTYPE_AT
 const DOCTYPES = ['id_front', 'id_back', 'sefach', 'passport', 'contract'] as const;
 const HF_MODELS = 'https://huggingface.co/OutStaff/scanner-models';
-/** The real documents by kind (functions/feedback.py REAL_KINDS), as Admin → Scanner names them. */
-const REAL_KINDS: [string, string][] = [['visa', 'Visas'], ['passport_foreign', 'Foreign passports'], ['passport_isr', 'Israeli passports'],
-  ['id_front', 'ID cards (front)'], ['id_back', 'ID cards (back)'], ['sefach', 'Appendices (ספח)']];
+/** The real documents by kind (functions/feedback.py REAL_KINDS), as Admin → Scanner names them, each with its icon. */
+const REAL_KINDS: [string, string, typeof IconId][] = [['visa', 'Visas', IconLicense], ['passport_foreign', 'Foreign passports', IconWorld],
+  ['passport_isr', 'Israeli passports', IconBook], ['id_front', 'ID cards (front)', IconId], ['id_back', 'ID cards (back)', IconCreditCard],
+  ['sefach', 'Appendices (ספח)', IconFileText]];
 
 async function versionOf(path: string): Promise<string> {
   try { const r = await fetch(path, { cache: 'no-cache' }); return r.ok ? String((await r.json()).version || '—') : '—'; } catch { return '—'; }
@@ -38,6 +40,8 @@ const pct = (a: number, b: number) => (b ? Math.round((100 * a) / b) + '%' : '�
 
 export function ScanAdmin({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }) {
   const [stats, setStats] = React.useState<TrainingStats | null>(null);
+  /** a training's real documents (functions/feedback.py REAL_NEEDED, given with the stats) */
+  const need = stats?.realNeeded || 30;
   const [set, setSet] = React.useState<ScanSettings | null>(null);
   const [versions, setVersions] = React.useState<{ lab: string; site: string } | null>(null);
   const [err, setErr] = React.useState('');
@@ -83,14 +87,22 @@ export function ScanAdmin({ snap, api }: { snap: AdminSnapshot; api: ManagerBrid
       </Section>
 
       <Section label={tr('Real documents collected')} panel>
-        <p className="mb-2 text-sm text-muted-foreground">{tr('Counted on each document saved after a scan; a passport is Israeli by the nationality its zone gives, else the AI\'s.')}</p>
+        {/* owner, 2026-12-18 (design B of six): per kind a bar of the new documents since the last training, up to the
+            number a training needs (REAL_NEEDED), green once reached */}
+        <p className="mb-3 text-sm text-muted-foreground">{tr('New since the last training, out of the {0} a training needs', { 0: need })}</p>
         {!stats ? <Skeleton className="h-24 w-full" /> : (
-          <div className="grid gap-1 text-sm" data-testid="scan-real">
-            {REAL_KINDS.map(([k, label]) => {
-              const n = stats.realDocs?.[k] || { all: 0, since: 0 };
-              return <div key={k} className="flex justify-between gap-3" data-kind={k} data-all={n.all} data-since={n.since}>
-                <span>{tr(label)}</span>
-                <span className="text-muted-foreground">{tr('{0} in all · {1} since the last training', { 0: n.all, 1: n.since })}</span>
+          <div className="grid gap-3.5" data-testid="scan-real">
+            {REAL_KINDS.map(([k, label, Icon]) => {
+              const n = stats.realDocs?.[k] || { all: 0, since: 0 }, full = n.since >= need;
+              return <div key={k} className="grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-2.5" data-kind={k} data-all={n.all} data-since={n.since}>
+                <Icon className="size-[22px] text-muted-foreground" aria-hidden />
+                <div className="grid gap-1.5">
+                  <span className="text-sm">{tr(label)}</span>
+                  <div className="h-2 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-label={tr(label)} aria-valuemin={0} aria-valuemax={need} aria-valuenow={Math.min(n.since, need)}>
+                    <div data-testid="scan-real-bar" className={cn('h-full rounded-full', full ? 'bg-ok' : 'bg-[var(--cyan-text)]')} style={{ width: Math.min(100, (100 * n.since) / need) + '%' }} />
+                  </div>
+                </div>
+                <span data-testid="scan-real-n" className="font-mono text-sm">{n.since}/{need}</span>
               </div>;
             })}
           </div>

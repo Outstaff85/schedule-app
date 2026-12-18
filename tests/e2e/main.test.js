@@ -5008,6 +5008,8 @@ let fsSeen = 0;
       he: root.querySelector('[data-testid="scan-he"]').textContent,
       real: [...root.querySelectorAll('[data-testid="scan-real"] [data-kind]')].map(r => r.dataset.kind + ':' + r.dataset.all + '/' + r.dataset.since).join(','),
       realText: (root.querySelector('[data-testid="scan-real"] [data-kind="passport_isr"]') || {}).textContent,
+      // owner, 2026-12-18 (design B): each kind a bar of its new documents out of the 30 a training needs
+      bars: [...root.querySelectorAll('[data-testid="scan-real-bar"]')].map(b => b.style.width.replace(/\.\d+/, '')).join(),
       on: root.querySelector('[data-testid="scan-collect"] [data-firm="tenant-one"]').getAttribute('data-state'),
       loop: [...root.querySelectorAll('[data-testid="scan-loop-row"]')].map(r => r.dataset.state + '|' + r.textContent + '|' + ((r.querySelector('[data-testid="scan-loop-pr"]') || {}).href || '')).join(' / ')};
   }));
@@ -5022,8 +5024,8 @@ let fsSeen = 0;
   ok(sa.shown && sa.figs.endsWith(',42/20,5/20,7,3') && sa.mode === 'shadow' && /10 pages/.test(sa.shadow) && /90%/.test(sa.shadow) && /80%/.test(sa.shadow) && /4 passports/.test(sa.mrz) && /75%/.test(sa.mrz) && /50%/.test(sa.mrz) && /5 ID cards/.test(sa.he) && /80%/.test(sa.he) && /60%/.test(sa.he) && sa.on === 'checked'
     && sa.after && /"mixed"/.test(sa.sent) && /"tenant-one":false/.test(sa.sent),
     'Admin → Scanner: the figures, the shadow, the passport zone reader\'s and the Hebrew field reader\'s shadow, the document type model set to Mixed and a firm\'s full documents turned off (scan_feedback) ' + JSON.stringify(sa));
-  ok(sa.real === 'visa:6/2,passport_foreign:9/4,passport_isr:3/1,id_front:11/5,id_back:0/0,sefach:7/7' && /Israeli passports.*3 in all · 1 since the last training/.test(sa.realText || ''),
-    'Admin → Scanner: the real documents collected by kind — visas, foreign and Israeli passports apart, ID card front and back, ספח — in all and since the last training ' + JSON.stringify({real: sa.real, text: sa.realText}));
+  ok(sa.real === 'visa:6/2,passport_foreign:9/4,passport_isr:3/1,id_front:11/5,id_back:0/0,sefach:7/7' && sa.realText === 'Israeli passports1/30' && sa.bars === '6%,13%,3%,16%,0%,23%',
+    'Admin → Scanner: the real documents collected by kind — visas, foreign and Israeli passports apart, ID card front and back, ספח — a bar each of the new ones out of the 30 a training needs ' + JSON.stringify({real: sa.real, text: sa.realText, bars: sa.bars}));
   ok(/^rejected\|.*Not better — nothing published.*Document type: not better.*Document type: turn exam under 98%\| \/ published\|.*Published to the lab · v9.*Document edges: better.*Merge the pull request.*\|https:\/\/github\.com\/Outstaff85\/schedule-app\/pull\/400$/.test(sa.loop || ''),
     'Admin → Scanner → Automatic training: the last cycles newest first — the state, the version, each model\'s verdict, the reason and the PR link ' + JSON.stringify(sa.loop));
   // Admin lists draw 10 rows at first (Errors, Timings), at phone and desktop sizes
