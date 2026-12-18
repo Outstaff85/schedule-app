@@ -28,6 +28,11 @@ const punchKey = (): string => PUNCH_KEY_PREFIX + (fsTenantId() || '_anon');
 // raw null: localStorage could not hold the list, which then lives only here.
 // The punch page keeps the same copy of its own 'punchLog' (src/punch/core.ts).
 let mem: {key: string; raw: string | null; log: Rec[]} | null = null;
+// The log's revision: bumped on every save of it and every new parse (another firm's log, a change written by
+// someone else). Callers change rows of the list in place and save it, so the list itself is no change signal;
+// what is computed from it (the Salary rows, the punch log's view) is kept while this is the same.
+let rev = 0;
+export const punchLogRev = (): number => rev;
 export function getPunchLog(): Rec[] {
   const key = punchKey();
   if (mem && mem.key === key && mem.raw === null) return mem.log;
@@ -37,12 +42,14 @@ export function getPunchLog(): Rec[] {
   let log: Rec[];
   try { log = JSON.parse(raw || '[]'); } catch { log = []; }
   if (!Array.isArray(log)) log = [];
+  rev++;
   mem = raw == null ? null : {key, raw, log};
   return log;
 }
 export function savePunchLog(log: Rec[]): void {
   const key = punchKey();
   const raw = JSON.stringify(log);
+  rev++;
   try { localStorage.setItem(key, raw); mem = {key, raw, log}; }
   catch (e) {
     console.warn('Punch cache write failed', e);
@@ -89,21 +96,40 @@ export function periodPunchStart(period: string): Date | null {
   if (/^m:\d{4}-\d{2}$/.test(period)) { const [y, m] = period.slice(2).split('-').map(Number); return new Date(y, m - 1, 0); }
   return null; // week / this month: inside the live window
 }
+// The live listener (its firm, and whether it still runs): a refresh (Today's pull-to-refresh, a load that came back
+// later) keeps a listener that runs — a new one would read the whole window again (tabs-4) — and starts one only
+// when none runs (none yet, its first load failed, or it stopped: onError).
+let live: {tenant: string; ok: boolean} | null = null;
+// The later snapshots are merged together (C11): a burst of punches (a shift's start) is one merge, one write of
+// the cache and one 'punches' event, PUNCH_MERGE_MS after the last of them; the newest snapshot holds them all.
+export const PUNCH_MERGE_MS = 150;
+let laterEntries: Rec[] | null = null, laterTimer: ReturnType<typeof setTimeout> | undefined;
+function mergeLater(entries: Rec[]): void {
+  laterEntries = entries;
+  clearTimeout(laterTimer);
+  laterTimer = setTimeout(() => { const e = laterEntries; laterEntries = null; laterTimer = undefined; if (e) mergeRemotePunches(e); }, PUNCH_MERGE_MS);
+}
 async function gsLoadPunchLog(): Promise<Rec[] | null> {
   // A live listener — the first snapshot is the load, and every later change
-  // (a worker's punch on another device) is merged in at once.
+  // (a worker's punch on another device) is merged in.
+  const me = {tenant: fsTenantId() as string, ok: true};
+  live = me;
   try {
     const since = punchWindowStart();
     if (!loadedFrom || loadedFrom > since) loadedFrom = since;
-    return await (await loadFirestoreBackend()).listenPunches(fsTenantId(), entries => mergeRemotePunches(entries), since);
-  } catch (e: any) { console.warn('Firestore punch load failed: ' + ((e && e.message) || e)); return null; }
+    return await (await loadFirestoreBackend()).listenPunches(me.tenant, mergeLater, since, () => { me.ok = false; });
+  } catch (e: any) { me.ok = false; console.warn('Firestore punch load failed: ' + ((e && e.message) || e)); return null; }
 }
 // The first load of the punches (a promise): Accounting → Hours approvals
 // waits for it, so a day is never compared with a punch log still loading
 // (which showed an approved day as "Changed after approval").
 let synced: Promise<void> | null = null;
 export const punchSynced = (): Promise<void> | null => synced;
+/** The listener of this firm runs (or is starting): a sync keeps it. */
+export const punchListenerLive = (): boolean => !!(live && live.ok && live.tenant === fsTenantId() && synced);
 export function syncPunchesFromGS(): Promise<void> {
+  if (punchListenerLive()) return synced!;
+  clearTimeout(laterTimer); laterEntries = null; laterTimer = undefined;
   synced = (async () => {
     const remote = await gsLoadPunchLog();
     if (!remote) return;

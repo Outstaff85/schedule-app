@@ -20,6 +20,14 @@ var Payroll = (function(exports) {
 		return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 	}
 	var tsOf = (p) => new Date(p.ts).getTime();
+	function byTime(entries) {
+		const keyed = entries.map((e) => ({
+			e,
+			t: tsOf(e)
+		}));
+		keyed.sort((a, b) => a.t - b.t);
+		return keyed.map((x) => x.e);
+	}
 	var minsFull = (t) => {
 		const [h, m] = t.split(":").map(Number);
 		return h * 60 + m;
@@ -41,7 +49,7 @@ var Payroll = (function(exports) {
 		return dur;
 	}
 	function analyzeDayPunches(entries, date, opts) {
-		const chrono = [...entries].sort((a, b) => tsOf(a) - tsOf(b));
+		const chrono = byTime(entries);
 		let hours = 0, openIn = null;
 		const warnings = [], codes = [];
 		const tr = opts && opts.tr;
@@ -114,7 +122,7 @@ var Payroll = (function(exports) {
 		};
 	}
 	function groupPunchesIntoShifts(entries) {
-		const chrono = [...entries].sort((a, b) => tsOf(a) - tsOf(b));
+		const chrono = byTime(entries);
 		const buckets = [];
 		let cur = null;
 		chrono.forEach((e) => {
