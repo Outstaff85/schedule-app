@@ -493,3 +493,26 @@ def test_the_functions_token_is_dropped_when_refused_and_never_reused_past_its_e
     contracts._tokens.clear()
     contracts._server_id_token(aud)
     assert aud not in contracts._tokens
+
+
+def test_the_docx2pdf_address_is_read_once_and_kept_for_a_while(monkeypatch):
+    """C32: the service's address (appConfig/docx2pdf) is kept in the process for URL_TTL_S once found — one Firestore
+    read for many conversions; '' (not deployed yet) is never kept; past the TTL it is read again."""
+    reads = []
+
+    class CountingDb(UrlDb):
+        def collection(self, name):
+            if name == "appConfig":
+                reads.append(name)
+            return super().collection(name)
+    monkeypatch.setattr(contracts, "_url_hit", None)
+    empty = CountingDb(url="")
+    reads.clear()
+    assert contracts.docx_service_url(empty) == "" and contracts.docx_service_url(empty) == "" and len(reads) == 2
+    db = CountingDb()
+    reads.clear()
+    assert [contracts.docx_service_url(db) for _ in range(3)] == ["https://docx2pdf-x.run.app"] * 3 and len(reads) == 1
+    now = __import__("time").time()
+    monkeypatch.setattr(contracts.time, "time", lambda: now + contracts.URL_TTL_S + 1)
+    contracts.docx_service_url(db)
+    assert len(reads) == 2

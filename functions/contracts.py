@@ -722,12 +722,29 @@ class ConvertUnavailable(RuntimeError):
     stays as it was, retryable (E_CONVERT_BUSY)."""
 
 
+URL_TTL_S = 10 * 60
+_url_hit = None  # (the Firestore client it was read from, the address, the time it is used until)
+_url_lock = __import__("threading").Lock()
+
+
 def docx_service_url(db):
-    """The docx2pdf Cloud Run service's address, written by its deploy (appConfig/docx2pdf.url); '' until then."""
+    """The docx2pdf Cloud Run service's address, written by its deploy (appConfig/docx2pdf.url); '' until then. Kept in
+    the process for URL_TTL_S once found (a Word build or upload no longer reads Firestore for it each time; a redeploy
+    that moves it is seen within the TTL); '' is never kept, so the first deploy is seen on the next call."""
+    global _url_hit
+    now = time.time()
+    with _url_lock:
+        hit = _url_hit
+    if hit and hit[0] is db and now < hit[2]:
+        return hit[1]
     try:
-        return str((db.collection("appConfig").document("docx2pdf").get().to_dict() or {}).get("url") or "")
+        url = str((db.collection("appConfig").document("docx2pdf").get().to_dict() or {}).get("url") or "")
     except Exception:
         return ""
+    if url:
+        with _url_lock:
+            _url_hit = (db, url, now + URL_TTL_S)
+    return url
 
 
 _tokens = {}  # audience → (ID token, the time it is used until): the functions' own identity, reused for 50 minutes at most
