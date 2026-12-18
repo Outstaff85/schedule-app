@@ -118,3 +118,30 @@ def test_delete_worker_doc_reads_the_worker_once_and_its_signings_beside_it(monk
     assert (status, out) == (200, {"ok": True}) and path not in b.store
     assert reads == [("tenants", "t1", "workers", "w1")]
     assert sorted(s[0] for s in db.streams) == ["tenants/t1/signRequests", "transferRequests"]
+
+
+def test_anthropic_requests_share_one_session(monkeypatch):
+    """scan-process-ai-5: every request to Anthropic goes through ai.session() — one requests.Session, created once
+    even when threads ask at once, its https pool sized for ai_read's concurrency."""
+    import threading
+    monkeypatch.setattr(ai, "_session", None)
+    got, start = [], threading.Barrier(8, timeout=5)
+
+    def ask():
+        start.wait()
+        got.append(ai.session())
+    ts = [threading.Thread(target=ask) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len({id(s) for s in got}) == 1
+    adapter = got[0].get_adapter("https://api.anthropic.com/v1/messages")
+    assert adapter._pool_maxsize == ai.SESSION_POOL == 20
+
+    sent = []
+
+    class Resp:
+        status_code, text, headers = 200, "{}", {}
+
+    monkeypatch.setattr(got[0], "post", lambda url, **kw: sent.append((url, kw["timeout"])) or Resp())
+    assert main._anthropic_post(ai.ANTHROPIC_URL, {}, {}, 30) == (200, "{}", {"retry-after": None})
+    assert sent == [(ai.ANTHROPIC_URL, (ai.CONNECT_TIMEOUT, 30))]

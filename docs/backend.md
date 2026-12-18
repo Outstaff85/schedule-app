@@ -217,7 +217,7 @@ Rules:
 | `timeout_sec` | 300 | a slow reply plus the retries |
 | `min_instances` | 0 | an idle function costs nothing; the first call of the day may still start cold |
 
-Conditions for `concurrency` > 1: requests run in threads of one process, so a handler keeps no per-request state in globals, and a shared object is created once under a lock (`_db()` with `threading.Lock`). A new function that receives parallel calls copies these settings and conditions.
+Conditions for `concurrency` > 1: requests run in threads of one process, so a handler keeps no per-request state in globals, and a shared object is created once under a lock (`_db()` with `threading.Lock`; the one `requests.Session` every request to Anthropic goes through, `ai.session()`, its https pool `SESSION_POOL` 20 connections, so a call after the first reuses a kept connection instead of a new TLS handshake). A new function that receives parallel calls copies these settings and conditions.
 
 **functions/ (perf review C20).** The project's Storage bucket (`_model_bucket`, one of `MODEL_BUCKETS`) is found once per instance, under a lock (`_bucket_lock`): its probe — a one-object list of each possible name — is not paid again on every `contract_templates`, `sign_documents` or `worker_docs` call; a failed probe is not kept, so the next call tries again (`tests/auth/test_scan_feedback.py`).
 

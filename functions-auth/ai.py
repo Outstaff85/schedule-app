@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -54,6 +55,28 @@ READ_TIMEOUTS = {"aiReadHoursTable": 150}
 # (AI_ABORT_MS, src/scan-process/ai.ts); the hours table under ai_read's 300 s function timeout.
 CALL_BUDGET = 95
 CALL_BUDGETS = {"aiReadHoursTable": 280}
+
+
+# One HTTP session for every request to Anthropic (perf review scan-process-ai-5): its kept connections spare each call
+# after the first a new TLS handshake. ai_read serves up to 20 requests at once (concurrency=20), so the pool keeps up
+# to SESSION_POOL connections; created on first use, under a lock (requests run in threads).
+SESSION_POOL = 20
+_session = None
+_session_lock = threading.Lock()
+
+
+def session():
+    """The module's one requests.Session (created once, thread-safe), its pool sized for ai_read's concurrency."""
+    global _session
+    if _session is None:
+        with _session_lock:
+            if _session is None:
+                import requests
+                from requests.adapters import HTTPAdapter
+                s = requests.Session()
+                s.mount("https://", HTTPAdapter(pool_connections=1, pool_maxsize=SESSION_POOL))
+                _session = s
+    return _session
 
 
 def read_timeout(action):

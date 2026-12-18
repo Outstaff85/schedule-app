@@ -160,14 +160,14 @@ def test_post_timeouts_and_headers(monkeypatch):
     def fake(url, json=None, headers=None, timeout=None):
         calls.append(timeout)
         return Resp()
-    monkeypatch.setattr(requests, "post", fake)
+    monkeypatch.setattr(ai.session(), "post", fake)  # the one session (scan-process-ai-5)
     assert ns["_anthropic_post"]("u", {}, {}) == (429, "{}", {"retry-after": "3"}) and calls == [(ai.CONNECT_TIMEOUT, 75)]
     ns["_anthropic_post"]("u", {}, {}, ai.read_timeout("aiReadHoursTable"))
     assert calls[-1] == (ai.CONNECT_TIMEOUT, 150)
 
     def slow(*a, **k):
         raise requests.exceptions.ReadTimeout("read timed out")
-    monkeypatch.setattr(requests, "post", slow)
+    monkeypatch.setattr(ai.session(), "post", slow)
     with pytest.raises(ai.AnswerTimeout):
         ns["_anthropic_post"]("u", {}, {})
     assert ai.exception_pause(0, requests.exceptions.ConnectTimeout("c"), 0) == 1.5

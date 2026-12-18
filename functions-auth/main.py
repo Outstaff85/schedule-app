@@ -366,7 +366,7 @@ def _anthropic_post(url, payload, headers, read=ai.READ_TIMEOUT):
     """One request to Anthropic: ai.CONNECT_TIMEOUT to connect, `read` seconds for the answer (ai.read_timeout of
     the action); a missing answer is raised as ai.AnswerTimeout, never tried again."""
     try:
-        resp = requests.post(url, json=payload, headers=headers, timeout=(ai.CONNECT_TIMEOUT, read))
+        resp = ai.session().post(url, json=payload, headers=headers, timeout=(ai.CONNECT_TIMEOUT, read))
     except requests.exceptions.ReadTimeout as e:
         raise ai.AnswerTimeout(str(e)) from e
     return resp.status_code, resp.text, {"retry-after": resp.headers.get("retry-after")}
