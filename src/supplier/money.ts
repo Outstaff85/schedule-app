@@ -13,9 +13,23 @@ import type { CommissionRate, SClient, SPunch, SupplierData, SWorker } from './a
 
 export interface MonthShift { date: Date; inTime: string; outTime: string; hours: number }
 
+// Each worker's punches, bucketed once per load (the punches array is new on every load or patch): pricing a month
+// then filters a worker's own punches, not the whole 13 months of every worker. The same punches in the same order
+// as a filter by workerId, so the pairing (an overnight shift across a month's end too) is unchanged.
+const byWorker = new WeakMap<SPunch[], Map<string, SPunch[]>>();
+export function punchesOf(punches: SPunch[], workerId: string): SPunch[] {
+  let m = byWorker.get(punches);
+  if (!m) {
+    m = new Map();
+    for (const e of punches) { const l = m.get(e.workerId); if (l) l.push(e); else m.set(e.workerId, [e]); }
+    byWorker.set(punches, m);
+  }
+  return m.get(workerId) || [];
+}
+
 /** The worker's shifts in a month (year, month 0–11): the first IN, the last OUT, the hours (the short check). */
 export function workerMonthShifts(punches: SPunch[], workerId: string, year: number, month: number): MonthShift[] {
-  return groupPunchesIntoShifts(punches.filter(e => e.workerId === workerId))
+  return groupPunchesIntoShifts(punchesOf(punches, workerId))
     .filter(b => b.date.getFullYear() === year && b.date.getMonth() === month)
     .map(b => {
       const res = analyzeDayPunches(b.entries, b.date);
@@ -83,7 +97,7 @@ export function payRows(d: SupplierData, year: number, month: number): PayRow[] 
   return d.workers.map(w => {
     const seen = new Set<string>(), days = new Set<string>(), shifts: { date: Date; hours: number }[] = [];
     let hours = 0, pay = 0;
-    groupPunchesIntoShifts(d.punches.filter(e => e.workerId === w.id))
+    groupPunchesIntoShifts(punchesOf(d.punches, w.id))
       .filter(b => b.date.getFullYear() === year && b.date.getMonth() === month)
       .forEach(b => {
         const h = analyzeDayPunches(b.entries, b.date).hours;

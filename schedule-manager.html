@@ -12,6 +12,9 @@
 <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://europe-west3-schedule-odinson.cloudfunctions.net" crossorigin>
 <link rel="preload" href="firestore-backend.js" as="script" vite-ignore>
+<!-- the text's two faces (DM Sans 400 / 500), found before fonts.css is read -->
+<link rel="preload" href="fonts/dm-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin vite-ignore>
+<link rel="preload" href="fonts/dm-sans-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin vite-ignore>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js">
@@ -353,8 +356,9 @@ body:has(.overlay.open){overflow:hidden}
 .overlay,.overlay>.modal{overscroll-behavior:contain}
 </style>
 <link rel="stylesheet" href="og.css" vite-ignore>
-<!-- the one copy of the shift pairing and pay (src/lib/payroll.ts; docs/accounting.md) -->
-<script src="payroll.js" vite-ignore></script>
+<!-- the one copy of the shift pairing and pay (src/lib/payroll.ts; docs/accounting.md); deferred: it runs after parsing,
+     still before the page's module (deferred scripts and modules run in document order) -->
+<script src="payroll.js" defer vite-ignore></script>
 <style>
   /* Odinson Glass form fields (mockup 04, owner 2026-10-13): every field in a
      window is a soft rounded glass box — 38px tall, 12px corners, a faint fill

@@ -9,6 +9,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && node scripts/build-globals.mjs --check && vite build && node scripts/copy-static.mjs",
+    "build:dist": "vite build && node scripts/copy-static.mjs",
     "build:payroll": "node scripts/build-globals.mjs",
     "build:globals": "node scripts/build-globals.mjs",
     "preview": "vite preview",

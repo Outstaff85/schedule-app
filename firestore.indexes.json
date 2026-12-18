@@ -167,6 +167,60 @@
       "fieldPath": "deleteAt",
       "ttl": true,
       "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "schedule",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "dateShifts",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "dayOverrides",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "clientRates",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "docs",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "scanPages",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "punches",
+      "fieldPath": "gpsWarnings",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "errors",
+      "fieldPath": "stack",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "timings",
+      "fieldPath": "details",
+      "ttl": false,
+      "indexes": []
     }
   ]
 }
