@@ -172,6 +172,15 @@ function walk(dir, base = '') {
     if (!m || !assetFiles.includes(m[1]) || !fs.readdirSync(path.join(DIST, 'assets')).filter(f => f.endsWith('.css')).some(f => fs.readFileSync(path.join(DIST, 'assets', f), 'utf8').includes(m[1])))
       errs.push(`dist/worker-punch.html: DM Sans ${w} not preloaded at the hashed name its CSS uses`);
   }
+  // A field firestore.indexes.json exempts from the automatic indexes (docs/backend.md → Indexes) is never queried by the
+  // site's code (production would refuse the query; the emulators would not notice). The server's code: tests/auth/test_index_exemptions.py.
+  const exempt = (JSON.parse(fs.readFileSync(path.join(ROOT, 'firestore.indexes.json'), 'utf8')).fieldOverrides || [])
+    .filter(o => Array.isArray(o.indexes) && !o.indexes.length && !o.ttl).map(o => o.fieldPath);
+  for (const f of srcFiles) {
+    const code = fs.readFileSync(path.join(ROOT, 'src', f), 'utf8');
+    for (const m of code.matchAll(/\b(?:where|orderBy)\(\s*['"]([A-Za-z_.]+)['"]/g))
+      if (exempt.includes(m[1].split('.')[0])) errs.push(`src/${f}: queries ${m[1]}, which firestore.indexes.json exempts from indexing`);
+  }
   // /supplier and /client (docs/portals.md): a Hosting redirect to the manager app, no page served to only send on
   for (const src of ['/supplier', '/client']) {
     const r = (fb.hosting.redirects || []).find(x => x.source === src);
