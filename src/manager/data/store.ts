@@ -232,15 +232,15 @@ function afterServerLoad(): void {
   applyHrWorkerChanges(); // an HR's worker changes reported while the load was on its way
   emit('loaded');
 }
-// The live watchers that start with the load, not after it (C5, C9): the punches and the hours batches for every
+// The live watchers that start with the load, not after it (C5): the punches and the hours batches for every
 // login but an own-workers HR (its cached punches are kept by the workers the server gives it, so its punches wait
-// for that list), and an HR's worker list — the same query as the load's, so the SDK answers both from one read of
-// the workers instead of two; its changes are applied once the load is in (applyHrWorkerChanges).
+// for that list). An HR's worker list is NOT started here: listenWorkers reports changes against the load's
+// reference copy and drops every snapshot that comes before the load has set it, so a change made while the load
+// is on its way would be lost for good (the load read before it, its snapshot dropped) — it starts after the load.
 function startWatchersWithLoad(): void {
   const s = getSession();
   if (!s || !fsTenantId() || s.role === 'supplier' || s.role === 'client') return;
   if (!(s.role === 'hr' && s.ownOnly)) { void syncPunchesFromGS(); watchHoursBatches(); }
-  if (s.role === 'hr') watchHrWorkers();
 }
 
 export async function loadData(): Promise<void> {
@@ -315,8 +315,8 @@ export function latestHoursBatch(workerId: unknown): Rec | null {
 type WorkerChange = {added: Rec[]; removed: string[]; changed: {data: Rec; unsaved: (item: Rec) => boolean}[]};
 let hrWorkersWatched = false;
 const hrWorkerChanges: WorkerChange[] = [];
-// The changes wait until a server load has been applied: the listener starts with the load (C9), and a change it
-// reports before the load's data is on the screen would be applied to the cached list, then replaced by the older load.
+// The changes wait until a server load has been applied (a guard: the listener starts after the load, see
+// startWatchersWithLoad); a change applied to the cached list before the load would be replaced by the older load.
 let serverLoadApplied = false;
 
 // A worker's signed fields and the documents a signing puts on (only the server writes them: functions/signing.py

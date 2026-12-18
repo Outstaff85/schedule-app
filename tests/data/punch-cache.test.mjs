@@ -63,6 +63,7 @@ const M = await import(pathToFileURL(path.join(TMP, 'punch-cache.js')).href);
 let parses = 0;
 const realParse = JSON.parse;
 JSON.parse = function (t, ...a) { if (typeof t === 'string' && t.startsWith('[')) parses++; return realParse.call(this, t, ...a); };
+const stubBackend = {};
 const setSession = tenant => ls.setItem('schedMgr_session', JSON.stringify({ uid: 'u1', role: 'tenant_admin', tenantId: tenant, viewingTenantId: tenant }));
 const punch = (id, w = 'w1') => ({ id, workerId: w, type: 'in', ts: '2026-12-01T08:00:00.000Z', time: '10:00' });
 
@@ -197,9 +198,9 @@ await run('a sync keeps a listener that runs (no new read), starts one after it 
   setSession('t1');
   ls.setItem('punchLog:t1', '[]');
   const calls = [];
-  globalThis.__fsBackendLoad = Promise.resolve({
-    listenPunches(t, onChange, since, onError) { calls.push({ t, onChange, onError }); return Promise.resolve([punch('a')]); },
-  });
+  // the data layer keeps the first backend it is handed (one load per page): later checks add to this object
+  globalThis.__fsBackendLoad = Promise.resolve(stubBackend);
+  stubBackend.listenPunches = (t, onChange, since, onError) => { calls.push({ t, onChange, onError }); return Promise.resolve([punch('a')]); };
   let events = 0; M.onData('punches', () => { events++; });
   await M.syncPunchesFromGS();
   assert.equal(calls.length, 1);
@@ -224,6 +225,31 @@ await run('a sync keeps a listener that runs (no new read), starts one after it 
   assert.ok(!M.punchListenerLive(), 'a listener that stopped is not live');
   await M.syncPunchesFromGS();
   assert.equal(calls.length, 2, 'the next sync starts a new one');
+  delete globalThis.__fsBackendLoad;
+});
+
+// An HR's worker listener reports changes against the load's reference copy and drops the snapshots that come before
+// the load has set it: started with the load, a change made while the load is on its way would be lost for good. It
+// starts only after the load (startWatchersWithLoad does not start it).
+await run("an HR's worker listener starts only after the load is in", async () => {
+  ls.setItem('schedMgr_session', JSON.stringify({ uid: 'h1', role: 'hr', tenantId: 't1', viewingTenantId: 't1' }));
+  let release, workerWatch = 0;
+  const loaded = new Promise(r => { release = r; });
+  Object.assign(stubBackend, {
+    currentUser: () => ({ uid: 'h1' }),
+    loadSchedule: () => loaded,
+    listenWorkers: () => { workerWatch++; return Promise.resolve(); },
+    listenPendingHours: () => Promise.resolve(),
+    scheduleBaseOf: () => null,
+  });
+  globalThis.__fsBackendLoad = Promise.resolve(stubBackend);
+  const done = M.loadData();
+  for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0));
+  assert.equal(workerWatch, 0, 'not started while the load is on its way');
+  release({ workers: [{ id: 'w1', name: 'A' }], clients: [], suppliers: [], weekStart: null, savedAt: null });
+  await done;
+  for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0));
+  assert.equal(workerWatch, 1, 'started once the load is in');
   delete globalThis.__fsBackendLoad;
 });
 
