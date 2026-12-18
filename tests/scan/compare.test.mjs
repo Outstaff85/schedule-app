@@ -139,18 +139,23 @@ vm.createContext(newCtx);
 vm.runInContext(newCode, newCtx);
 const SP = newCtx.ScanProcess;
 async function newRun(pages) {
-  const imgs = byImg(pages), calls = [];
+  const imgs = byImg(pages), calls = [], on = [], asked = new Set(), early = [];
   // the app's readers (ai.ts) over a stand-in for ai_read
   const call = async (action, body) => {
     const pg = imgs[body.image];
-    calls.push(action + (body.part ? ':' + body.part : ''));
+    // a ספח half asked again alone (its first answer failed): the scan process's own retry, counted apart
+    const k = action + (body.part ? ':' + body.part : '') + '@' + body.image, again = action === 'aiReadSefach' && body.part && asked.has(k);
+    asked.add(k);
+    // a ספח read started before page 1's full read answered (page 1 the scanner's ID card or passport)
+    if (action === 'aiReadSefach' && pg.kind === 'sefach' && pg !== pages[0] && ['id_front', 'passport'].includes(pages[0].kind)) early.push(body.image);
+    calls.push(action + (body.part ? ':' + body.part : '') + (again ? ':again' : '')); on.push(body.image);
     return action === 'aiReadDoc' ? { parsed: clone(pg.doc) } : action === 'aiReadSefach' ? { parsed: answer(pg, body.part) } : { error: 'unexpected ' + action };
   };
-  const verifierFor = img => async jobs => { calls.push('aiVerifyFields'); return verifyValues(imgs[img.b64], jobs); };
+  const verifierFor = img => async jobs => { calls.push('aiVerifyFields'); on.push(img.b64); return verifyValues(imgs[img.b64], jobs); };
   const rd = SP.readers(call, verifierFor);
   const res = await SP.readPages(pages.map(p => ({ b64: p.b64, mediaType: 'image/jpeg', kind: p.kind, upright: true })), {
     readDoc: rd.readDoc, extraPageReader: rd.extraPageReader, verifierFor,
-    verifyOneFor: img => async () => { calls.push('aiVerifyField'); return imgs[img.b64].verifyOne; },
+    verifyOneFor: img => async () => { calls.push('aiVerifyField'); on.push(img.b64); return imgs[img.b64].verifyOne; },
     detect: async () => { throw new Error('no page needs turning here'); },
   });
   const record = res.record;
@@ -159,7 +164,7 @@ async function newRun(pages) {
     front: record ? res.pages.find(p => p.primary).b64 : null,
     others: record ? clone(res.pages.filter(p => !p.primary).map(p => ({ b64: p.b64, kind: p.kind, contract: p.contract }))) : null,
     fields: record ? clone({ ...SP.workerFields(record, res.pages.filter(p => !p.primary).map(p => p.read)) }) : null,
-    calls,
+    calls, on, early,
   };
 }
 
@@ -184,6 +189,13 @@ for (let seed = 1; seed <= N; seed++) {
     if (a.record && a.record.__fromPassport) seen.resident++;
     if (a.fields && a.fields.docChildren) seen.kids++;
     const ca = count(a.calls), cb = count(b.calls);
+    // the ספח read started early (beside page 1's full read): a read the old code made too, unless page 1 then read as
+    // no ID card or passport — only then may the new code have made ספח reads (and their zoomed re-reads) the old did not
+    const page1Doc = !!(pages[0].doc && (pages[0].doc.type === 'israeli_id' || pages[0].doc.type === 'passport'));
+    const wasted = new Set(page1Doc ? [] : b.early);
+    b.calls.forEach((c, i) => { if (wasted.has(b.on[i]) && (c.startsWith('aiReadSefach') || c === 'aiVerifyFields')) cb[c]--; });
+    // a half asked again alone only after its first answer failed
+    for (const k of Object.keys(cb).filter(k => k.endsWith(':again'))) delete cb[k];
     for (const k of Object.keys(cb)) assert.ok(cb[k] <= (ca[k] || 0), `AI calls ${k}: ${cb[k]} > ${ca[k] || 0} ` + label);
   });
 }
@@ -361,6 +373,84 @@ await run('visa: into the worker window — names only where empty, the passport
   assert.equal(SP.visaDateIso('31/12/2027') + SP.visaDateIso('1.2.2028') + '|' + SP.visaDateIso('31/02/2027') + SP.visaDateIso(''), '2027-12-312028-02-01|');
   assert.equal(SP.mergeVisa([null, { validUntil: '01/01/2027' }, { validUntil: '02/02/2027', visaNo: '1' }]).visaNo, '1');
   assert.equal(SP.mergeVisa([null, {}]), null);
+});
+// read.ts: a ספח after a page 1 the scanner calls an ID card or passport is asked as soon as both are upright — beside
+// page 1's full read, not after it; the record is the same
+await run('a ספח read starts beside page 1\'s full read (page 1 an ID card or passport)', async () => {
+  for (const kind of ['id_front', 'passport']) {
+    let docAnswered = false, sefachAskedEarly = false, release;
+    const gate = new Promise(r => { release = r; });
+    const call = async (action, body) => {
+      if (action === 'aiReadDoc') { await Promise.race([gate, new Promise(r => setTimeout(r, 2000))]); docAnswered = true;
+        return { parsed: kind === 'passport' ? { type: 'passport', given: 'A', surname: 'B', passportNo: 'X1234567', mrzLine2: 'X' } : { type: 'israeli_id', given: 'דוד', surname: 'כהן', idNo: '123456782' } }; }
+      if (action === 'aiReadSefach') { if (!docAnswered) { sefachAskedEarly = true; release(); } return { parsed: body.part === 'family' ? { spouse: null, children: [] } : { type: 'israeli_id', city: 'חיפה', address: 'הרצל', idNo: '039337423' } }; }
+      return { error: 'unexpected ' + action };
+    };
+    const rd = SP.readers(call, () => async () => ({}));
+    const res = await SP.readPages([{ b64: 'P1', mediaType: 'image/jpeg', kind, upright: true }, { b64: 'S', mediaType: 'image/jpeg', kind: 'sefach', upright: true }], {
+      readDoc: rd.readDoc, extraPageReader: rd.extraPageReader, verifierFor: () => async () => ({}), verifyOneFor: () => async () => null,
+      detect: async () => { throw new Error('no page needs turning here'); } });
+    assert.ok(sefachAskedEarly, kind + ': the ספח asked before page 1\'s read answered');
+    assert.equal(res.record.city, 'חיפה', kind + ': merged as before');
+    assert.equal(res.pages[0].primary, true);
+  }
+});
+// ai.ts readSefachPage: a failed half is asked again alone (the other kept); the full read only when that fails too
+await run('ספח: a failed half asked again alone; the full read only when both fail', async () => {
+  const run1 = async answers => {
+    const calls = [], n = {};
+    const call = async (action, body) => {
+      const k = body.part || 'full'; n[k] = (n[k] || 0) + 1; calls.push(k);
+      return { parsed: answers[k] ? answers[k](n[k]) : null };
+    };
+    const p = await SP.readers(call, () => async () => ({})).readSefachPage({ b64: 'S', mediaType: 'image/jpeg' });
+    return { p, calls };
+  };
+  const holder = () => ({ type: 'israeli_id', city: 'חיפה' }), family = () => ({ spouse: { surname: 'כהן', given: 'רות', idNo: '' }, children: [{ name: 'דן' }] });
+  let r = await run1({ holder, family: k => (k === 1 ? null : family()) });
+  assert.deepEqual(r.calls.sort(), ['family', 'family', 'holder']);
+  assert.equal(r.p.city, 'חיפה'); assert.equal(r.p.children.length, 1);
+  r = await run1({ holder: k => (k === 1 ? null : holder()), family });
+  assert.deepEqual(r.calls.sort(), ['family', 'holder', 'holder']);
+  assert.equal(r.p.spouse.given, 'רות');
+  r = await run1({ holder, full: () => ({ type: 'israeli_id', city: 'עכו' }) });
+  assert.deepEqual(r.calls.sort(), ['family', 'family', 'full', 'holder'], 'the half failed again: the full read');
+  assert.equal(r.p.city, 'עכו');
+  r = await run1({ full: () => ({ type: 'israeli_id', city: 'עכו' }) });
+  assert.deepEqual(r.calls.sort(), ['family', 'full', 'holder'], 'both failed: the full read at once');
+});
+// ai.ts: a whole-page read sends the page's AI copy (shrink.ts: at most 1568 px); the zoomed re-reads cut the full page
+await run('AI copy: whole-page reads get the copy, the zoomed re-reads the full page', async () => {
+  const sent = [], cut = [];
+  const call = async (action, body) => { sent.push(action + ':' + body.image); return { parsed: action === 'aiReadVisa' ? { passportNo: '1', fieldBoxes: { passportNo: BOX } } : { type: 'israeli_id', city: 'חיפה', fieldBoxes: { city: BOX } } }; };
+  const verifierFor = img => async () => { cut.push(img.b64); return {}; };
+  const rd = SP.readers(call, verifierFor, async img => ({ b64: 'small-' + img.b64, mediaType: 'image/jpeg' }));
+  await rd.readDoc({ b64: 'D', mediaType: 'image/png' });
+  await rd.readSefachPage({ b64: 'S', mediaType: 'image/png' });
+  await rd.readVisa({ b64: 'V', mediaType: 'image/png' });
+  assert.deepEqual(sent.sort(), ['aiReadDoc:small-D', 'aiReadSefach:small-S', 'aiReadSefach:small-S', 'aiReadVisa:small-V']);
+  assert.deepEqual(cut.sort(), ['S', 'V']);
+  // the copy's size: the long side at most 1568 (the AI's own limit), a page that fits sent as it is; Haiku's kind and turn on 800
+  assert.equal(SP.AI_COPY_MAX, 1568); assert.equal(SP.DETECT_MAX, 800);
+  assert.deepEqual({ ...SP.fitSize(4000, 3000, 1568) }, { w: 1568, h: 1176 });
+  assert.deepEqual({ ...SP.fitSize(1190, 3368, 1568) }, { w: 554, h: 1568 });
+  assert.equal(SP.fitSize(1280, 960, 1568), null);
+  assert.equal(SP.fitSize(1568, 1000, 1568), null);
+  assert.deepEqual({ ...SP.fitSize(1280, 960, 800) }, { w: 800, h: 600 });
+});
+// crop.ts: the zoomed re-reads' boxes cut from the page decoded once (one aiVerifyFields request's)
+await run('crops: the page decoded once for all its field boxes', async () => {
+  let decoded = 0;
+  const doc = newCtx.document, Img = newCtx.Image;
+  newCtx.Image = class { constructor() { this.naturalWidth = 1000; this.naturalHeight = 600; } decode() { decoded++; return Promise.resolve(); } };
+  newCtx.document = { ...doc, createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: t => 'data:' + t + ';base64,CROP' }) };
+  try {
+    const crops = await SP.cropFields({ b64: 'PAGE', mediaType: 'image/jpeg' }, [BOX, undefined, { x0: 0.5, y0: 0.5, x1: 0.9, y1: 0.6 }]);
+    assert.equal(decoded, 1, 'one decode for three boxes');
+    assert.deepEqual(crops.map(c => c && c.b64), ['CROP', null, 'CROP']);
+    assert.deepEqual(await SP.cropFields({ b64: 'PAGE', mediaType: 'image/jpeg' }, [undefined]), [null]);
+    assert.equal(decoded, 1, 'no box: nothing decoded');
+  } finally { newCtx.Image = Img; newCtx.document = doc; }
 });
 // ai.ts timedCall: a hung AI request is abandoned (its signal aborted) with a plain error; an answer in time is kept
 await run('AI request: abandoned after its time with an error, its fetch aborted; an answer in time kept', async () => {

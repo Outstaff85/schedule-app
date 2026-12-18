@@ -124,14 +124,30 @@ export async function readPages(input: InPage[], deps: Deps, cache: Cache = new 
     const rd = deps.extraPageReader(kind);
     return rd ? cached(cache, img, 'extra:' + (kind === 'id_front' ? 'front' : 'sefach'), () => rd(img)) : Promise.resolve(null);
   };
+  // the following pages' reads, by page
+  const extraReads = new Map<number, Promise<Rec | null>>();
+  // A ספח after a page 1 the scanner calls an ID card front or a passport is read once both are upright, without
+  // waiting for page 1's full read: after either an ID card or a passport every ספח page is read (extraReadWanted). The
+  // same cached step as its read in its turn, so the merge (in page order) is unchanged; only when page 1 then reads
+  // as neither is it a read that was not needed.
+  prepared[0].then(f => {
+    if (f.kind !== 'id_front' && f.kind !== 'passport') return;
+    for (let j = 1; j < prepared.length; j++) {
+      prepared[j].then(pg => {
+        if (pg.kind !== 'sefach' || extraReads.has(j) || !deps.extraPageReader(pg.kind)) return;
+        const r = extraRead(pg, pg.kind);
+        r.catch(() => {});
+        extraReads.set(j, r);
+      }, () => {});
+    }
+  }, () => {});
 
   // 2. page 1's read starts as soon as it is upright
   const first = await prepared[0];
   const earlyRead = isNonIdKind(first.kind) ? null : readDoc(first);
   earlyRead?.catch(() => {});
   const pages = await Promise.all(prepared);
-  // the following pages' reads: started as soon as the primary's read says which are wanted
-  const extraReads = new Map<number, Promise<Rec | null>>();
+  // the other following pages' reads: started as soon as the primary's read says which are wanted
   // A contract or other page is read only while the ID card still lacks core fields; when the scan has a ספח or a card
   // back, those usually fill them, so such a page is not read ahead (2-3 ספח reads each) but in its turn, if still wanted.
   const hasAppendix = pages.some(pg => pg.kind === 'sefach' || pg.kind === 'id_back');
