@@ -21,14 +21,12 @@ from firebase_functions import https_fn, options
 from firebase_functions.params import SecretParam
 from werkzeug.exceptions import RequestEntityTooLarge
 
-import builders
-from builders import build_form101 as build_form101_pdf
-import contracts
-import signing
+# Only the light modules at import (C21): builders (pymupdf, bidi, PIL, the frozen builders and their assets' hash
+# check), contracts, signing and workerdocs are imported by the handlers that need them, so scan_feedback and the
+# warm-up of fill_form_101 never load the PDF stack.
 import datastore
 import feedback
 import gate
-import workerdocs
 
 # Frankfurt, next to Firestore and Storage (2026-10-24).
 options.set_global_options(region="europe-west3")
@@ -60,6 +58,13 @@ def _ping_response(payload):
     if isinstance(payload, dict) and payload.get("ping") is True:
         return https_fn.Response(json.dumps({"ok": True, "warm": True}), status=200, mimetype="application/json")
     return None
+
+
+def build_form101_pdf(p, *args, **kw):
+    """builders.build_form101 (the frozen builder of the version a payload names), the builders imported on the first
+    build — their import checks the template's and the font's hashes (builders.check_assets)."""
+    from builders import build_form101
+    return build_form101(p, *args, **kw)
 
 
 _selftest_lock = threading.Lock()
@@ -582,6 +587,7 @@ def contract_templates(req: https_fn.Request) -> https_fn.Response:
         if status:
             return _json({"error": error}, status)
         from firebase_admin import firestore, storage
+        import contracts
         return _json(contracts.run(firestore.client(), _model_bucket(storage), claims, payload, req.headers.get("Authorization") or ""))
     except ValueError as e:
         return _json({"error": str(e)}, 400)
@@ -614,6 +620,7 @@ def sign_documents(req: https_fn.Request) -> https_fn.Response:
         if pong:
             return pong
         from firebase_admin import firestore, storage
+        import signing
         _init_app()
         db, bucket = firestore.client(), _model_bucket(storage)
         build101 = build_form101_pdf
@@ -660,6 +667,7 @@ def worker_docs(req: https_fn.Request) -> https_fn.Response:
         if status:
             return _json({"error": error}, status)
         from firebase_admin import firestore, storage
+        import workerdocs
         out = workerdocs.run(firestore.client(), _model_bucket(storage), claims, payload, build_form101_pdf)
         if out.get("error"):
             return _json({"error": out["error"]}, out.get("status") or 400)
