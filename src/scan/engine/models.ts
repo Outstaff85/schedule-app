@@ -253,10 +253,16 @@ export const errText = (e: unknown): string => String((e && (e as { message?: st
 // rgba: the frame already scaled to S×S. check (a GPU session whose self-test was skipped — passed before on this
 // device): an answer no right model gives — a heatmap all zeros, or with a NaN, as a GPU that gets a layout wrong
 // returns — fails the call ('wrong output on the GPU'), so the remembered pass is removed and the way left.
+// The model's input arrays (3×S×S floats, 786 kB) are reused: one is taken for a run and given back once the run
+// has answered, so runs at the same time never share one (inputs).
+const inputs: Float32Array[] = [];
 export async function detectRGBA(ort: Ort, sess: OrtSession, rgba: ArrayLike<number>, check = false): Promise<Corners> {
-  const n = S * S, f = new Float32Array(3 * n);
-  for (let i = 0; i < n; i++) { f[i] = rgba[i * 4] / 255; f[n + i] = rgba[i * 4 + 1] / 255; f[2 * n + i] = rgba[i * 4 + 2] / 255; }
-  const out = await sess.run({ [sess.inputNames[0]]: tensor(ort, f, [1, 3, S, S]) });
+  const n = S * S, f = inputs.pop() || new Float32Array(3 * n);
+  let out: Awaited<ReturnType<OrtSession['run']>>;
+  try {
+    for (let i = 0; i < n; i++) { f[i] = rgba[i * 4] / 255; f[n + i] = rgba[i * 4 + 1] / 255; f[2 * n + i] = rgba[i * 4 + 2] / 255; }
+    out = await sess.run({ [sess.inputNames[0]]: tensor(ort, f, [1, 3, S, S]) });
+  } finally { if (inputs.length < 4) inputs.push(f); }
   const hm = out[sess.outputNames[0]].data;
   if (check && wrongHeatmap(hm)) throw new Error(WRONG_GPU + ' (a heatmap ' + (Array.prototype.some.call(hm, (v: number) => v !== v) ? 'with NaN' : 'all zeros') + ')');
   return corners(hm instanceof Float32Array ? hm : Float32Array.from(hm));

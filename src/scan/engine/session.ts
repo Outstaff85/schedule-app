@@ -288,7 +288,8 @@ export class ScanSession {
     const st = this.engines.state;
     return { ...this.live.fig, captureMs: this.captureMs, readyMs: this.readyMs, resolution: this.camera.resolution(), loadSeconds: st.loadSeconds, runsOn: st.label };
   }
-  private emitFigures(): void { this.emit('figures', this.figures()); }
+  /** No one listening (the site's window): the figures are not even built (they ride every follow step). */
+  private emitFigures(): void { if (this.listeners.figures.size) this.emit('figures', this.figures()); }
 
   /** A page given (or given again under its id). */
   private putPage(p: ShotPage, fromFix = false): void {
