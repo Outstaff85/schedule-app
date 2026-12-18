@@ -1303,8 +1303,9 @@ let fsSeen = 0;
     T.esc(); await going; await T.scanClosed();
     // the batches belong to this login in this firm: another login's or firm's are not given back (and are cleared)
     await T.tick(700);
-    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 1); o.onerror = () => rej(o.error);
-      o.onsuccess = () => { const q = fn(o.result.transaction('batches', mode).objectStore('batches')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
+    // src/scan/store.ts: IndexedDB 'scanner' version 2 — one row per page ('pages') and whose they are ('meta', key 'current')
+    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 2); o.onerror = () => rej(o.error);
+      o.onsuccess = () => { const q = fn(o.result.transaction('meta', mode).objectStore('meta')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
     const row = await idb('readonly', st => st.get('current'));
     const me = JSON.parse(localStorage.getItem('schedMgr_session'));
     r.owner = !!row && row.owner === me.uid + '|' + (me.viewingTenantId || me.tenantId || '');

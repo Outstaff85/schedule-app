@@ -182,7 +182,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   React.useEffect(() => {
     if (!open || restored.current || (initial && initial.length)) return;
     restored.current = true;
-    void loadBatches<Batch>(owner).then(old => {
+    void loadBatches<Stored>(owner).then(old => {
       if (!old || !old.length) return;
       const back: KeptStored[] = [];
       for (const b of old) {
