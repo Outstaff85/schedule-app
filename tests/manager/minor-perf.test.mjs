@@ -6,7 +6,9 @@
 //    forgets every kept list; a failed read is not kept; Admin's list ('all') and a client's are never kept;
 //  - the Workers search through the per-list search text (searchIndex) finds exactly what the old per-key search did
 //    (tabs-9): name, document names, phone, the clients' name and object, the ID / passport number without dashes;
-//  - the contract functions' warm-up sends one ping each, at most once per 4 minutes (C32).
+//  - the contract functions' warm-up sends one ping each, at most once per 4 minutes (C32);
+//  - a field search reads only the pages it sends (worker-window-2): the first page and 3 others, or the ספח pages
+//    first for the address fields, never the signature.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,6 +54,7 @@ globalThis.fetch = async (url, init) => {
   const body = JSON.parse(init.body || '{}');
   calls.push({ url: String(url), body });
   if (body.ping) return { ok: true, status: 200, json: async () => ({ ok: true, pong: true }) };
+  if (body.action === 'loadWorkerPages') return { ok: true, status: 200, json: async () => ({ ok: true, pages: body.fileIds.map(id => ({ fileId: id, b64: 'B' + id, mediaType: 'image/jpeg' })) }) };
   if (body.action === 'list' && failNext) { failNext = false; return { ok: false, status: 500, json: async () => ({ error: 'boom' }) }; }
   if (body.action === 'list') return { ok: true, status: 200, json: async () => ({ ok: true, templates: [{ id: 't' + calls.length, name: 'T' }], canManage: true }) };
   return { ok: true, status: 200, json: async () => ({ ok: true, template: { id: 'new', name: 'N' } }) };
@@ -141,6 +144,27 @@ try {
     await new Promise(r => setTimeout(r, 0));
     const pings = calls.filter(c => c.body.ping).map(c => c.url).sort();
     assert.deepEqual(pings, [M.CONTRACTS_FN_URL, M.SIGN_FN_URL].sort());
+  });
+  await run('a field search reads at most 4 pages and never the signature; the address search the ספח pages first', async () => {
+    const w = { id: 'w1', sigFileId: 'sig', scanPages: [{ fileId: 'p0', kind: 'id_front', primary: true }, { fileId: 'p1', kind: 'other' }, { fileId: 'p2', kind: 'other' },
+      { fileId: 'p3', kind: 'other' }, { fileId: 'p4', kind: 'sefach' }, { fileId: 'p5', kind: 'other' }] };
+    calls.length = 0;
+    const a = await M.loadSearchPages(w, false);
+    const asked = calls.filter(c => c.body.action === 'loadWorkerPages');
+    assert.equal(asked.length, 1);
+    assert.deepEqual(asked[0].body.fileIds, ['p0', 'p1', 'p2', 'p3']);
+    assert.equal(a.front.b64, 'Bp0'); assert.deepEqual(a.others.map(p => p.b64), ['Bp1', 'Bp2', 'Bp3']);
+    calls.length = 0;
+    const b = await M.loadSearchPages(w, true);
+    const asked2 = calls.filter(c => c.body.action === 'loadWorkerPages')[0].body.fileIds;
+    assert.deepEqual(asked2, ['p4', 'p1', 'p2', 'p3'], 'the ספח first, then the others; the first page only when there is room');
+    assert.equal(b.front, null); assert.deepEqual(b.others.map(p => p.b64), ['Bp4', 'Bp1', 'Bp2', 'Bp3']);
+    calls.length = 0;
+    const small = { id: 'w2', sigFileId: 'sig', scanPages: [{ fileId: 'q0', kind: 'id_front', primary: true }, { fileId: 'q1', kind: 'sefach' }] };
+    const c = await M.loadSearchPages(small, true);
+    assert.deepEqual(calls[0].body.fileIds, ['q1', 'q0']);
+    assert.equal(c.front.b64, 'Bq0'); assert.deepEqual(c.others.map(p => p.b64), ['Bq1']);
+    assert.ok(!calls.some(x => (x.body.fileIds || []).includes('sig')), 'no signature');
   });
 } finally {
   fs.rmSync(TMP, { recursive: true, force: true });
