@@ -30,24 +30,27 @@ const errText = (e: unknown): string => String((e as Error)?.message || e);
 /** A picked file (a File; the tests give stand-ins). */
 export interface PickFile { name?: string; type: string; arrayBuffer(): Promise<ArrayBuffer> }
 
-/** One picture of a pick: its url (an object URL for a photo, a JPEG data URL for a PDF page), which file and
- *  page it is (1-based; a photo is page 1 of 1), whether it is a PDF page, and the lab's words for it. */
-export interface PickedPicture { url: string; file: number; files: number; page: number; pages: number; pdfPage: boolean; tag: string }
+/** One picture of a pick: its url (an object URL: the photo's file, a PDF page's JPEG — the preview), which file and
+ *  page it is (1-based; a photo is page 1 of 1), whether it is a PDF page, and the lab's words for it; canvas: a PDF
+ *  page's pixels as rendered — worked on as they are, never decoded again from its url. */
+export interface PickedPicture { url: string; file: number; files: number; page: number; pages: number; pdfPage: boolean; tag: string; canvas?: OffscreenCanvas }
 
 /** What picking takes of the browser (the tests give stand-ins). */
 export interface FilesEnv {
   objectUrl(f: PickFile): string;
-  /** A PDF's pages, rendered: each a JPEG data URL. */
-  pdfPages(data: ArrayBuffer): AsyncIterable<{ url: string; page: number; pages: number }>;
+  /** A PDF's pages, rendered: each its pixels (canvas) and a JPEG's object URL for the preview. */
+  pdfPages(data: ArrayBuffer): AsyncIterable<{ url: string; page: number; pages: number; canvas?: OffscreenCanvas }>;
   /** A picture's url → its pixels on a canvas. */
   decode(url: string): Promise<OffscreenCanvas>;
+  /** A pick's object URL let go (the scan ended, or the next pick began); none: nothing to let go. */
+  revoke?(url: string): void;
 }
 
 interface PdfJs {
   getDocument(src: { data: ArrayBuffer }): { promise: Promise<{ numPages: number; getPage(n: number): Promise<{ getViewport(o: { scale: number }): { width: number; height: number }; render(o: { canvasContext: CanvasRenderingContext2D; viewport: unknown }): { promise: Promise<void> } }> }> };
 }
 
-async function* renderPdf(data: ArrayBuffer): AsyncIterable<{ url: string; page: number; pages: number }> {
+async function* renderPdf(data: ArrayBuffer): AsyncIterable<{ url: string; page: number; pages: number; canvas: OffscreenCanvas }> {
   await loadPdfJs();
   const lib = (window as unknown as { pdfjsLib: PdfJs }).pdfjsLib;
   const pdf = await lib.getDocument({ data }).promise;
@@ -56,7 +59,12 @@ async function* renderPdf(data: ArrayBuffer): AsyncIterable<{ url: string; page:
     const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
     const g = c.getContext('2d') as CanvasRenderingContext2D; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
     await pg.render({ canvasContext: g, viewport: vp }).promise;
-    yield { url: c.toDataURL('image/jpeg', 0.92), page: n, pages: pdf.numPages };
+    // the page's pixels copied as they are (no JPEG written and decoded again on the main thread); the preview's
+    // JPEG made by toBlob, off the main thread
+    const out = mkCanvas(c.width, c.height); ctx(out).drawImage(c, 0, 0);
+    const blob = await new Promise<Blob | null>(r => c.toBlob(r, 'image/jpeg', 0.92));
+    c.width = c.height = 0;
+    yield { url: blob ? URL.createObjectURL(blob) : '', page: n, pages: pdf.numPages, canvas: out };
   }
 }
 
@@ -67,20 +75,20 @@ async function decodeUrl(url: string): Promise<OffscreenCanvas> {
 }
 
 export function defaultFilesEnv(): FilesEnv {
-  return { objectUrl: f => URL.createObjectURL(f as unknown as Blob), pdfPages: renderPdf, decode: decodeUrl };
+  return { objectUrl: f => URL.createObjectURL(f as unknown as Blob), pdfPages: renderPdf, decode: decodeUrl, revoke: url => URL.revokeObjectURL(url) };
 }
 
 export const isPdf = (f: PickFile): boolean => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
 export const isPhoto = (f: PickFile): boolean => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(f.name || '');
 
-/** The pictures of the picked files, one at a time, in the files' order — a PDF's pages as JPEGs. */
+/** The pictures of the picked files, one at a time, in the files' order — a PDF's pages as rendered. */
 export async function* pickedPictures(files: PickFile[], env: FilesEnv, log: (t: string) => void): AsyncGenerator<PickedPicture> {
   for (let i = 0; i < files.length; i++) {
     const f = files[i], tag = 'file ' + (i + 1) + ' of ' + files.length;
     if (!isPdf(f) && !isPhoto(f)) { log('Not a photo or a PDF, left out: ' + (f.name || f.type)); continue; }
     if (!isPdf(f)) { yield { url: env.objectUrl(f), file: i + 1, files: files.length, page: 1, pages: 1, pdfPage: false, tag }; continue; }
     for await (const p of env.pdfPages(await f.arrayBuffer())) {
-      yield { url: p.url, file: i + 1, files: files.length, page: p.page, pages: p.pages, pdfPage: true, tag: tag + ', page ' + p.page + ' of ' + p.pages };
+      yield { url: p.url, file: i + 1, files: files.length, page: p.page, pages: p.pages, pdfPage: true, tag: tag + ', page ' + p.page + ' of ' + p.pages, ...(p.canvas ? { canvas: p.canvas } : {}) };
     }
   }
 }
