@@ -242,12 +242,12 @@ A firm sends a **client** its contract to sign the same way it sends a worker's 
 
   | Action | Who | Does |
   |---|---|---|
-  | `clientList {clientId?}` | Clients section | the requests (never the token's hash or the values), newest first; `canFirmSign`, `canSeeBilling` |
+  | `clientList {clientId?}` | Clients section | the requests (never the token's hash or the values), newest first — one client's read by `clientId`, the firm's whole list its newest 300 by `sentAt` (`LIST_MAX`); `canFirmSign`, `canSeeBilling` |
   | `clientSend {clientId, templateId, values, details, signDate?, way, origin}` | `may_firm_sign` and the Clients section | the refusals above; points at the template version's file and freezes the seal → `{id, request, link}` (remote); written only while the template is not being deleted (`contracts.live_guard`, else `E_NO_TEMPLATE`), then a waiting send of the client is replaced |
   | `clientView {id, details?}` / `clientSign {id, signaturePng, details}` / `clientBuild {id}` | `may_firm_sign` and the Clients section | Sign here in the window — the same as the page's |
   | `clientWithdraw {id}` | `may_firm_sign` and the Clients section | a waiting send withdrawn, its link dead |
   | `clientApplied {id}` | Clients section | the signing taken onto the client |
-  | `clientDocs {clientId}` | Clients section | the client's documents (below), newest first; a signed request with its PDF and no entry (signed before the documents were kept, or its entry failed) gets its entry first |
+  | `clientDocs {clientId}` | Clients section | the client's documents (below), newest first; a signed request with its PDF and no entry (signed before the documents were kept, or its entry failed) gets its entry first — the entries read first, the client's requests by `clientId`, and `doc_once` only for one with no entry |
   | page: `mine` | the link | `{status, templateName, firm (the company's name), details (the prefill, or as signed), signDate, dateFixed}` |
   | page: `view {details?}` | the link | the contract filled: the details cleaned (each at most 120 characters, control characters removed) laid over the client's marks, the frozen values and seal, `{{client_sign_date}}` / `{{sign_date}}` and `{{today}}`; once signed, the stored PDF |
   | page: `sign {signaturePng, details}` | the link | once (a PNG of at most 400 KB): the template's file checked first (there, its `templateSha256`; else `E_CONTRACT_BROKEN`, nothing kept), then the signature kept, `clientDetails`, status signing — only while the template is not being deleted (`contracts.live_guard`) |

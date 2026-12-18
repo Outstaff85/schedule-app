@@ -1022,14 +1022,14 @@ def signed_on(db, tenant, template_id):
     """Has anyone signed on this template — a worker's or a client's signing, signing or signed, or a worker's move into
     this firm signed on it? (Its delete is then soft: the version files a signature was given on are kept — a signing
     points at them, documents plan N3.)"""
+    from google.cloud.firestore_v1.base_query import FieldFilter
     t = db.collection("tenants").document(tenant)
-    for coll in ("signRequests", "clientSignRequests"):
-        for r in t.collection(coll).stream():
+    for coll in ("signRequests", "clientSignRequests"):   # only this template's (one field's equality: an automatic index)
+        for r in t.collection(coll).where(filter=FieldFilter("templateId", "==", template_id)).stream():
             x = r.to_dict() or {}
             # also a signing withdrawn once stuck with its contract built: that contract was signed on this file
             if x.get("templateId") == template_id and (x.get("status") in ("signing", "signed") or "contract" in (x.get("parts") or {})):
                 return True
-    from google.cloud.firestore_v1.base_query import FieldFilter
     for r in db.collection("transferRequests").where(filter=FieldFilter("toTenant", "==", tenant)).stream():  # this firm's moves in
         x = r.to_dict() or {}
         if (x.get("toTenant") == tenant and x.get("status") in ("signing", "done")

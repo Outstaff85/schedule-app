@@ -132,6 +132,16 @@ def _col(db, tenant):
     return db.collection("tenants").document(tenant).collection("clientSignRequests")
 
 
+def _where(col, field, value):
+    """col's documents whose `field` == value (one field's equality: Firestore's automatic index)."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    return col.where(filter=FieldFilter(field, "==", value))
+
+
+# clientList's rows at most; the firm's whole list is its newest LIST_MAX by sentAt (one field's order: an automatic index)
+LIST_MAX = 300
+
+
 def _tokens(db):
     return db.collection("clientSignTokens")
 
@@ -158,7 +168,7 @@ def _summary(rid, x):
 def withdraw_on_template(db, tenant, template_id):
     """A deleted template: the client sends still waiting on it are withdrawn and their links stop working."""
     col = _col(db, tenant)
-    for r in col.stream():
+    for r in _where(col, "templateId", template_id).stream():
         x = r.to_dict() or {}
         if x.get("templateId") == template_id and x.get("status") == "sent":
             was = _move(db, col.document(r.id), lambda y: y.get("status") == "sent", {"status": "withdrawn", "withdrawnWhy": "template deleted"})
@@ -325,9 +335,11 @@ def run(db, bucket, claims, body, tenant, server_time=None):
         if not sees_clients:
             return {"error": E_NO_CLIENTS}
         cid = body.get("clientId")
-        rows = [_summary(d.id, d.to_dict() or {}) for d in col.stream() if not cid or (d.to_dict() or {}).get("clientId") == cid]
+        # one client's sends (an equality: few), or the firm's newest LIST_MAX — never the whole history read
+        snaps = _where(col, "clientId", cid).stream() if cid else col.order_by("sentAt", direction="DESCENDING").limit(LIST_MAX).stream()
+        rows = [_summary(d.id, d.to_dict() or {}) for d in snaps]
         rows.sort(key=lambda r: str(r.get("sentAt") or ""), reverse=True)
-        return {"ok": True, "requests": rows[:300], "canFirmSign": seal_mod.may_firm_sign(claims),
+        return {"ok": True, "requests": rows[:LIST_MAX], "canFirmSign": seal_mod.may_firm_sign(claims),
                 "canSeeBilling": signing.may_see_billing(claims)}
 
     if action == "clientDocs":
@@ -338,11 +350,15 @@ def run(db, bucket, claims, body, tenant, server_time=None):
         cid = str(body.get("clientId") or "")
         if not cid or "/" in cid:
             return {"error": E_NO_CLIENT}
-        for d in col.stream():
-            x = d.to_dict() or {}
-            if x.get("clientId") == cid and x.get("status") == "signed" and x.get("part"):
-                doc_once(db, tenant, d.id, x, x["part"])
         docs = [dict(d.to_dict() or {}, id=d.id) for d in _docs(db, tenant, cid).stream()]
+        have = {d["id"] for d in docs}
+        added = False
+        for d in _where(col, "clientId", cid).stream():   # doc_once (a read of its own) only for an entry not there
+            x = d.to_dict() or {}
+            if d.id not in have and x.get("clientId") == cid and x.get("status") == "signed" and x.get("part"):
+                added = doc_once(db, tenant, d.id, x, x["part"]) or added
+        if added:
+            docs = [dict(d.to_dict() or {}, id=d.id) for d in _docs(db, tenant, cid).stream()]
         docs.sort(key=lambda r: str(r.get("signedAt") or r.get("uploadedAt") or ""), reverse=True)
         return {"ok": True, "docs": docs[:300]}
 
@@ -441,7 +457,7 @@ def _send(db, bucket, claims, body, tenant):
         signing._drop_frozen_seal(bucket, seal)
         return {"error": signing.E_NO_TEMPLATE}
     # a waiting send of the same client is replaced, and its link stops working
-    for r in col.stream():
+    for r in _where(col, "clientId", cid).stream():
         x = r.to_dict() or {}
         if r.id != rid and x.get("clientId") == cid and x.get("status") == "sent":
             # only while it still waits: a signature made at this moment is never overwritten
