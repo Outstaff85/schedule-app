@@ -20,6 +20,13 @@ export const state = {
   ready: false,
 };
 
+// The data's revision (C14): bumped by every load (applyData), every edit's save (autoSave) and every draw
+// (render(): every edit, made in place on these lists, is followed by one). What is computed from the lists — the
+// Salary rows (accounting-core salaryEntriesFor) — is kept only while it is the same.
+let rev = 0;
+export const dataRev = (): number => rev;
+export function touchData(): void { rev++; }
+
 /** What is saved and cached: the three lists, the week on screen, the time. */
 export function getDataObj(): Rec {
   return {workers: state.workers, clients: state.clients, suppliers: state.suppliers, weekStart: host.weekStart(), savedAt: new Date().toISOString()};
@@ -30,6 +37,7 @@ export function normWorker(w: Rec): Rec {
   return {id: w.id || uid(), clientIds: w.clientIds || [], token: w.token || genToken(), status: w.status || 'active', ...w};
 }
 export function applyData(d: Rec): void {
+  touchData();
   if (d.workers) state.workers = d.workers.map(normWorker);
   if (d.clients) state.clients = d.clients;
   if (d.suppliers) state.suppliers = d.suppliers;

@@ -52,6 +52,8 @@ import { island } from './bridge';
 // The hours ticks among the flat rights.
 const HOUR_RIGHTS = ['hours', 'approveHours', 'disputeHours', 'fixHours'];
 // Logins deleted here and still inside their Undo time: left out of the list.
+/** How recent the Admin tab's own load of the logins may be for the Users section to take it (admin-tab-12). */
+const USERS_FRESH_MS = 60_000;
 const hiddenUsers = new Set<string>();
 // The Users section and the HR tab both show logins: both are drawn again (the HR tab only while it is open).
 const redrawUsers = () => { island()?.renderAdmin(); if (document.body.dataset.tab === 'hr') island()?.renderHr(); };
@@ -109,7 +111,8 @@ export function UserPlate({ u, ctx, templates, tap, sel, api }: {
 }
 
 export function UsersPane({ snap, api }: { snap: AdminSnapshot; api: ManagerBridge }) {
-  React.useEffect(() => { void api.loadUsers(); void loadTemplates(api.adminCall); }, [api]);
+  // the Admin tab's entry has just loaded the logins (prefetchAdminUsers): that load is taken, not asked again (admin-tab-12)
+  React.useEffect(() => { void api.loadUsers(USERS_FRESH_MS); void loadTemplates(api.adminCall); }, [api]);
   const tpls = useTemplates();
   const users = React.useMemo(() => shownUsers(snap.users || []), [snap.users, hiddenCount()]); // eslint-disable-line react-hooks/exhaustive-deps
   const ids = React.useMemo(() => users.filter(u => !UNSELECTABLE.includes(u.role)).map(u => u.id), [users]);

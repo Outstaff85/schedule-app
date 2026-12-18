@@ -97,6 +97,33 @@
 		if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + sig(v[k])).join(",") + "}";
 		return JSON.stringify(v);
 	}
+	function sigPlain(v) {
+		if (v != null && typeof v.toJSON === "function") v = v.toJSON();
+		if (v === null) return "null";
+		switch (typeof v) {
+			case "string":
+			case "boolean": return JSON.stringify(v);
+			case "number": return isFinite(v) ? JSON.stringify(v) : "null";
+			case "undefined":
+			case "function":
+			case "symbol": return;
+			case "bigint": return JSON.stringify(v);
+		}
+		if (Array.isArray(v)) {
+			const out = [];
+			for (let i = 0; i < v.length; i++) {
+				const x = sigPlain(v[i]);
+				out.push(x === void 0 ? "null" : x);
+			}
+			return "[" + out.join(",") + "]";
+		}
+		const o = v, out = [];
+		for (const k of Object.keys(o).sort()) {
+			const x = sigPlain(o[k]);
+			if (x !== void 0) out.push(JSON.stringify(k) + ":" + x);
+		}
+		return "{" + out.join(",") + "}";
+	}
 	function sigHash(str) {
 		let h1 = 3735928559, h2 = 1103547991;
 		for (let i = 0; i < str.length; i++) {
@@ -108,7 +135,7 @@
 		h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
 		return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 	}
-	var itemHash = (item) => sigHash(sig(plain(item)));
+	var itemHash = (item) => sigHash(sigPlain(item));
 	var CLIENT_PAY = [
 		"defaultHourlyRate",
 		"defaultOtRate",
@@ -570,7 +597,7 @@
 			});
 		}
 		let punchUnsub = null;
-		function listenPunches(t, onChange, since) {
+		function listenPunches(t, onChange, since, onError) {
 			if (punchUnsub) punchUnsub();
 			if (!since) {
 				since = /* @__PURE__ */ new Date();
@@ -582,8 +609,21 @@
 			return hrOnly().then((hr) => new Promise((resolve, reject) => {
 				const q = F.query(col(t, "punches"), ...hrWhere(hr), F.where("ts", ">=", F.Timestamp.fromDate(from)));
 				let first = true;
+				const read = /* @__PURE__ */ new Map();
 				punchUnsub = F.onSnapshot(q, (snap) => {
-					const entries = snap.docs.map(punchFromDoc);
+					if (first) read.clear();
+					else snap.docChanges().forEach((ch) => {
+						if (ch.type === "removed") read.delete(ch.doc.id);
+						else read.set(ch.doc.id, punchFromDoc(ch.doc));
+					});
+					const entries = snap.docs.map((d) => {
+						let e = read.get(d.id);
+						if (!e) {
+							e = punchFromDoc(d);
+							read.set(d.id, e);
+						}
+						return Object.assign({}, e);
+					});
 					if (first) {
 						first = false;
 						resolve(entries);
@@ -592,7 +632,10 @@
 					if (first) {
 						first = false;
 						reject(err);
-					} else console.warn("Punch listener stopped:", err);
+					} else {
+						console.warn("Punch listener stopped:", err);
+						if (onError) onError(err);
+					}
 				});
 			}));
 		}
@@ -765,20 +808,25 @@
 			if (ctx.role !== "tenant_admin" && ctx.role !== "superadmin") return { error: "Only the firm owner or super-admin can delete punch records" };
 			const list0 = (months || []).filter((m) => /^\d{4}-\d{2}$/.test(String(m)));
 			if (!list0.length) return { error: "No months selected" };
-			const refs = /* @__PURE__ */ new Map();
-			for (const m of list0) {
+			const reads = await Promise.all(list0.map((m) => {
 				const [y, mo] = m.split("-").map(Number);
-				(await F.getDocs(F.query(col(t, "punches"), F.where("day", ">=", m + "-01"), F.where("day", "<=", m + "-31")))).forEach((d) => refs.set(d.id, d.ref));
-				(await F.getDocs(F.query(col(t, "punches"), F.where("ts", ">=", F.Timestamp.fromDate(new Date(y, mo - 1, 1))), F.where("ts", "<", F.Timestamp.fromDate(new Date(y, mo, 1)))))).forEach((d) => {
+				return Promise.all([F.getDocs(F.query(col(t, "punches"), F.where("day", ">=", m + "-01"), F.where("day", "<=", m + "-31"))), F.getDocs(F.query(col(t, "punches"), F.where("ts", ">=", F.Timestamp.fromDate(new Date(y, mo - 1, 1))), F.where("ts", "<", F.Timestamp.fromDate(new Date(y, mo, 1)))))]);
+			}));
+			const refs = /* @__PURE__ */ new Map();
+			for (const [byDay, byTs] of reads) {
+				byDay.forEach((d) => refs.set(d.id, d.ref));
+				byTs.forEach((d) => {
 					if (!d.data().day) refs.set(d.id, d.ref);
 				});
 			}
 			const list = [...refs.values()];
-			for (let i = 0; i < list.length; i += BATCH_LIMIT) {
+			const parts = [];
+			for (let i = 0; i < list.length; i += BATCH_LIMIT) parts.push(list.slice(i, i + BATCH_LIMIT));
+			await Promise.all(parts.map((part) => {
 				const batch = F.writeBatch(db);
-				list.slice(i, i + BATCH_LIMIT).forEach((r) => batch.delete(r));
-				await batch.commit();
-			}
+				part.forEach((r) => batch.delete(r));
+				return batch.commit();
+			}));
 			return {
 				ok: true,
 				deleted: list.length
@@ -846,11 +894,12 @@
 				ok: true,
 				created: 0
 			};
-			const workersSnap = await F.getDocs(col(t, "workers"));
 			const names = {}, hrs = {};
-			workersSnap.forEach((d) => {
-				names[d.id] = d.data().name || "";
-				hrs[d.id] = d.data().hrId || null;
+			(await readAll([...new Set((b.rows || []).map((r) => String(r.workerId || "")).filter(Boolean))], (id) => F.getDoc(F.doc(db, "tenants", t, "workers", id)))).forEach((d) => {
+				if (d.exists()) {
+					names[d.id] = d.data().name || "";
+					hrs[d.id] = d.data().hrId || null;
+				}
 			});
 			const note = "Imported" + (b.fileName ? " from " + b.fileName : "");
 			const tsFor = (date, time) => {
@@ -862,7 +911,7 @@
 			};
 			const ddmmyyyy = (d) => String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + d.getFullYear();
 			const writes = [];
-			let created = 0;
+			let created = 0, first = null;
 			(b.rows || []).forEach((r, i) => {
 				const inTs = r.inTime ? tsFor(r.date, r.inTime) : null;
 				if (!inTs) return;
@@ -877,6 +926,7 @@
 						ts = next.toISOString();
 						date = ddmmyyyy(next);
 					}
+					if (!first || ts < first) first = ts;
 					const id = "imp-" + batchId + "-" + i + "-" + type;
 					writes.push([F.doc(db, "tenants", t, "punches", id), punchDoc({
 						id,
@@ -903,7 +953,8 @@
 			});
 			return {
 				ok: true,
-				created
+				created,
+				first
 			};
 		}
 		async function rejectPendingHours(t, ctx, batchId) {
@@ -955,11 +1006,13 @@
 				updated: n
 			};
 		}
-		async function punchesOnce(t) {
-			const since = /* @__PURE__ */ new Date();
+		async function punchesOnce(t, from) {
+			let since = /* @__PURE__ */ new Date();
 			since.setDate(1);
 			since.setHours(0, 0, 0, 0);
 			since.setDate(since.getDate() - 7);
+			const asked = typeof from === "string" ? new Date(from) : null;
+			if (asked && !isNaN(asked.getTime())) since = asked;
 			return { entries: (await F.getDocs(F.query(col(t, "punches"), ...hrWhere(await hrOnly()), F.where("ts", ">=", F.Timestamp.fromDate(since))))).docs.map(punchFromDoc) };
 		}
 		function safeName(name) {
@@ -989,11 +1042,12 @@
 				bytes = b64Bytes(body.fileBase64);
 				type = "image/png";
 			} else if (action === "saveWorkerFile") {
-				if (!body.fileBase64 || !body.fileName) return { error: "Missing fileBase64 or fileName" };
+				const blob = typeof Blob !== "undefined" && body.file instanceof Blob ? body.file : null;
+				if (!blob && !body.fileBase64 || !body.fileName) return { error: "Missing fileBase64 or fileName" };
 				kind = "docs";
 				name = body.fileName;
-				bytes = b64Bytes(body.fileBase64);
-				type = body.mimeType || "application/octet-stream";
+				bytes = blob || b64Bytes(body.fileBase64);
+				type = body.mimeType || blob && blob.type || "application/octet-stream";
 			} else return { error: "Unknown action" };
 			const wid = safeName(body.workerId || "_");
 			const path = "tenants/" + t + "/workers/" + wid + "/" + kind + "/" + Date.now() + "-" + safeName(name);
@@ -1042,7 +1096,7 @@
 				case "loadTimings": return ctx.role === "superadmin" ? readLog("timings", params.from ? 5e3 : 500, params.from, params.to, params.since) : { error: "Super-admin only" };
 				case "resetLogs": return ctx.role === "superadmin" ? resetLogs() : { error: "Super-admin only" };
 				case "loadSchedule": return loadSchedule(t, false);
-				case "loadPunchLog": return punchesOnce(t);
+				case "loadPunchLog": return punchesOnce(t, params.since);
 				case "deletePunchesByMonths": return deletePunchesByMonths(t, ctx, params.months);
 				case "savePendingHoursBatch": return savePendingHours(t, ctx, params);
 				case "loadPendingHours": return loadPendingHours(t, ctx);

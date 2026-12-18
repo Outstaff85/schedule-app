@@ -25,7 +25,7 @@ import { UndoHost } from '@/components/shared/undo';
 import { bridge, hasBridge, provideIsland, type ManagerBridge } from './bridge';
 import { Frame } from './Frame';
 import { SignIn } from './SignIn';
-import { useFrame } from './frame-core';
+import { useFrameLang } from './frame-core';
 import { Today } from './Today';
 import { Schedule } from './Schedule';
 import { Workers } from './Workers';
@@ -191,10 +191,10 @@ if (frameEl && hasBridge()) {
 // The sign-in screen (stage 8e-2), drawn into the page's #loginScreen, which
 // the page shows while there is no session; it follows the page's language.
 function SignInRoot({ screen }: { screen: HTMLElement }) {
-  const f = useFrame();
+  const lang = useFrameLang();  // drawn again only when the language changes, not on every frame change (the bell, the save state)
   const api = bridge();
   adoptLanguage(api.lang(), api.dict());
-  return <LanguageScope lang={f.lang}><SignIn api={api} screen={screen} /></LanguageScope>;
+  return <LanguageScope lang={lang}><SignIn api={api} screen={screen} /></LanguageScope>;
 }
 const loginEl = document.getElementById('loginScreen');
 if (loginEl && hasBridge()) {

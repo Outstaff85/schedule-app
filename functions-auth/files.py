@@ -204,12 +204,13 @@ def run(bucket, caller, body, worker_hr=None, signed_lookup=None, keep=None):
         worker, requests = signed_lookup(wid)
         if body.get("manual") is not True and signed_file(path, worker, requests):
             return {"error": E_SIGNED}
-        if keep is not None and body.get("manual") is True and blob.exists():
+        present = blob.exists()  # asked once: the archive's copy and the delete both go by it
+        if keep is not None and body.get("manual") is True and present:
             try:
                 keep(path, worker, requests)
             except Exception:
                 return {"error": E_NOT_ARCHIVED}
-        if blob.exists():
+        if present:
             blob.delete()
         return {"ok": True}
     if not blob.exists():

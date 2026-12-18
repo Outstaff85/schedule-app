@@ -11,6 +11,9 @@
 @import "./theme.css";
 @import "tailwindcss/utilities.css" source(none);
 @source "../";
+/* the /next gallery and the scanner lab are other pages: the manager never draws them */
+@source not "../next";
+@source not "../scan/lab";
 
 :where([data-island], [data-island] *, [data-slot]) { border-color: var(--color-border); }
 :where([data-island]) :where(button) { background: none; border: 0 solid; color: inherit; font: inherit; padding: 0; cursor: pointer; text-align: inherit; }

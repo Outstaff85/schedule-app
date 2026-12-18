@@ -364,6 +364,29 @@ def test_supplier_hours_list_is_the_newest_summaries_and_a_batch_opens_only_its_
     assert portal.supplier_action(DB, dict(SUP1, rights={"today"}), {"action": "supplierGetHours", "batchId": "b000"}) == {"error": portal.E_NO_SECTION}
 
 
+def test_a_stored_punch_replayed_past_max_keep_is_still_ok():
+    """No read before the create: a replay is answered from the Conflict — and one older than MAX_KEEP (a queue held
+    over a month) from a read on that path, so the page never drops a stored punch; a new one that old is refused."""
+    old = datetime.now(timezone.utc) - portal.MAX_KEEP - timedelta(days=2)
+    P(T1, "k1").set({"id": "k1", "workerId": "w1", "type": "in", "time": "07:00"})
+    send = lambda pid: portal.punch_action(DB, {"action": "savePunch", "token": "tok-avi",
+                                                "data": {"id": pid, "workerId": "w1", "type": "in", "ts": _iso(old)}})
+    assert send("k1") == {"ok": True, "id": "k1"} and P(T1, "k1").get().to_dict() == {"id": "k1", "workerId": "w1", "type": "in", "time": "07:00"}
+    assert send("k2") == {"error": "Punch time too old"} and not P(T1, "k2").get().exists
+
+
+def test_supplier_punch_log_names_the_sites_of_its_punches_and_the_load_only_its_workers_sites():
+    P(T1, "s1").set({"id": "s1", "workerId": "w1", "type": "in", "time": "08:00", "clientId": "c3", "ts": datetime.now(timezone.utc)})
+    P(T1, "s2").set({"id": "s2", "workerId": "w2", "type": "in", "time": "08:00", "clientId": "c9", "ts": datetime.now(timezone.utc)})
+    r = portal.supplier_action(DB, SUP1, {"action": "loadPunchLog"})
+    assert [e["id"] for e in r["entries"]] == ["s1"] and r["clients"] == [{"id": "c3", "name": "Site C", "object": None}]
+    assert "lat" not in str(r)
+    W(T1, "w1").update({"avatarB64": "AAAA"})
+    sch = portal.supplier_action(DB, SUP1, {"action": "loadSchedule"})
+    assert [c["id"] for c in sch["clients"]] == ["c1", "c2"]                # the sites of its workers, never c3 or the firm's others
+    assert "weekStart" not in sch and "savedAt" not in sch and "AAAA" not in str(sch) and "avatarB64" not in sch["workers"][0]
+
+
 def test_supplier_punches_only_own_and_without_gps():
     P(T1, "a").set({"id": "a", "workerId": "w1", "type": "in", "date": "01/10/2026", "dist": 5, "gpsAccuracy": 3,
                     "notes": "x", "ts": __import__("datetime").datetime.now(__import__("datetime").timezone.utc)})

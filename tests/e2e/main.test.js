@@ -1303,8 +1303,9 @@ let fsSeen = 0;
     T.esc(); await going; await T.scanClosed();
     // the batches belong to this login in this firm: another login's or firm's are not given back (and are cleared)
     await T.tick(700);
-    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 1); o.onerror = () => rej(o.error);
-      o.onsuccess = () => { const q = fn(o.result.transaction('batches', mode).objectStore('batches')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
+    // src/scan/store.ts: IndexedDB 'scanner' version 2 — one row per page ('pages') and whose they are ('meta', key 'current')
+    const idb = (mode, fn) => new Promise((res, rej) => { const o = indexedDB.open('scanner', 2); o.onerror = () => rej(o.error);
+      o.onsuccess = () => { const q = fn(o.result.transaction('meta', mode).objectStore('meta')); q.onsuccess = () => { o.result.close(); res(q.result); }; q.onerror = () => rej(q.error); }; });
     const row = await idb('readonly', st => st.get('current'));
     const me = JSON.parse(localStorage.getItem('schedMgr_session'));
     r.owner = !!row && row.owner === me.uid + '|' + (me.viewingTenantId || me.tenantId || '');
@@ -1408,7 +1409,7 @@ let fsSeen = 0;
   ctx.off('request', onScanReq);
   const labUrls = scanUrls.filter(u => u.includes('/scan-lab/')), siteUrls = scanUrls.filter(u => /\/scan\/(models\.json|ort(130)?\/|[\w-]+\.onnx)/.test(u));
   ok(picked.multiple && picked.accept === '' && picked.inputs === 1 && picked.button === 'Photos/PDF' && picked.pickSaid
-    && picked.out.join('|') === 'file 1 of 2 blob:http:|file 2 of 2, page 1 of 2 data:image|file 2 of 2, page 2 of 2 data:image',
+    && picked.out.join('|') === 'file 1 of 2 blob:http:|file 2 of 2, page 1 of 2 blob:http:|file 2 of 2, page 2 of 2 blob:http:',
     'scan window: one Photos/PDF (no file type: the phone\'s file chooser, photos and PDFs side by side) takes several files at once, a PDF page by page, in the files\' order ' + JSON.stringify(picked));
   ok(!labUrls.length && siteUrls.length > 0,
     'scan window: picking files and shooting load only the site\'s scanner (/scan/) — no request to /scan-lab/ ' + JSON.stringify({lab: labUrls.slice(0, 5), site: [...new Set(siteUrls.map(u => u.replace(/^.*\/scan\//, '/scan/')))]}));
@@ -2408,8 +2409,14 @@ let fsSeen = 0;
     const back = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'loadWorkerAssets', fileId:sideId})})).json();
     const del = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:r.id})})).json();
     const old = await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:'1AbCdriveId'})})).json();
-    return {r, gone, back, del, old};
+    // a document sent as the file itself (Add document's PDFs: no base64 made and decoded — fileForStorage's blob)
+    const rb = await uploadWorkerFile({action:'saveWorkerFile', workerId:'w1', file:new Blob(['%PDF-1.4 blob'], {type:'application/pdf'}), fileName:'blob.pdf'}, ()=>{});
+    const pick = await ManagerBridge.fileForStorage(new File(['%PDF-1.4 picked'], 'picked.pdf', {type:'application/pdf'}));
+    const blob = {ok: !!rb.ok && /^tenants\/tenant-one\/workers\/w1\/docs\/.*blob\.pdf$/.test(rb.id || ''), asIs: pick.blob instanceof Blob && !pick.b64 && pick.mediaType === 'application/pdf' && pick.fileName === 'picked.pdf'};
+    if (rb.id) await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'deleteWorkerDoc', fileId:rb.id})});
+    return {r, gone, back, del, old, blob};
   }, upSide.id);
+  ok(up.blob.ok && up.blob.asIs, 'upload: a document picked as a PDF goes up as the file itself (fileForStorage blob → uploadWorkerFile file), no base64 ' + JSON.stringify(up.blob));
   ok(up.r.ok && /^tenants\/tenant-one\/workers\/w1\/docs\//.test(up.r.id) && !up.r.url, 'upload: worker document to Storage, no token link (opened through worker_docs)');
   ok(up.gone.every(g => !g.ok && !g.id), 'upload: the Form 101 and sidecar upload kinds are gone (documents plan N6) ' + JSON.stringify(up.gone));
   ok(up.back.ok && up.back.scanB64 === 'SCAN' && up.back.extraPages.length === 1, 'loadWorkerAssets reads the sidecar back');
@@ -2687,10 +2694,10 @@ let fsSeen = 0;
   const stuckRoute = async r => {
     const b = JSON.parse(r.request().postData() || '{}');
     const answer = o => r.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify(o)});
-    if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action);
+    if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action + (b.transfer ? '-transfer' : ''));
     if (b.action === 'build') return answer({error: STUCK});
     if (b.action === 'withdraw') return answer({ok: true});
-    if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}});
+    if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}, transfer: null});
     if (b.action === 'list') return answer({ok: true, requests: [{id: 'r-stuck', workerId: 'w2', status: 'signing', signDate: '01/11/2026', sentAt: '2026-10-31T10:00:00.000Z',
       signedAtIso: new Date().toISOString(), buildError: STUCK}]});
     return r.fallback();
@@ -2707,6 +2714,8 @@ let fsSeen = 0;
   await spg.click('[data-testid="documents-retry"]');
   ok(autoBuilds === 2 && await waitFor(spg, () => !document.querySelector('[data-testid="documents-retry"]')?.disabled, 10000) && stuckCalls.filter(x => x === 'build').length === 4
     && !(await spg.$('[data-testid="documents-signed"]')), "signing: the worker's page built it again once by itself, and Try again builds it again " + JSON.stringify(stuckCalls));
+  // the page's open asks once (the sign `mine` carries another firm's request too — perf review C27), never the transfer `mine` apart
+  ok(!stuckCalls.includes('mine-transfer') && stuckCalls[0] === 'mine', "signing: the worker's page reads its documents and a move's request in one call " + JSON.stringify(stuckCalls));
   await spg.close();
   stuckCalls.length = 0;
   await p.route(/cloudfunctions\.net\/sign_documents$/, stuckRoute);
@@ -2957,8 +2966,14 @@ let fsSeen = 0;
   await p.waitForSelector('[data-testid="card-sign"]');
   await p.click('[data-testid="card-sign"]');
   await p.waitForSelector('[data-testid="sign-window"][data-state="ready"]', {timeout: 30000});
+  const personCalls = [];
+  const personSeen = r => { if (/sign_documents$/.test(r.url()) && r.method() === 'POST') { try { personCalls.push(JSON.parse(r.postData() || '{}').action); } catch { /* not JSON */ } } };
+  p.on('request', personSeen);
   await p.click('[data-testid="sign-person"]');
   ok(await waitFor(p, () => [...document.querySelectorAll('[data-testid="sign-window"] [data-testid="pdf-doc"]')].filter(d => Number(d.dataset.pages) > 0).length === 2, 40000), 'signing in person: both documents in the window');
+  p.off('request', personSeen);
+  // the send answers both documents (perf review signing-contracts-6): no `view` call after it
+  ok(personCalls.includes('send') && !personCalls.includes('view'), 'signing in person: the documents come with the send, no view calls ' + JSON.stringify(personCalls));
   await p.evaluate(() => document.querySelector('[data-testid="sign-window"] [data-testid="pdf-end"]').scrollIntoView());
   await p.waitForSelector('[data-testid="sign-window"] [data-testid="sign-button"]', {timeout: 10000});
   const sgPad2 = await p.$('[data-testid="sign-window"] [data-testid="sign-documents"] canvas:not([data-page])');
@@ -3756,8 +3771,9 @@ let fsSeen = 0;
     await T.until(() => document.querySelector('#workersRoot [data-testid="workers-search"]'), 5000);
     const box = document.querySelector('#workersRoot [data-testid="workers-search"]');
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    // kept as a short pause: the filtered list has no sign of its own to wait for (React draws it with the input event)
-    const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true})); await new Promise(r => setTimeout(r, 50));
+    // the list follows the typed text at a lower priority (useDeferredValue): the head's data-q says which text it is filtered by
+    const find = async q => { setVal.call(box, q); box.dispatchEvent(new Event('input', {bubbles: true}));
+      await T.until(() => document.querySelector('#workersRoot [data-testid="workers-head"]').dataset.q === q, 3000); await T.tick(50);  // kept: the plates' exit settles
       return ' ' + document.querySelectorAll('#workersRoot [data-testid="worker-plate"]').length; };
     const out = {id: await find('123456782')};
     out.count = (document.querySelector('#workersRoot [data-testid="workers-count"]') || {}).textContent;

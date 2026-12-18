@@ -83,6 +83,52 @@
           "order": "ASCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "signRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "hrId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "sentAt",
+          "order": "DESCENDING"
+          }
+        ]
+      },
+      {
+      "collectionGroup": "punches",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "clientId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "workerId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "ts",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "shiftRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "workerId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "date",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [
@@ -120,6 +166,60 @@
       "collectionGroup": "scanTraining",
       "fieldPath": "deleteAt",
       "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "schedule",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "dateShifts",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "dayOverrides",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "clientRates",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "docs",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "workers",
+      "fieldPath": "scanPages",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "punches",
+      "fieldPath": "gpsWarnings",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "errors",
+      "fieldPath": "stack",
+      "ttl": false,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "timings",
+      "fieldPath": "details",
+      "ttl": false,
       "indexes": []
     }
   ]

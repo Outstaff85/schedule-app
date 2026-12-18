@@ -21,9 +21,12 @@ const v = (x: unknown) => (x == null || x === '' ? '' : String(x));
 
 export function PayWindow({ wid, api }: { wid: string; api: ManagerBridge }) {
   const info = api.payInfo(wid);
-  const d = api.accData();
   const fig = React.useMemo(() => {
     if (!info) return null;
+    // Only this worker's punches (accounting-9): its row is the same as in the whole firm's rows (each worker's
+    // shifts are paired on their own), without pairing everybody else's; read once per window, not per keystroke.
+    const all = api.accData();
+    const d = { ...all, rev: undefined, log: all.log.filter(p => String(p.workerId) === String(wid)) };
     const entries = Object.values(salaryEntriesFor(d, info.period).byWorker);
     return payWindowFigures(d, info.w, info.period, entries);
   }, [wid]); // eslint-disable-line react-hooks/exhaustive-deps

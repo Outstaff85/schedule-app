@@ -164,3 +164,49 @@ def test_a_word_template_filled_in_word_has_no_gaps_and_keeps_values_beside_thei
     assert abs((shekel[1] + shekel[3]) / 2 - (forty[1] + forty[3]) / 2) < 4, (forty, shekel)  # the same line
     gap = max(shekel[0] - forty[2], forty[0] - shekel[2], 0)  # the blank between the two boxes, whichever side
     assert gap < 4, (forty, shekel)
+
+
+def test_each_conversion_starts_from_its_own_copy_of_the_seed_profile(tmp_path, monkeypatch):
+    """perf review signing-contracts-7: a conversion copies the image's seed profile (LO_PROFILE_SEED) into its own
+    folder — LibreOffice does not make a fresh one, and no two conversions share one; with no seed, a fresh one."""
+    seed = tmp_path / "seed"
+    (seed / "user").mkdir(parents=True)
+    (seed / "user" / "registrymodifications.xcu").write_text("<x/>")
+    monkeypatch.setattr(convert, "PROFILE_SEED", str(seed))
+    seen = []
+
+    def run(cmd, **kw):
+        prof = cmd[1].split("file://", 1)[1]
+        seen.append((prof, os.path.isfile(os.path.join(prof, "user", "registrymodifications.xcu"))))
+        open(os.path.join(cmd[cmd.index("--outdir") + 1], "in.pdf"), "wb").write(b"%PDF-1.4 x")
+    convert.convert(docx(), run=run)
+    convert.convert(docx(), run=run)
+    assert [ok for _p, ok in seen] == [True, True] and seen[0][0] != seen[1][0]
+    assert (seed / "user" / "registrymodifications.xcu").read_text() == "<x/>"   # the seed itself never changes
+    monkeypatch.setattr(convert, "PROFILE_SEED", str(tmp_path / "none"))
+    seen.clear()
+    convert.convert(docx(), run=run)
+    assert seen[0][1] is False
+
+
+def test_a_conversion_from_a_real_seed_profile():
+    """The seed profile LibreOffice makes (as the Dockerfile does) converts a Word file."""
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which(convert.SOFFICE):
+        import pytest
+        pytest.skip("no LibreOffice")
+    seed = tempfile.mkdtemp(prefix="lo-seed-")
+    try:
+        subprocess.run([convert.SOFFICE, "-env:UserInstallation=file://" + seed, "--headless", "--norestore", "--nolockcheck",
+                        "--terminate_after_init"], check=False, timeout=120, capture_output=True)
+        old = convert.PROFILE_SEED
+        convert.PROFILE_SEED = seed
+        try:
+            pdf = convert.convert(docx())
+        finally:
+            convert.PROFILE_SEED = old
+        assert pdf[:4] == b"%PDF"
+    finally:
+        shutil.rmtree(seed, ignore_errors=True)

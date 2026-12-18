@@ -1,5 +1,5 @@
 // Google Maps for the manager app (the map picker, MapPicker.tsx): the
-// JavaScript API is loaded only when the picker first opens. The key is a
+// JavaScript API is loaded when the client window's Address section opens (prefetchGoogleMaps) or the picker first opens. The key is a
 // browser key restricted by HTTP referrer to this app's domains, with Maps
 // JavaScript API, Places API (New) and Geocoding API enabled.
 import { tr } from './logic/i18n';
@@ -26,6 +26,15 @@ export function loadGoogleMaps(): Promise<void> {
     document.head.appendChild(s);
   });
   return loading;
+}
+/** Fetched ahead, while the client window's Address section is open (clients-suppliers-hr-8): the script and the
+ *  picker's two libraries, so the picker opens without waiting for them. Loading the API is not a map load; a failure
+ *  here is silent (the picker reports its own). */
+export function prefetchGoogleMaps(): void {
+  loadGoogleMaps().then(() => {
+    const google = (window as unknown as { google: { maps: { importLibrary: (n: string) => Promise<unknown> } } }).google;
+    return Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('marker')]);
+  }).catch(() => {});
 }
 // Google calls this global on an invalid / unauthorized key.
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {

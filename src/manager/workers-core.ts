@@ -12,18 +12,30 @@ export const NO_FILTERS: Filters = { q: '', status: '', docs: '', client: '', su
 
 export const isActive = (w: WorkerRow) => w.status !== 'fired';
 
+/** A worker's search text, made once per list (searchIndex): the name (and the names from the document), phone, the
+ * worker's clients (name and object), lower case; and the ID / passport number with spaces and dashes taken out. */
+export type SearchKey = { text: string; docNo: string };
+export function searchKey(w: WorkerRow, clientOf: Map<string, WorkersSnapshot['clients'][number]>): SearchKey {
+  const objNames = w.clientIds.map(id => { const c = clientOf.get(id); return c ? (c.name || '') + ' ' + (c.object || '') : ''; }).join(' ');
+  return { text: [w.name, w.docGiven, w.docSurname, w.phone, objNames].join(' ').toLowerCase(),
+    docNo: String(w.docId || '').toLowerCase().replace(/[\s-]/g, '') };
+}
+/** Every worker's search text, by id: made again only when the workers or the clients change, not on each key typed. */
+export function searchIndex(list: WorkerRow[], clients: WorkersSnapshot['clients']): Map<string, SearchKey> {
+  const clientOf = new Map(clients.map(c => [c.id, c]));
+  return new Map(list.map(w => [w.id, searchKey(w, clientOf)]));
+}
+
 /** Search: the name (and the names from the document), phone, the worker's clients (name and object), and the ID / passport number from 2 characters, spaces and dashes ignored. */
-export function matches(w: WorkerRow, q: string, clients: WorkersSnapshot['clients']) {
+export function matches(w: WorkerRow, q: string, clients: WorkersSnapshot['clients'], key?: SearchKey) {
   q = q.trim().toLowerCase();
   if (!q) return true;
   const qNum = q.replace(/[\s-]/g, '');
-  const objNames = w.clientIds.map(id => { const c = clients.find(x => x.id === id); return c ? (c.name || '') + ' ' + (c.object || '') : ''; }).join(' ');
-  const text = [w.name, w.docGiven, w.docSurname, w.phone, objNames].join(' ').toLowerCase();
-  const docNo = String(w.docId || '').toLowerCase().replace(/[\s-]/g, '');
-  return text.includes(q) || (qNum.length >= 2 && docNo.includes(qNum));
+  const k = key || searchKey(w, new Map(clients.map(c => [c.id, c])));
+  return k.text.includes(q) || (qNum.length >= 2 && k.docNo.includes(qNum));
 }
 
-export function filterWorkers(list: WorkerRow[], f: Filters, clients: WorkersSnapshot['clients']) {
+export function filterWorkers(list: WorkerRow[], f: Filters, clients: WorkersSnapshot['clients'], index?: Map<string, SearchKey>) {
   return list.filter(w => {
     if (!f.status) { if (!isActive(w)) return false; }
     else if (f.status !== 'all' && (w.status || 'active') !== f.status) return false;
@@ -32,7 +44,7 @@ export function filterWorkers(list: WorkerRow[], f: Filters, clients: WorkersSna
     if (f.hr && (w.hrId || '-') !== f.hr) return false;
     if (f.docs === 'incomplete' && w.docLevel === 'ok') return false;
     if (f.docs === 'expiring' && !w.docExpiring) return false;
-    return matches(w, f.q, clients);
+    return matches(w, f.q, clients, index?.get(w.id));
   });
 }
 

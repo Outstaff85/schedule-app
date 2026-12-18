@@ -141,7 +141,8 @@ def test_models_and_errors(monkeypatch):
 
     def boom(*a):
         raise OSError("down")
-    assert ai.run("aiReadDoc", {"image": "I"}, "K", boom)["error"] == "The request to Anthropic failed: down"
+    out = ai.run("aiReadDoc", {"image": "I"}, "K", boom)
+    assert out["error"] == ai.E_REQUEST_FAILED.format(out["errorId"]) and "down" not in out["error"]
 
 
 def test_http_ai_read(monkeypatch):

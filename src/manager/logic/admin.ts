@@ -13,6 +13,7 @@ import { autoSave } from '../data/store';
 import { tr, uiLocale } from './i18n';
 import { groupPunchesIntoShifts, analyzeDayPunches, shiftPayFor, isDailyPay, dayOverride, salaryPeriodKey, dailyRate } from './pay';
 import { CLIENT_COLORS } from './schedule';
+import { readAll } from '../../lib/read-all';
 
 // ── Firm profile (Form 101 section א) ──
 // Every generated Form 101 draws its employer block from the firm's profile.
@@ -121,19 +122,26 @@ export function assignWorkersToSupplier(ids: string[], sid: string | null): numb
 // (the workers' rates) and this week's punches with an explicit asTenantId —
 // not by switching the firm being worked in, so browsing the summary never
 // changes it. Per firm: this week's hours and pay.
-export async function fetchForTenant(action: string, tenantId: string): Promise<Rec> {
-  const q = 'asTenantId=' + encodeURIComponent(tenantId) + '&action=' + action;
+export async function fetchForTenant(action: string, tenantId: string, extra: Record<string, string> = {}): Promise<Rec> {
+  const q = 'asTenantId=' + encodeURIComponent(tenantId) + '&action=' + action + Object.entries(extra).map(([k, v]) => '&' + k + '=' + encodeURIComponent(v)).join('');
   const res = await fetch(API_URL + '?' + q);
   return res.json();
 }
+/** Firms read together for the payable summary (admin-tab-10), the rows kept in the firms' order. */
+export const PAYABLE_PARALLEL = 4;
 export async function firmsPayableRows(firms: Rec[]): Promise<{name: string; hours: number; pay: number; error?: boolean}[]> {
   const ws = new Date(); ws.setDate(ws.getDate() - ws.getDay()); ws.setHours(0,0,0,0);
-  const rows: {name: string; hours: number; pay: number; error?: boolean}[] = [];
-  for (const t of firms) {
+  // The punches from the day before the week (admin-tab-10: not ~5 weeks): a shift kept is one that opened this week,
+  // and an OUT whose IN is older than that read makes no hours (no tr: an OUT without IN counts nothing), as before.
+  const since = new Date(ws); since.setDate(since.getDate() - 1);
+  return readAll(firms, t => payableRowOf(t, ws, since), PAYABLE_PARALLEL);
+}
+async function payableRowOf(t: Rec, ws: Date, since: Date): Promise<{name: string; hours: number; pay: number; error?: boolean}> {
+  {
     try {
       const [schJson, logJson] = await Promise.all([
         fetchForTenant('loadSchedule', t.tenantId),
-        fetchForTenant('loadPunchLog', t.tenantId),
+        fetchForTenant('loadPunchLog', t.tenantId, {since: since.toISOString()}),
       ]);
       const fWorkers: Rec[] = schJson.workers || [];
       // Paired over every punch read, a shift kept in the week it opened (as in Salary: a Saturday night into Sunday stays whole, in its own week).
@@ -163,10 +171,9 @@ export async function firmsPayableRows(firms: Rec[]): Promise<{name: string; hou
           totalPay += ov != null ? ov * dailyRate(wc) : wPay;
         });
       } finally { state.clients = ownClients; }
-      rows.push({name: t.companyName || t.tenantId, hours: totalHours, pay: totalPay});
-    } catch { rows.push({name: t.companyName || t.tenantId, hours: 0, pay: 0, error: true}); }
+      return {name: t.companyName || t.tenantId, hours: totalHours, pay: totalPay};
+    } catch { return {name: t.companyName || t.tenantId, hours: 0, pay: 0, error: true}; }
   }
-  return rows;
 }
 
 // ── Errors / Timings: the period picker ──

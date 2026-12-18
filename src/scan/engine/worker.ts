@@ -45,6 +45,10 @@ let ort: Ort | null = null, live: OrtSession | null = null, cap: OrtSession | nu
 // a GPU session whose check was skipped (passed before on this device): its answers are checked (detectRGBA check)
 let liveCheck = false, capCheck = false;
 const say = (m: WorkerOut, transfer?: Transferable[]) => scope.postMessage(m, transfer || []);
+// The S×S canvas a frame's bitmap is drawn on to read its pixels: made once per thread.
+let smallCtx: OffscreenCanvasRenderingContext2D | null = null;
+const small = (): OffscreenCanvasRenderingContext2D =>
+  (smallCtx ||= new OffscreenCanvas(S, S).getContext('2d', { willReadFrequently: true }) as OffscreenCanvasRenderingContext2D);
 
 // The model files' stamps when they follow the load (a 'stamps' message): kept here until the load asks for them.
 let stampsGot: Record<string, string> | null | undefined;
@@ -108,9 +112,9 @@ scope.onmessage = async ({ data: m }) => {
       if (!ort || !live || !cap) throw new Error('the model is not loaded');
       const t = performance.now();
       let rgba: Uint8ClampedArray;
-      if (m.bitmap) {  // already S×S: drawn once on a small canvas here
-        const c = new OffscreenCanvas(S, S), g = c.getContext('2d', { willReadFrequently: true }) as OffscreenCanvasRenderingContext2D;
-        g.drawImage(m.bitmap, 0, 0); m.bitmap.close(); rgba = g.getImageData(0, 0, S, S).data;
+      if (m.bitmap) {  // already S×S: drawn once on this thread's one small canvas (drawn and read at once: never shared)
+        const g = small();
+        g.clearRect(0, 0, S, S); g.drawImage(m.bitmap, 0, 0); m.bitmap.close(); rgba = g.getImageData(0, 0, S, S).data;
       } else rgba = new Uint8ClampedArray(m.rgba as ArrayBuffer);
       const res = await detectRGBA(ort, m.which === 'cap' ? cap : live, rgba, m.which === 'cap' ? capCheck : liveCheck);
       say({ type: 'reply', id: m.id, res, ms: performance.now() - t });

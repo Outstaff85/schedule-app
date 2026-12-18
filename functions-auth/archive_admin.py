@@ -18,6 +18,7 @@ import re
 import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 import signed_archive
@@ -180,19 +181,24 @@ def file_of(bucket, path):
     path = str(path or "")
     if not _inside(path):
         return {"error": E_PATH, "status": 400}
-    b = bucket.blob(path)
-    if not b.exists():
+    b = bucket.get_blob(path)  # one round trip: the object with its size and type, or None when it is gone
+    if b is None:
         return {"error": E_FILE_GONE, "status": 404}
-    try:
-        b.reload()
-    except Exception:
-        pass
     if _size(b) > FILE_MAX:
         return {"error": E_FILE_TOO_BIG, "status": 413, "bytes": _size(b), "limit": FILE_MAX}
     data = b.download_as_bytes()
     name = path.rsplit("/", 1)[-1]
     ctype = getattr(b, "content_type", None) or ("application/json" if name.endswith(".json") else "application/octet-stream")
     return {"raw": data, "headers": _headers(name, ctype, "inline", 1, len(data))}
+
+
+ZIP_READERS = 8  # a zip's files downloaded at once
+_COMPRESSED = (".pdf", ".jpg", ".jpeg", ".png", ".webp", ".zip", ".docx")
+
+
+def _compressed(name):
+    """True for a file that is already compressed (stored in the zip as it is)."""
+    return name.lower().endswith(_COMPRESSED)
 
 
 def zip_of(bucket, firm, worker):
@@ -205,10 +211,15 @@ def zip_of(bucket, firm, worker):
     total = sum(_size(b) for b in blobs)
     if total > ZIP_MAX:  # before anything is read
         return {"error": E_ZIP_TOO_BIG, "status": 413, "bytes": total, "limit": ZIP_MAX}
+    # the files read in parallel (their total is under ZIP_MAX, checked above), written in their sorted order; a PDF
+    # or a picture is already compressed, so it is stored as it is (deflating it again costs time and saves nothing)
+    with ThreadPoolExecutor(max_workers=ZIP_READERS) as pool:
+        contents = list(pool.map(lambda b: b.download_as_bytes(), blobs))
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for b in blobs:
-            z.writestr(str(b.name)[len(prefix):], b.download_as_bytes())
+        for b, content in zip(blobs, contents):
+            name = str(b.name)[len(prefix):]
+            z.writestr(name, content, compress_type=zipfile.ZIP_STORED if _compressed(name) else zipfile.ZIP_DEFLATED)
     data = out.getvalue()
     return {"raw": data, "headers": _headers(worker + ".zip", "application/zip", "attachment", len(blobs), total)}
 
@@ -317,9 +328,9 @@ def log_rows(db, limit=100):
         limit = max(1, min(200, int(limit)))
     except (TypeError, ValueError):
         limit = 100
-    rows = [dict(d.to_dict() or {}, id=d.id) for d in db.collection("archiveLog").stream()]
-    rows.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
-    return {"ok": True, "rows": rows[:limit]}
+    # the newest `limit` rows only (every row has `at`, an ISO time: its order is the time's), never the whole log
+    q = db.collection("archiveLog").order_by("at", direction="DESCENDING").limit(limit)
+    return {"ok": True, "rows": [dict(d.to_dict() or {}, id=d.id) for d in q.stream()]}
 
 
 def run(db, bucket, caller, body):

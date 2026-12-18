@@ -64,6 +64,33 @@ export async function loadStoredAssets(w: Rec): Promise<StoredAssets | null> {
   return null;
 }
 
+/** The pages a field search sends (worker-window-2): at most 4 — the first page and 3 others, or, for the address fields
+ * (`sefachFirst`), the ספח pages first and the first page last — read without the signature and without the pages it
+ * would not send. `front` is null when the first page is not among them. null when nothing is stored or the read failed. */
+export const SEARCH_PAGES = 4;
+export async function loadSearchPages(w: Rec, sefachFirst: boolean): Promise<{ front: PageImg | null; others: PageImg[] } | null> {
+  if (!hasPageFiles(w)) {
+    const j = await loadStoredAssets(w);  // the old sidecar: one file holds them all
+    if (!j) return null;
+    const front = j.scanB64 ? { b64: j.scanB64, mediaType: j.scanMediaType || 'image/jpeg' } : null;
+    const others = j.extraPages.filter(p => p && p.b64);
+    return front || others.length ? { front, others } : null;
+  }
+  const pages: ScanPage[] = w.scanPages || [];
+  const first = pages.find(p => p.primary) || null;
+  let rest = pages.filter(p => p !== first);
+  if (sefachFirst) rest = [...rest.filter(p => p.kind === 'sefach'), ...rest.filter(p => p.kind !== 'sefach')];
+  const pick = sefachFirst ? [...rest, ...(first ? [first] : [])].slice(0, SEARCH_PAGES) : [...(first ? [first] : []), ...rest].slice(0, SEARCH_PAGES);
+  if (!pick.length) return null;
+  const j = await post({ action: 'loadWorkerPages', fileIds: pick.map(p => p.fileId) });
+  if (!j || !j.ok) return null;
+  const got = new Map<string, Rec>((j.pages || []).map((p: Rec) => [p.fileId, p]));
+  const img = (p: ScanPage): PageImg | null => { const g = got.get(p.fileId); return g && g.b64 ? { b64: g.b64, mediaType: g.mediaType || 'image/jpeg', kind: p.kind } : null; };
+  const front = first && pick.includes(first) ? img(first) : null;
+  const others = pick.filter(p => p !== first).map(img).filter((x): x is PageImg => !!x);
+  return front || others.length ? { front, others } : null;
+}
+
 /** What a save keeps from what is already stored (it came from there unchanged). */
 export interface Keep { front?: boolean; others?: boolean; sig?: boolean }
 export interface SavedPages { scanPages: ScanPage[]; sigFileId?: string; sigSavedAt?: string }

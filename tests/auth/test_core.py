@@ -85,6 +85,7 @@ def fresh():
     seed_legacy("u-super", "boss", "boss-pass-1", role="superadmin", tenantId=None)
     core._seed_templates(DB)  # full, dispatcher, accountant, hr, supplier, client
     core._converted = True  # the old rights fields' conversion has its own test
+    core._seeded = False  # the templates' seed flag is read again in each test (its cache has its own check)
     yield
 
 
@@ -215,6 +216,8 @@ def test_list_users_is_scoped_and_hides_secrets():
     assert all("hash" not in u and "salt" not in u for u in mine)
     assert next(u for u in mine if u["username"] == "owner1")["role"] == "tenant_admin"
     assert len(core.list_users(DB, SUPER)["users"]) == 5
+    # a super-admin viewing a firm (asTenantId) gets that firm's logins only
+    assert {u["username"] for u in core.list_users(DB, dict(SUPER, tenantId=T1))["users"]} == {"owner1", "staff1", "sup1"}
     assert core.list_users(DB, STAFF1)["error"] == core.E_NO_RIGHTS
 
 
@@ -803,6 +806,10 @@ def test_templates_are_seeded_only_once():
     assert core.list_templates(DB, SUPER)["templates"] == []
     assert core.link_to_templates(DB, SUPER, {}, Revokes())["linked"] == 0
     assert core.list_templates(DB, ADMIN1)["templates"] == []
+    # the flag, once seen, is not read again on this instance: its doc gone, nothing is seeded nor flagged again
+    DB.collection("appMeta").document("templates").delete()
+    assert core.list_templates(DB, SUPER)["templates"] == []
+    assert not DB.collection("appMeta").document("templates").get().exists
 
 
 def test_rights_caps():

@@ -44,6 +44,7 @@ import type { ShotPage } from '../engine/shot';
 import { pickStatus, type SessionStatus } from '../engine/status';
 import type { Quad } from '../engine/types';
 import { playShutter, unlockShutter } from './shutter';
+import { pageJpeg } from '../jpeg';
 
 /** What the corner editor gets for a page: its photo and the corners to start from. */
 export interface Fixable { frame: CanvasImageSource & { width: number; height: number }; w: number; h: number; pts: Quad }
@@ -164,10 +165,8 @@ export interface ScanScreenState {
   end(): void;
 }
 
-/** A page's picture as a JPEG blob. */
-async function jpeg(canvas: OffscreenCanvas): Promise<Blob> {
-  return canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-}
+/** A page's picture as a JPEG blob: the page's one (jpeg.ts), which the scan window's kept page is made from too. */
+const jpeg = (canvas: OffscreenCanvas): Promise<Blob> => pageJpeg(canvas);
 
 function without<T>(m: Record<string, T>, id: string): Record<string, T> {
   if (!(id in m)) return m;

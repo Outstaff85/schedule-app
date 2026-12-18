@@ -309,7 +309,7 @@ await run('the follow: a Tracker over a moving camera gives what Track.step / si
   // the frame the old grab reads: the fake canvas hands back the current frame's pixels
   let cur = null;
   oldCtx.document = { createElement: () => { const c = fakeCanvas(); c.getContext().getImageData = () => ({ data: cur }); return c; } };
-  const tr = new TR.Tracker();
+  const tr = new TR.Tracker(), tr2 = new TR.Tracker(), bufs = TR.pyramidBuffers(w, h);
   let quad = [[0.25, 0.2], [0.75, 0.22], [0.78, 0.8], [0.22, 0.78]], A = [1, 0, 0, 0, 1, 0], steps = 0, times = [];
   for (let n = 0; n < 14; n++) {
     clock.t += 16 + Math.floor(R() * 300);
@@ -318,6 +318,9 @@ await run('the follow: a Tracker over a moving camera gives what Track.step / si
     const a = await old.step(video, n === 5 ? null : quad);
     const b = tr.stepGray(TR.pyramid(TR.grayOf(cur, w, h), w, h), n === 5 ? null : quad, clock.t);
     same(a, b, 'step ' + n);
+    // the grabber's way: the pyramids written into its two sets of arrays in turn give the same steps
+    const set = bufs(), c = tr2.stepGray(TR.pyramid(TR.grayOf(cur, w, h, set.gray), w, h, set.levels), n === 5 ? null : quad, clock.t);
+    same(b && { ...b, apply: null }, c && { ...c, apply: null }, 'step ' + n + ' (reused arrays)');
     if (a && b) { steps++; same(a.apply(quad), b.apply(quad), 'step ' + n + ' apply'); quad = b.pts; }
   }
   for (const t0 of [0, times[3], times[9], times[12], clock.t]) same(old.since(t0, quad), tr.since(t0, quad), 'since ' + t0);

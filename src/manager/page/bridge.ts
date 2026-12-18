@@ -9,7 +9,8 @@
 import { byId } from './dom';
 import { decideShiftRequest, filterByClient, loadShiftRequests, pruneDateShifts, shiftOn, workerTotalHours } from '../logic/schedule';
 import { currentDict, currentLang, tr, uiLocale } from '../logic/i18n';
-import { ALL_PUNCHES_FROM, ensureAllPunches, ensurePunchesSince, getPunchLog, periodPunchStart, punchWindowStart, savePunchLog, syncPunchesFromGS } from '../data/punches';
+import { ALL_PUNCHES_FROM, ensureAllPunches, ensurePunchesSince, getPunchLog, periodPunchStart, punchLogRev, punchWindowStart, savePunchLog, syncPunchesFromGS } from '../data/punches';
+import { dataRev } from '../data/state';
 import { WORKER_DOC_TYPES, form101KeptInFile, hasForm101, isActiveWorker, workerDocExpiryMap, workerDocId, workerDocStatus, workerExpiryStatus } from '../logic/workers';
 import { docIdKey } from '../worker';
 import { canChange, hasEditPay, hasPermission, hrPayOnly, isAccTab, isFirmAdminSession, isHrSession, staffPayEdit } from '../logic/access';
@@ -279,6 +280,7 @@ provideBridge({
       canPay:Object.fromEntries(workers.map((w?: any)=>[w.id, !!canEditPay(w)])),
       hrUsers:firmAdmin?hrUsers():[],
       waiting:batches.filter((b?: any)=>b.status==='pending').length, batchesKey:batches.map((b?: any)=>(b.id||b.batchId)+':'+b.status).join(),
+      batches:__hoursBatches||null,
       openSeq:__accOpenSeq, firmName:(activeTenantProfile()||{}).companyName||'',
     };
   },
@@ -290,6 +292,7 @@ provideBridge({
   resolveFix:async(docId?: any,key?: any,accept?: any)=>{ const r=await hoursCall({action:'resolve', docId, key, accept, tenantId:fsTenantId()}); __hourApprovalsCache=null; return r.error||''; },
   openSigned:(path?: any)=>openSignedHours(path),
   approveBatch:(id?: any)=>approveHoursBatch(id),
+  approveBatches:(ids?: any)=>approveHoursBatches(ids),
   rejectBatches:(ids?: any)=>ids.length===1?rejectHoursBatch(ids[0]):bulkHoursBatches(ids,false),
   hoursCall:(body?: any)=>hoursCall(body),
   xlsx:async()=>{ try{ await loadXlsx(); return window.XLSX||null; }catch(e: any){ return null; } },
@@ -315,8 +318,8 @@ provideBridge({
       ready:__dataReady, pane:__adminPane, panes:adminPanes(), canClear:isAdminRole, canEditPunches:canChange('editPunches'),
       firmIncomplete:isAdminRole&&firmProfileMissing().length>0,
       log:__adminPane==='punchlog'?bridge().punchLog():[],
-      workers:workers.map((w?: any)=>({id:w.id, name:w.name||'', clientIds:w.clientIds||[]})),
-      clients:clients.map((c?: any)=>({id:c.id, name:c.name||'', color:c.color||'', address:c.address||''})),
+      workers:stableList('admin.workers', workers.map((w?: any)=>({id:w.id, name:w.name||'', clientIds:w.clientIds||[]}))),
+      clients:stableList('admin.clients', clients.map((c?: any)=>({id:c.id, name:c.name||'', color:c.color||'', address:c.address||''}))),
       loadedFrom:from&&from>ALL_PUNCHES_FROM?from.toLocaleDateString('en-GB'):null,
       // stage 6f-2
       isSuper:s.role==='superadmin', locale:uiLocale(),
@@ -338,7 +341,7 @@ provideBridge({
       suppliers:suppliers.map((x?: any)=>({id:x.id, name:x.name||''})), clients:clients.map((x?: any)=>({id:x.id, name:x.name||''}))};
   },
   setAdminPane:(p?: any)=>switchAdminPane(p),
-  punchLog:()=>getPunchLog().map((e?: any)=>({...e, id:e.id, site:punchSite(e), rawSite:e.site||''})),
+  punchLog:()=>punchLogView(),
   loadEarlierPunches:()=>loadEarlierPunchMonth(),
   // Whether the whole history came in: Clear Log and the export stop when it did not
   // (ensurePunchesSince has said why), so a file never holds only part of it.
@@ -359,7 +362,7 @@ provideBridge({
   deleteFirms:(ids?: any)=>deleteTenantsNow(ids),
   openFirmWindow:(mode?: any,id?: any)=>{ if(mode==='create') openCreateFirmForm(); else if(mode==='mine') openMyFirmForm(); else openEditFirmForm(id); },
   firmsPayable:()=>firmsPayableRows(__firmsCache),
-  loadUsers:()=>prefetchAdminUsers(),
+  loadUsers:(maxAgeMs?: any)=>prefetchAdminUsers(maxAgeMs||0),
   openUserWindow:(id?: any,preset?: any)=>{ if(id) openEditUserForm(id); else openCreateUserForm(preset); },
   deleteUsers:(ids?: any)=>deleteUsersNow(ids),
   setLogPeriod:(kind?: any,v?: any)=>{ __logPeriod[kind]=v; renderAdmin(); loadLogPane(kind); },
@@ -380,7 +383,10 @@ provideBridge({
   userInfo:()=>{ const hrNames: any={}; hrUsers().forEach((u?: any)=>{ hrNames[u.id]=u.fullName||u.username||''; });
     return {workers:adminTeam(), suppliers:suppliers.map((x?: any)=>({id:x.id, name:x.name||''})),
       clients:clients.map((c?: any)=>({id:c.id, name:c.name||'', object:c.object||''})), hrNames, isSuper:(getSession()||{} as any).role==='superadmin'}; },
-  hrMonthCommission:(uid?: any,rate?: any,dayRate?: any)=>Object.values((salaryEntriesFor('month').byWorker)||{}).reduce((t?: any,e?: any)=>{ const wc=workers.find((w?: any)=>w.id===e.workerId); return wc&&wc.hrId===uid?t+commissionFor(wc,e,rate,dayRate):t; },0),
+  hrMonthCommission:(uid?: any,rate?: any,dayRate?: any)=>{
+    const byWid=new Map<any, any>(); workers.forEach((w?: any)=>{ if(!byWid.has(w.id)) byWid.set(w.id, w); }); // one lookup per row, not a scan (C14)
+    return Object.values((salaryEntriesFor('month').byWorker)||{}).reduce((t?: any,e?: any)=>{ const wc=byWid.get(e.workerId); return wc&&wc.hrId===uid?t+commissionFor(wc,e,rate,dayRate):t; },0);
+  },
   assignWorkers:async(kind?: any,ids?: any,key?: any)=>{ const n=kind==='supplier'?assignWorkersToSupplier(ids,key):await assignWorkersToHr(ids,key); prefetchAdminUsers(); return n; },
   openAssign:(team?: any)=>{ if(!island()) return; island()!.openAssign(team); byId('hrAssignOverlay').classList.add('open'); },
   userSaved:(id?: any,orig?: any,role?: any,name?: any)=>userSaved(id,orig,role,name),
@@ -608,7 +614,8 @@ function workerHeadOf(w?: any){
 // the page's other callers (the client and supplier windows, the user form,
 // the bell).
 let accPeriod='week', __accOpenSeq=0;
-function accData(){ return {log:getPunchLog() as any[], workers, clients, suppliers, tr}; }
+// rev: the Salary rows are computed once per revision of the punch log and the data and the language (C14)
+function accData(){ return {log:getPunchLog() as any[], workers, clients, suppliers, tr, rev:punchLogRev()+'.'+dataRev()+'.'+currentLang()}; }
 function salaryEntriesFor(period?: any){ return window.ManagerAcc ? window.ManagerAcc.salaryEntriesFor(accData(), period) : {byWorker:{}, byClient:{}, byDay:{}}; }
 function commissionFor(w?: any, e?: any, hourRate?: any, dayRate?: any){ return window.ManagerAcc!.commissionFor(w, e, hourRate, dayRate); }
 function supplierCommission(w?: any, e?: any, sid?: any){ return window.ManagerAcc!.supplierCommission(w, e, sid); }
@@ -632,15 +639,21 @@ async function hoursCall(body?: any){
 // Kept for a minute per month: Accounting redraws on every punch, which must
 // not ask the server each time; opening the tab and an accept / reject
 // drop the copy, the accountant report always reads afresh (fresh).
+// A read still on its way is shared (C30: the bell and Accounting asking at once send one list): the copy holds its
+// promise until the answer comes; dropping the copy drops it too, and a failed read is not kept.
 const HOUR_APPROVALS_TTL=60e3;
 let __hourApprovalsCache: any=null;
 async function hourApprovalsOf(month?: any, fresh?: any){
   const c=!fresh&&__hourApprovalsCache, key=fsTenantId()+'|'+month;
-  if(c&&c.key===key&&Date.now()-c.at<HOUR_APPROVALS_TTL) return c.docs;
-  const r=await hoursCall({action:'list', month, tenantId:fsTenantId()});
-  if(r.error) throw new Error(r.error);
-  __hourApprovalsCache={key, at:Date.now(), docs:r.docs||[]};
-  return __hourApprovalsCache.docs;
+  if(c&&c.key===key&&(c.load||Date.now()-c.at<HOUR_APPROVALS_TTL)) return c.load||c.docs;
+  const entry: any={key, at:0, docs:null};
+  entry.load=hoursCall({action:'list', month, tenantId:fsTenantId()}).then((r?: any)=>{
+    if(r.error) throw new Error(r.error);
+    entry.docs=r.docs||[]; entry.at=Date.now(); entry.load=null;
+    return entry.docs;
+  }).catch((e?: any)=>{ if(__hourApprovalsCache===entry) __hourApprovalsCache=null; throw e; });
+  __hourApprovalsCache=entry;
+  return entry.load;
 }
 // A client's signed month: the PDF opens in a new tab (storage.rules: the firm's managers read).
 async function openSignedHours(path?: any){
@@ -652,7 +665,7 @@ async function openSignedHours(path?: any){
 // Hours-import approval queue (Admin/Roles plan, stage 14): only tenant_admin /
 // superadmin approve or reject (the server checks the same).
 async function bulkHoursBatches(ids?: any, approve?: any){
-  if(approve){ for(const id of ids) await approveHoursBatch(id); return; }
+  if(approve) return approveHoursBatches(ids);
   if(!confirm(tr('Reject {n} batch(es)?',{n:ids.length}))) return;
   let done=0;
   for(const batchId of ids){
@@ -663,23 +676,29 @@ async function bulkHoursBatches(ids?: any, approve?: any){
   }
   showToast(tr('{n} batch(es) rejected',{n:done}));
 }
-async function approveHoursBatch(batchId?: any){
-  try{
-    const res = await fetch(API_URL, { method:'POST', body: JSON.stringify({ action:'approvePendingHours', ...gsAuth(), batchId }) });
-    const json = await res.json();
-    if(json.error){ showToast(json.error); return; }
-    showToast(tr('{n} shift(s) approved',{n:json.created}));
-    // Approved hours are often for a past month, older than the live window
-    // — load back to the earliest of them so they show.
-    if(json.created){
-      try{
-        const made=await (await loadFirestoreBackend()).punchesOfBatch(fsTenantId(), batchId);
-        const first=made.map((e?: any)=>new Date(e.ts)).filter((d?: any)=>!isNaN(d)).sort((a?: any,b?: any)=>a-b)[0];
-        if(first) await ensurePunchesSince(new Date(first.getFullYear(), first.getMonth(), first.getDate()-1));
-      }catch(e: any){ console.warn('Loading approved punches failed:', e); }
-    }
-    renderAccounting();
-  }catch(e: any){ showToast(tr('Failed: {e}',{e:e.message})); }
+async function approveHoursBatch(batchId?: any){ return approveHoursBatches([batchId]); }
+// Approves batches (several at once: at most 4 requests together — accounting-8), then loads back once to the
+// earliest punch they wrote (the server's answer names it: approved hours are often for a past month, older than
+// the live window, and must show) and draws once; one toast for them all.
+async function approveHoursBatches(ids?: any){
+  let created=0, first: Date|null=null;
+  const one=async(batchId?: any)=>{
+    try{
+      const res = await fetch(API_URL, { method:'POST', body: JSON.stringify({ action:'approvePendingHours', ...gsAuth(), batchId }) });
+      const json = await res.json();
+      if(json.error){ showToast(json.error); return; }
+      created+=Number(json.created)||0;
+      const d=json.created&&json.first?new Date(json.first):null;
+      if(d&&!isNaN(+d)&&(!first||d<first)) first=d;
+    }catch(e: any){ showToast(tr('Failed: {e}',{e:e.message})); }
+  };
+  const list=[...(ids||[])], next=async()=>{ while(list.length) await one(list.shift()); };
+  await Promise.all(Array.from({length:Math.min(4, list.length)}, next));
+  if(!ids || !ids.length) return;
+  showToast(tr('{n} shift(s) approved',{n:created}));
+  const f=first as Date|null;
+  if(f){ try{ await ensurePunchesSince(new Date(f.getFullYear(), f.getMonth(), f.getDate()-1)); }catch(e: any){ console.warn('Loading approved punches failed:', e); } }
+  renderAccounting();
 }
 async function rejectHoursBatch(batchId?: any){
   if(!confirm(tr('Reject this batch?'))) return;
@@ -733,10 +752,42 @@ function workerClientName(workerId?: any){
   const c = (w.clientIds||[]).map((id?: any)=>clients.find((x?: any)=>x.id===id)).filter(Boolean)[0];
   return c ? c.name : '';
 }
-function punchSite(e?: any){
-  if(e && e.clientId){ const c=clients.find((x?: any)=>x.id===e.clientId); if(c) return c.name; }
-  if(e && e.site && clients.some((c?: any)=>c.name===e.site)) return e.site; // legacy entries without clientId
-  return workerClientName(e && e.workerId) || (e && e.site) || '';
+// The site shown for a punch: its client (clientId), else a stored site that is a client's name (legacy entries
+// without clientId), else the worker's first client, else the stored site.
+function punchSite(e?: any){ return punchSiteOf()(e); }
+// punchSite for many punches (admin-tab-1, the CSV): lookups built once (the first client / worker with an id, as
+// find() gives) instead of a scan of the clients and the workers per punch.
+function punchSiteOf(){
+  const cById=new Map<any, any>(), names=new Set<any>(), wById=new Map<any, any>();
+  clients.forEach((c?: any)=>{ if(!cById.has(c.id)) cById.set(c.id, c); names.add(c.name); });
+  workers.forEach((w?: any)=>{ if(!wById.has(w.id)) wById.set(w.id, w); });
+  const wSite=(id?: any)=>{ const w=wById.get(id); if(!w) return ''; const c=(w.clientIds||[]).map((x?: any)=>cById.get(x)).filter(Boolean)[0]; return c ? c.name : ''; };
+  return (e?: any)=>{
+    if(e && e.clientId){ const c=cById.get(e.clientId); if(c) return c.name; }
+    if(e && e.site && names.has(e.site)) return e.site;
+    return wSite(e && e.workerId) || (e && e.site) || '';
+  };
+}
+// Admin → Punch Log's rows (admin-tab-1): built again only when the punch log (its revision) or what a site is
+// worked out from (the clients' ids and names, the workers' ids and clients) changed — the same array otherwise,
+// so the log's filters and figures (their React memos) are not computed again on every draw.
+let __punchLogView: any=null;
+function punchLogView(){
+  const log=getPunchLog();
+  const key=punchLogRev()+'|'+JSON.stringify(clients.map((c?: any)=>[c.id, c.name]))+'|'+JSON.stringify(workers.map((w?: any)=>[w.id, w.clientIds||[]]));
+  if(__punchLogView && __punchLogView.key===key && __punchLogView.log===log) return __punchLogView.rows;
+  const site=punchSiteOf();
+  const rows=log.map((e?: any)=>({...e, id:e.id, site:site(e), rawSite:e.site||''}));
+  __punchLogView={key, log, rows};
+  return rows;
+}
+// The same array while its content is the same (a snapshot's list React keys its memos on).
+const __stable=new Map<string, {key: string; v: any}>();
+function stableList(name: string, v: any[]){
+  const key=JSON.stringify(v), was=__stable.get(name);
+  if(was && was.key===key) return was.v;
+  __stable.set(name, {key, v});
+  return v;
 }
 
 
@@ -806,13 +857,16 @@ async function deletePunchesNow(ids?: any){
   }
 }
 
-function exportPunchCSV(){
-  const log = getPunchLog();
+// The rows to write (C17: Clear Log hands it the rows it deletes); the whole cached log by default.
+function exportPunchCSV(log: any[]=getPunchLog()){
   if(!log.length){ showToast(tr('No records to export')); return; }
   const rows=[['Worker','Supplier','Type','Time','Date','Site','Distance(m)','GPS Accuracy','Notes','Edited']];
+  const wById=new Map<any, any>(), sById=new Map<any, any>(), punchSite=punchSiteOf();
+  workers.forEach((w?: any)=>{ if(!wById.has(w.id)) wById.set(w.id, w); });
+  suppliers.forEach((x?: any)=>{ if(!sById.has(x.id)) sById.set(x.id, x); });
   log.forEach((e?: any)=>{
-    const _w=workers.find((w?: any)=>w.id===e.workerId);
-    const supName=suppliers.find((s?: any)=>s.id===_w?.supplierId)?.name||'';
+    const _w=wById.get(e.workerId);
+    const supName=sById.get(_w?.supplierId)?.name||'';
     rows.push([
       e.workerName||'',
       supName,
@@ -850,10 +904,9 @@ async function clearPunchMonths(months?: any){
   if(!months.length) return false;
   const all=getPunchLog();
   const doomed=all.filter((e?: any)=>months.includes(punchMonthKey(e)));
-  // Backup first: exportPunchCSV() reads getPunchLog(), so point it at just
-  // the rows being deleted for the duration of the call.
+  // Backup first: a CSV of just the rows being deleted.
   if(doomed.length){
-    try{ savePunchLog(doomed); exportPunchCSV(); }catch(e: any){} finally{ savePunchLog(all); }
+    try{ exportPunchCSV(doomed); }catch(e: any){}
   }
   try{
     const res=await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'deletePunchesByMonths',...gsAuth(),months})});

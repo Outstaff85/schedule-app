@@ -44,8 +44,8 @@ function NotSaved({ failed, text, retry }: { failed: boolean; text: string; retr
   );
 }
 
-export function DocumentsSheet({ hidden }: { hidden: boolean }) {
-  const s = usePunch();
+export const DocumentsSheet = React.memo(function DocumentsSheet({ hidden }: { hidden: boolean }) {
+  const s = usePunch(!hidden);
   const r = s.signReq;
   const [views, setViews] = React.useState<Viewed[] | null>(null);
   const [err, setErr] = React.useState('');
@@ -83,7 +83,7 @@ export function DocumentsSheet({ hidden }: { hidden: boolean }) {
       </div>
     </Sheet>
   );
-}
+});
 
 /** Another firm asks to take the worker's details (D6): the card on the punch screen. */
 export function TransferCard() {
@@ -100,8 +100,8 @@ export function TransferCard() {
 }
 
 /** Its sheet: the new firm's Form 101 and contract filled with the worker's data, one signature (the consent and the signing), or Decline. */
-export function TransferSheet({ hidden }: { hidden: boolean }) {
-  const s = usePunch();
+export const TransferSheet = React.memo(function TransferSheet({ hidden }: { hidden: boolean }) {
+  const s = usePunch(!hidden);
   const t = s.transfer;
   const [views, setViews] = React.useState<Viewed[] | null>(null);
   const [err, setErr] = React.useState('');
@@ -149,4 +149,4 @@ export function TransferSheet({ hidden }: { hidden: boolean }) {
       </div>
     </Sheet>
   );
-}
+});

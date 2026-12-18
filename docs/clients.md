@@ -49,7 +49,7 @@ Worker pay and client billing are separate sets of fields. Billing never changes
 ## Map picker (`src/manager/MapPicker.tsx`, `#mapPickOverlay`)
 
 React since stage 8e-3, drawn into the page's `#mapPickModal`; the page opens the overlay over the client window (`openMapPicker(start, onPick)` → `ManagerIsland.openMapPicker`), so it goes back to the window when it closes.
-- **Loading:** `GOOGLE_MAPS_API_KEY` (`src/manager/maps.ts`) is a browser key restricted to the app's domains. The Maps script loads on first use (`loadGoogleMaps()`); `window.gm_authFailure` toasts when the key is rejected; a script that fails to load toasts "Google Maps failed to load" (through `tr()`) and closes the picker.
+- **Loading:** `GOOGLE_MAPS_API_KEY` (`src/manager/maps.ts`) is a browser key restricted to the app's domains. The Maps script loads on first use (`loadGoogleMaps()`) — fetched ahead with the picker's `maps` and `marker` libraries when the client window's Address section opens (`prefetchGoogleMaps()`; loading the API is not a map load), and the picker imports both libraries at once; `window.gm_authFailure` toasts when the key is rejected; a script that fails to load toasts "Google Maps failed to load" (through `tr()`) and closes the picker.
 - **Map:**
   - it starts at the saved coordinates, or geocodes the address/name (`region:'il'`), or falls back to Tel Aviv (`MAP_DEFAULT_CENTER`);
   - the classic `Marker` is draggable and a tap on the map moves it;

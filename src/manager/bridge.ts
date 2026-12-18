@@ -364,7 +364,8 @@ export type WorkerBridge = {
   genToken(): string;
   newId(): string;
   // documents and hours
-  fileForStorage(f: File): Promise<{ b64: string; fileName: string; mediaType: string }>;
+  /** an image shrunk (its b64), any other file as it is (`blob`, sent as `file`) */
+  fileForStorage(f: File): Promise<{ b64?: string; blob?: Blob; fileName: string; mediaType: string }>;
   uploadWorkerFile(body: Record<string, unknown>, onProgress: (loaded: number, total: number) => void): Promise<{ ok?: boolean; id?: string; url?: string; error?: string } | null>;
   addDocs(workerId: string, docs: WorkerDoc[]): void;
   reportError(msg: string, where: string): void;
@@ -496,6 +497,8 @@ export type ManagerBridge = WorkerBridge & {
   openSigned(path: string): void;
   /** approves a pending hours batch (`approveHoursBatch`: the punches made, loaded back to the earliest) */
   approveBatch(id: string): Promise<void>;
+  /** several batches at once (a few requests together), one load back, one draw and one toast */
+  approveBatches(ids: string[]): Promise<void>;
   /** rejects batches (`rejectHoursBatch` / `bulkHoursBatches`, which ask first) */
   rejectBatches(ids: string[]): Promise<void>;
   /** posts to the `hours` function with the login's ID token (the HR's Hours approval) */
@@ -546,7 +549,8 @@ export type ManagerBridge = WorkerBridge & {
   /** the Payable summary (all firms): this week's hours and pay of each cached firm, with its own clients (the canonical payroll) */
   firmsPayable(): Promise<{ name: string; hours: number; pay: number; error?: boolean }[]>;
   /** the firm's logins (`listUsers`, this firm only, cached); then a redraw */
-  loadUsers(): Promise<void>;
+  /** the firm's logins afresh; `maxAgeMs`: a load in flight or done that recently for this firm is taken instead (admin-tab-12) */
+  loadUsers(maxAgeMs?: number): Promise<void>;
   /** the user window: a saved login (from the cache, else the server) or a new one (null; `preset` starts it on a role) */
   openUserWindow(id: string | null, preset?: UserPreset): void;
   /** deletes logins (their Undo time is up): `deleteUser` each; the toast; the list again */
@@ -644,6 +648,9 @@ export type AccountingSnapshot = {
   /** hours batches waiting (`__hoursBatches`) and a key that changes with them */
   waiting: number;
   batchesKey: string;
+  /** the hours batches the live listener holds (`__hoursBatches`; accounting-7: Pending hours draws them without a read
+   *  of its own); null while the listener has not answered (Pending hours then reads them once) */
+  batches?: HoursBatch[] | null;
   /** counts the openings of the tab: the approvals are read afresh on each */
   openSeq: number;
   firmName: string;

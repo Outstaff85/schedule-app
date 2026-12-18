@@ -67,16 +67,19 @@ export function SignWindow({ workerId, api, onClose }: { workerId: string; api: 
     if (!ctx || !tid || busy) return;
     setBusy(true); setErr('');
     try {
-      const r = await signCall<{ id: string; request: SignRequest }>({ action: 'send', workerId, templateId: tid, way,
+      // in person the send also answers both documents filled, in the language they are viewed (and then signed) in
+      if (way === 'person') viewLang.current = storedLanguage();
+      const r = await signCall<{ id: string; request: SignRequest; views?: { pdfBase64: string; signDate: string }[] }>({ action: 'send', workerId, templateId: tid, way,
         values: ctx.values, form101: ctx.form101, ...(date && ctx.canSetDate ? { signDate: ymdToDmy(date) } : {}),
-        printHash: printHash(ctx.form101, ctx.values, list?.find(t => t.id === tid)?.marks || null, ctx.canSeePay), printPay: ctx.canSeePay });
+        printHash: printHash(ctx.form101, ctx.values, list?.find(t => t.id === tid)?.marks || null, ctx.canSeePay), printPay: ctx.canSeePay,
+        ...(way === 'person' ? { lang: viewLang.current } : {}) });
       rememberRequest({ ...r.request, id: r.id });
       if (way === 'remote') { setSent({ ...r.request, id: r.id }); return; }
-      // in person: both documents filled, on this phone
+      // in person: both documents filled, on this phone — from the send's answer (a server without `views`: read apart)
       const name = list?.find(t => t.id === tid)?.name || tr('Contract');
       setDocs([{ key: 'form101', title: tr('Form 101'), b64: null }, { key: 'contract', title: name, b64: null }]);
-      viewLang.current = storedLanguage();
-      const views = await Promise.all(['form101', 'contract'].map(which => signCall<{ pdfBase64: string; signDate: string }>({ action: 'view', id: r.id, which, lang: viewLang.current })));
+      const views = r.views?.length === 2 ? r.views
+        : await Promise.all(['form101', 'contract'].map(which => signCall<{ pdfBase64: string; signDate: string }>({ action: 'view', id: r.id, which, lang: viewLang.current })));
       setSignDate(views[0].signDate);
       setDocs([{ key: 'form101', title: tr('Form 101'), b64: views[0].pdfBase64 }, { key: 'contract', title: name, b64: views[1].pdfBase64 }]);
       setSent({ ...r.request, id: r.id });

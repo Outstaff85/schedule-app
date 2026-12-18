@@ -533,3 +533,51 @@ def test_a_client_signature_is_refused_on_a_template_being_deleted_or_a_changed_
     db.data[("tenants", "t1", "contractTemplates", t["id"])]["deletedAt"] = "2026-12-07T10:00:00Z"
     assert signing.run(db, bucket, STAFF_SEAL, sign, build101) == {"error": signing.E_NO_REQUEST}
     assert _reqs(db)[r["id"]]["status"] == "sent" and not [k for k in bucket.store if "/signature/" in k]
+
+
+def test_client_reads_ask_only_for_their_clients_requests_and_the_firm_list_is_cut():
+    """C18c: clientList / clientDocs / a send's replace loop / a template's delete read only the requests of their client
+    (or template); the firm's whole list is its newest LIST_MAX by sentAt; clientDocs reads an entry again
+    (doc_once) only for a signed request with no entry."""
+    db, bucket, t = _setup()
+    r = _send(db, bucket, OWNER, t)
+    tok = _token(r["link"])
+    _pub(db, bucket, tok, action="sign", signaturePng=base64.b64encode(PNG).decode())
+    _pub(db, bucket, tok, action="build")
+    _send(db, bucket, OWNER, t, clientId="c2")
+    db.streams.clear()
+    _send(db, bucket, OWNER, t)   # replaces nothing signed; reads only c1's requests
+    reqs = [s for s in db.streams if s[0] == "tenants/t1/clientSignRequests"]
+    assert reqs == [("tenants/t1/clientSignRequests", (("clientId", "==", "c1"),), 2)]
+    db.streams.clear()
+    rows = signing.run(db, bucket, OWNER, {"action": "clientList", "clientId": "c1"}, build101)["requests"]
+    assert len(rows) == 2 and db.streams == [("tenants/t1/clientSignRequests", (("clientId", "==", "c1"),), 2)]
+    for i, k in enumerate(sorted(_reqs(db))):   # sent in the same second: an order of their own
+        db.data[("tenants", "t1", "clientSignRequests", k)]["sentAt"] = f"2026-12-0{i + 1}T10:00:00+00:00"
+    db.streams.clear()
+    old = client_signing.LIST_MAX
+    try:
+        client_signing.LIST_MAX = 2
+        rows = signing.run(db, bucket, OWNER, {"action": "clientList"}, build101)["requests"]
+    finally:
+        client_signing.LIST_MAX = old
+    newest = sorted(_reqs(db).items(), key=lambda kv: kv[1]["sentAt"], reverse=True)[:2]
+    assert [x["id"] for x in rows] == [k for k, _ in newest]
+    assert db.streams == [("tenants/t1/clientSignRequests", (), 2, (("sentAt", "DESCENDING"), 2))]
+    # clientDocs: the entry is there — no doc_once read for it
+    calls = []
+    real = client_signing.doc_once
+    try:
+        client_signing.doc_once = lambda *a: calls.append(a[2]) or real(*a)
+        assert [x["id"] for x in signing.run(db, bucket, OWNER, {"action": "clientDocs", "clientId": "c1"}, build101)["docs"]] == [r["id"]]
+        assert calls == []
+        db.data.pop(("tenants", "t1", "clients", "c1", "docs", r["id"]))  # missing: added, once
+        assert [x["id"] for x in signing.run(db, bucket, OWNER, {"action": "clientDocs", "clientId": "c1"}, build101)["docs"]] == [r["id"]]
+        assert calls == [r["id"]]
+    finally:
+        client_signing.doc_once = real
+    # a template's delete withdraws only that template's waiting sends, read by its id
+    db.streams.clear()
+    client_signing.withdraw_on_template(db, "t1", t["id"])
+    assert db.streams[0][:2] == ("tenants/t1/clientSignRequests", (("templateId", "==", t["id"]),))
+    assert all(x["status"] != "sent" for x in _reqs(db).values())

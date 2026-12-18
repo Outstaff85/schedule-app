@@ -478,9 +478,27 @@ class _Note:
         return types.SimpleNamespace(exists=rec is not None, to_dict=lambda: dict(rec) if rec is not None else None)
 
 
+class _Batch:
+    """Firestore's WriteBatch: the sets kept, written at commit; db.commits counts the commits."""
+    def __init__(self, db):
+        self.db, self.ops = db, []
+
+    def set(self, ref, data, merge=False):
+        self.ops.append((ref, data, merge))
+
+    def commit(self):
+        self.db.commits.append(len(self.ops))
+        for ref, data, merge in self.ops:
+            ref.set(data, merge=merge)
+
+
 class _Db:
     def __init__(self, notes=None):
         self.records, self.n, self.notes, self._col = [], 0, dict(notes or {}), None
+        self.commits = []
+
+    def batch(self):
+        return _Batch(self)
 
     def collection(self, name):
         assert name in ("scanTraining", "scanAttempts")
@@ -835,3 +853,91 @@ def test_model_bucket_found_once_per_instance(functions_main, monkeypatch):
     assert first.name == main.MODEL_BUCKETS[1] and probes == list(main.MODEL_BUCKETS)
     assert main._model_bucket(storage) is first and main._model_bucket(storage) is first
     assert probes == list(main.MODEL_BUCKETS)  # no second probe
+
+
+# ---------- one commit per call to the bucket (perf review functions-misc-3, -4, -8) ----------
+
+def _hf_server(monkeypatch, main, refuse=False):
+    """The bucket with the server's token: every batch_bucket_files call recorded (refused when `refuse`); Firebase
+    Storage a stand-in that keeps what it is given."""
+    import sys
+    calls, fb = [], {}
+
+    class Api:
+        def __init__(self, token):
+            pass
+
+        def batch_bucket_files(self, bucket_id, add):
+            calls.append([p for _d, p in add])
+            if refuse:
+                raise RuntimeError("no such bucket")
+
+    class Blob:
+        def __init__(self, name):
+            self.name = name
+
+        def upload_from_string(self, data, content_type=None):
+            fb[self.name] = data
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(HfApi=Api))
+    monkeypatch.setenv("HF_DATA_TOKEN", "t")
+    monkeypatch.setattr(main, "collects_documents", lambda db, t: True)
+    monkeypatch.setattr(main, "_model_bucket", lambda storage: types.SimpleNamespace(blob=Blob))
+    return calls, fb
+
+
+def test_attempts_go_to_the_bucket_in_one_commit_and_their_notes_in_one_batch(monkeypatch, functions_main):
+    main = functions_main
+    calls, fb = _hf_server(monkeypatch, main)
+    db = _Db()
+    code, j = _body(main._scan_attempts({"attempts": [att(), att(id="s13")]}, {"tenantId": "t1"}, db, _Stats(), None))
+    assert code == 200 and j["kept"] == 2 and len(calls) == 1 and len(calls[0]) == 4 and fb == {}
+    assert sorted(p.rsplit("/", 1)[1] for p in calls[0]) == ["answer.json", "answer.json", "picture.jpg", "picture.jpg"]
+    assert db.commits == [2] and len(db.notes) == 2
+    # refused: each attempt's picture, then its answer naming the picture's Firebase path, in Firebase; the bucket asked once
+    calls, fb = _hf_server(monkeypatch, main, refuse=True)
+    code, j = _body(main._scan_attempts({"attempts": [att()]}, {"tenantId": "t1"}, _Db(), _Stats(), None))
+    assert code == 200 and j["kept"] == 1 and len(calls) == 1
+    answer = [v for k, v in fb.items() if k.endswith("answer.json")][0]
+    pic = [k for k in fb if k.endswith("picture.jpg")][0]
+    assert pic.startswith("training/attempts/") and pic.encode() in answer
+
+
+def test_a_full_document_goes_to_the_bucket_with_its_record_in_one_commit(monkeypatch, functions_main):
+    main = functions_main
+    calls, fb = _hf_server(monkeypatch, main)
+    code, j = _body(main._scan_document(doc(), {"tenantId": "t1"}, _Db(), _Stats(), None))
+    assert code == 200 and j["kept"] and len(calls) == 1 and [p.rsplit("/", 1)[1] for p in calls[0]] == ["page-1.jpg", "page-2.jpg", "record.json"]
+    calls, fb = _hf_server(monkeypatch, main, refuse=True)
+    code, j = _body(main._scan_document(doc(), {"tenantId": "t1"}, _Db(), _Stats(), None))
+    rec = [v for k, v in fb.items() if k.endswith("record.json")][0]
+    assert code == 200 and len(calls) == 1 and all(k.startswith("training/documents/") for k in fb) and b"training/documents/" in rec
+
+
+def test_page_examples_go_to_the_bucket_in_one_commit_or_to_firestore_when_refused(monkeypatch, functions_main):
+    main = functions_main
+    calls, fb = _hf_server(monkeypatch, main)
+    db = _Db()
+    code, j = _body(main._scan_add({"examples": [PAGE, dict(PAGE, model="v5")]}, {"tenantId": "t1"}, db, _Stats(), None))
+    assert code == 200 and j["kept"] == 2 and len(calls) == 1 and db.records == [] and fb == {}
+    assert sorted(p.split("/", 1)[0] for p in calls[0]) == ["doctype", "doctype", "records", "records"]
+    calls, fb = _hf_server(monkeypatch, main, refuse=True)
+    db = _Db()
+    code, j = _body(main._scan_add({"examples": [PAGE, dict(PAGE, model="v5")]}, {"tenantId": "t1"}, db, _Stats(), None))
+    assert code == 200 and j["kept"] == 2 and len(calls) == 1 and db.commits == [2]
+    assert all(r["pageImage"].startswith("training/scan/") and "deleteAt" in r for _id, r in db.records)
+
+
+def test_the_scanner_settings_read_every_firm_at_once_and_write_in_one_batch(functions_main):
+    import test_contracts
+    main = functions_main
+    db = test_contracts.Db()
+    for t in ("t1", "t2", "t3"):
+        db.collection("tenants").document(t).set({"companyName": t})
+    db.collection("tenants").document("t2").collection("settings").document("scan").set({"collectDocuments": False})
+    code, j = _body(main._scan_settings({"action": "settings"}, db))
+    assert code == 200 and j["collect"] == {"t1": True, "t2": False, "t3": True} and j["doctypeMode"] == "shadow"
+    assert db.gets == [["tenants/t1/settings/scan", "tenants/t2/settings/scan", "tenants/t3/settings/scan"]]
+    code, j = _body(main._scan_settings({"action": "setSettings", "doctypeMode": "mixed", "collect": {"t2": True, "t3": False}}, db))
+    assert code == 200 and db.commits == [3] and j["doctypeMode"] == "mixed" and j["collect"] == {"t1": True, "t2": True, "t3": False}
+    assert _body(main._scan_settings({"action": "setSettings", "doctypeMode": "nope"}, db)) == (400, {"error": "unknown mode"})
+    assert db.commits == [3]   # a refused mode writes nothing

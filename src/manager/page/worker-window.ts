@@ -19,7 +19,7 @@ import { openNewScan } from './scan';
 import { verifierFor } from '../../scan-process/ai';
 import { normDate, normDigits } from '../../scan-process/ids';
 import { resetScan } from '../../scan-process/session';
-import { loadStoredAssets, scanFileIds } from '../data/pages';
+import { loadSearchPages, scanFileIds } from '../data/pages';
 import { workerHasScan } from '../worker';
 import { showToast } from '../toast';
 import { island } from '../bridge';
@@ -81,15 +81,15 @@ const SCAN_FIND_FIELDS: Record<string, any>={
 const __scanPagesCache: any={};
 export function workerScanLive(w?: any){ return !!window.__aiScanImage&&(w?window.__aiRescannedWorkerId===w.id:editingWorkerId===null); }
 export function workerHasScanPages(w?: any){ return workerScanLive(w)||workerHasScan(w); }
-async function workerScanPages(w?: any){
+// Only the pages a search sends are read (loadSearchPages: at most 4, no signature).
+async function workerScanPages(w?: any, sefachFirst?: boolean){
   if(workerScanLive(w)) return {front:window.__aiScanImage,others:(window.__aiPacketOtherPages||[]).filter((p?: any)=>p&&p.b64)};
   if(!workerHasScan(w)) return null;
-  const key=scanFileIds(w).join('|');
+  const key=scanFileIds(w).join('|')+(sefachFirst?'|sefach':'');
   if(__scanPagesCache[key]) return __scanPagesCache[key];
-  const j=await loadStoredAssets(w);
-  if(!j||!j.scanB64) return null;
-  return __scanPagesCache[key]={front:{b64:j.scanB64,mediaType:j.scanMediaType||'image/jpeg'},
-    others:j.extraPages.filter((p?: any)=>p&&p.b64)};
+  const j=await loadSearchPages(w,!!sefachFirst);
+  if(!j) return null;
+  return __scanPagesCache[key]=j;
 }
 // A field search always ends (owner, 2026-10-25: a search that never answered left the field "searching"
 // for good): each step has its time — the stored pages, the search, the zoomed re-reads — and a step
@@ -111,10 +111,10 @@ function within<T>(p: Promise<T>, ms: number, what: string): Promise<T>{
 export async function findScanFields(w?: any,keys?: any,docType?: any){
   if(!keys||!keys.length) return null;
   if(!workerScanLive(w)&&!workerHasScan(w)) return null;
-  const pages=await within(workerScanPages(w),SCAN_FIND_MS.pages,tr('Reading the scanned pages'));
-  if(!pages) throw new Error(tr('The scanned pages could not be read'));
   // The fields' own page first: ספח pages for the address, else the front.
   const sefachFirst=keys.every((k?: any)=>SCAN_FIND_FIELDS[k].page==='sefach');
+  const pages=await within(workerScanPages(w,sefachFirst),SCAN_FIND_MS.pages,tr('Reading the scanned pages'));
+  if(!pages) throw new Error(tr('The scanned pages could not be read'));
   const list=(sefachFirst?[...pages.others,pages.front]:[pages.front,...pages.others]).filter(Boolean).slice(0,4);
   const j: any=await within(fetch(API_URL,{method:'POST',body:JSON.stringify({action:'aiFindField',...gsAuth(),fields:keys,docType,
     images:list.map((p?: any)=>({image:p.b64,mediaType:p.mediaType}))})}).then(r=>r.json()),SCAN_FIND_MS.find,tr('The scan search'));
@@ -187,7 +187,8 @@ function showWorkerModal(w?: any){
 // This month's commission payable to a supplier (the same figure as Accounting → Payable by supplier).
 export function supplierMonthPayable(sp?: any){
   let payable=0;
-  Object.values(salaryEntriesFor('month').byWorker||{}).forEach((e?: any)=>{ const wc=workers.find((w?: any)=>w.id===e.workerId); if(wc&&wc.supplierId===sp.id) payable+=supplierCommission(wc,e,sp.id); });
+  const byWid=new Map<any, any>(); workers.forEach((w?: any)=>{ if(!byWid.has(w.id)) byWid.set(w.id, w); }); // one lookup per row, not a scan (C14)
+  Object.values(salaryEntriesFor('month').byWorker||{}).forEach((e?: any)=>{ const wc=byWid.get(e.workerId); if(wc&&wc.supplierId===sp.id) payable+=supplierCommission(wc,e,sp.id); });
   return payable;
 }
 

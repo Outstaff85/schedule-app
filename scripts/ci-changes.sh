@@ -6,11 +6,14 @@
 #   train — the scanner's training on the PC (scripts/scan-train/): its Python tests (tests/auth/test_scan_train_*, run
 #           only for train), the node mirrors of its code (phone parity, passport zone sex rule) and the browser
 #           phone-parity check
+#   fnimage — functions/ built on the Cloud Functions image (tests.yml's functions-image): only what that build or its
+#           checks read — functions/, functions-auth/ (its lock installed and its main imported in a clean venv), the
+#           builders' golden hashes and their self-check
 # A path it does not know, the workflows, the CI's own scripts and the tests' own shared files: everything (never a test
 # skipped by doubt). Only words, no test: docs/, *.md, archive/, .claude/ (but the scan-train skill's scripts are under
 # scripts/). tests/ci/check.sh checks this mapping.
-web=false fn=false train=false
-all() { web=true fn=true train=true; }
+web=false fn=false train=false fnimage=false
+all() { web=true fn=true train=true fnimage=true; }
 while IFS= read -r f; do
   f="${f%$'\r'}"
   [ -z "$f" ] && continue
@@ -39,6 +42,10 @@ while IFS= read -r f; do
     src/*|i18n/*|icons/*|scan/*|next/*|*.html|og.css|*.js|*.mjs|*.ts|*.json|*.css|public/*|scripts/*) web=true ;;
     *) all ;;
   esac
+  # what the Cloud Functions image's build and its check read (functions-image)
+  case "$f" in
+    functions/*|functions-auth/*|tests/auth/builder_golden.json|scripts/builder_selfcheck.py) fnimage=true ;;
+  esac
   # the CI itself (the workflows, its scripts, the PC's runner, its own check) and the shared config: everything
   case "$f" in
     .github/*|package.json|package-lock.json|firebase.json|tests/auth/conftest.py|tests/ci/*|scripts/ci-*|scripts/runner*) all ;;
@@ -47,3 +54,4 @@ done
 echo "web=$web"
 echo "fn=$fn"
 echo "train=$train"
+echo "fnimage=$fnimage"

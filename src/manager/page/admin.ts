@@ -69,10 +69,11 @@ export function firmsRows(){
 // Disable / Enable: flips every login of the firm (reversible).
 export async function setTenantsActive(ids?: any, active?: any){
   let ok=0;
-  for(const tenantId of ids){
+  // the firms together (admin-tab-10), not one after another
+  await Promise.all(ids.map(async(tenantId?: any)=>{
     try{ const json=await (await fetch(API_URL, { method:'POST', body: JSON.stringify({ action:'setTenantActive', ...gsAuth(), tenantId, active }) })).json();
       if(json && !json.error) ok++; else showToast((json&&json.error)||tr('Error')); }catch(e: any){ showToast(tr('No network')); }
-  }
+  }));
   if(ok) showToast(active ? tr('Firm enabled') : tr('Firm disabled'));
   await loadFirms();
 }
@@ -176,13 +177,23 @@ function fetchAdminUsers(){
     .finally(()=>{ __usersFetch=null; });
   return __usersFetch;
 }
-// The firm's logins (listUsers returns more for a super-admin: this firm's
-// only), cached; then what shows them is drawn again.
-export function prefetchAdminUsers(){
+// The firm's logins (listUsers is scoped to the viewed firm on the server;
+// filtered by it again here), cached; then what shows them is drawn again.
+// maxAgeMs (admin-tab-12): the Users section, opened right after the Admin tab's own load, takes that load (in
+// flight, or done this long ago for this firm) instead of asking again; every other caller (a save, the HR tab,
+// the Admin tab's entry) asks afresh.
+let __usersOk: {tenantId: string|null; at: number}|null=null;
+export function prefetchAdminUsers(maxAgeMs=0){
   const tenantId=activeTenantIdForAdmin();
+  if(maxAgeMs>0){
+    if(__usersFetch) return __usersFetch.then(()=>{}, ()=>{});
+    if(__usersOk && __usersOk.tenantId===tenantId && Date.now()-__usersOk.at<maxAgeMs && !__usersErr) return Promise.resolve();
+  }
+  const started=Date.now();
   return fetchAdminUsers().then((json?: any)=>{
     if(json && !json.error){
       __usersErr='';
+      __usersOk={tenantId, at:started};
       saveAdminCache('users_'+tenantId,(json.users||[]).filter((u?: any)=>u.tenantId===tenantId));
       if(currentTab==='admin') renderAdmin();
       if(currentTab==='hr') renderHrPage();

@@ -10,9 +10,12 @@ Apps Script actions).
 
 import datetime
 import json
+import logging
 import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 
 PROMPTS = json.loads(Path(__file__).with_name("ai_prompts.json").read_text(encoding="utf-8"))
@@ -52,6 +55,28 @@ READ_TIMEOUTS = {"aiReadHoursTable": 150}
 # (AI_ABORT_MS, src/scan-process/ai.ts); the hours table under ai_read's 300 s function timeout.
 CALL_BUDGET = 95
 CALL_BUDGETS = {"aiReadHoursTable": 280}
+
+
+# One HTTP session for every request to Anthropic (perf review scan-process-ai-5): its kept connections spare each call
+# after the first a new TLS handshake. ai_read serves up to 20 requests at once (concurrency=20), so the pool keeps up
+# to SESSION_POOL connections; created on first use, under a lock (requests run in threads).
+SESSION_POOL = 20
+_session = None
+_session_lock = threading.Lock()
+
+
+def session():
+    """The module's one requests.Session (created once, thread-safe), its pool sized for ai_read's concurrency."""
+    global _session
+    if _session is None:
+        with _session_lock:
+            if _session is None:
+                import requests
+                from requests.adapters import HTTPAdapter
+                s = requests.Session()
+                s.mount("https://", HTTPAdapter(pool_connections=1, pool_maxsize=SESSION_POOL))
+                _session = s
+    return _session
 
 
 def read_timeout(action):
@@ -450,7 +475,7 @@ def run(action, body, key, post, model=None, align_model=None, meta=None):
             if pause is None:
                 if isinstance(e, AnswerTimeout):
                     return {"error": E_NO_ANSWER}
-                return {"error": "The request to Anthropic failed: " + str(e)}
+                return _request_failed()
         else:
             meta["apiMs"] += int((time.monotonic() - t0) * 1000)
             status, raw = reply[0], reply[1]
@@ -465,6 +490,19 @@ def run(action, body, key, post, model=None, align_model=None, meta=None):
 
 
 E_NO_ANSWER = "The AI did not answer in time"
+# The request to Anthropic could not be sent (a network failure, not retried further): the caller gets only this and an
+# error id, never the exception's own text (it may carry the URL, a proxy or the request's headers); the id is in the
+# log beside the traceback (main.py's _server_error does the same for a 500).
+E_REQUEST_FAILED = "The request to Anthropic failed — try again. If it happens again, give this error id: {}"
+_log = logging.getLogger(__name__)
+
+
+def _request_failed():
+    """The answer for the network exception being handled (called inside `except`): logged with its traceback under a
+    new short id, answered {"error": E_REQUEST_FAILED with the id, "errorId": id}."""
+    error_id = uuid.uuid4().hex[:12]
+    _log.exception("ai request failed (error id %s)", error_id)
+    return {"error": E_REQUEST_FAILED.format(error_id), "errorId": error_id}
 
 
 def exception_pause(attempt, exc, spent, window=None):

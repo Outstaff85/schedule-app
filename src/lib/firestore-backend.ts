@@ -16,9 +16,10 @@
 //                               (base: merged with the server's copy first;
 //                               'unknown': a cache with no base, see mergeOnBase)
 //   scheduleBaseOf(data)        the save base of data the app holds (cache)
-//   listenPunches(t, onChange, since)  live punches from `since` (the app
+//   listenPunches(t, onChange, since, onError)  live punches from `since` (the app
 //                               passes the start of this month minus a week);
-//                               resolves with the first snapshot's entries
+//                               resolves with the first snapshot's entries;
+//                               onError: it stopped after that
 //   punchesBetween(t, from, to) one-time read of older punches, on demand
 //   savePunch / updatePunch / deletePunch / deletePunches  (a punch gets its worker's hrId)
 //   idToken()                   the signed-in user's ID token (supplier portal)
@@ -93,7 +94,7 @@ async function webConfig(): Promise<Rec> {
 }
 
 // Firestore can't store undefined; the app's objects have plenty of it.
-function plain<T>(v: T): T { return JSON.parse(JSON.stringify(v)); }
+export function plain<T>(v: T): T { return JSON.parse(JSON.stringify(v)); }
 // A worker's document numbers in one standard form (upper case, letters
 // and digits only), stored as docKeys so checkWorkerDoc (functions-auth
 // core.py doc_keys — keep the two the same) finds a duplicate in one query.
@@ -108,10 +109,32 @@ function docKeysOf(w: Rec | null | undefined): string[] {
 // Change signature independent of key order: the app rebuilds objects
 // (applyData puts id/clientIds/token/status first), Firestore returns
 // fields in its own order, and neither is a real change.
-function sig(v: unknown): string {
+export function sig(v: unknown): string {
   if (Array.isArray(v)) return '[' + v.map(sig).join(',') + ']';
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + sig((v as Rec)[k])).join(',') + '}';
   return JSON.stringify(v);
+}
+// sig(plain(v)) in one walk, without the JSON round trip (save-backend-8: the save base hashes every record on each
+// save and load): what JSON.stringify drops (an undefined, a function, a symbol) is dropped from an object and is
+// null in an array, as are NaN and ±Infinity; toJSON (a Date) is used — byte for byte the same text
+// (tests/data/punch-cache.test.mjs compares the two). undefined: nothing JSON would write.
+export function sigPlain(v: unknown): string | undefined {
+  if (v != null && typeof (v as {toJSON?: unknown}).toJSON === 'function') v = (v as {toJSON: () => unknown}).toJSON();
+  if (v === null) return 'null';
+  switch (typeof v) {
+    case 'string': case 'boolean': return JSON.stringify(v);
+    case 'number': return isFinite(v) ? JSON.stringify(v) : 'null';
+    case 'undefined': case 'function': case 'symbol': return undefined;
+    case 'bigint': return JSON.stringify(v); // throws, as JSON.stringify does
+  }
+  if (Array.isArray(v)) {
+    const out: string[] = [];
+    for (let i = 0; i < v.length; i++) { const x = sigPlain(v[i]); out.push(x === undefined ? 'null' : x); }
+    return '[' + out.join(',') + ']';
+  }
+  const o = v as Rec, out: string[] = [];
+  for (const k of Object.keys(o).sort()) { const x = sigPlain(o[k]); if (x !== undefined) out.push(JSON.stringify(k) + ':' + x); }
+  return '{' + out.join(',') + '}';
 }
 
 // A short hash of a signature (53-bit, cyrb53): the save base kept next to
@@ -133,7 +156,8 @@ export type ScheduleBase = Record<string, Record<string, string>>;
 // The base of local data whose base was not kept (a cache from before the
 // save base existed, a base dropped by a full localStorage): see mergeOnBase.
 export type SaveBase = ScheduleBase | 'unknown';
-const itemHash = (item: unknown): string => sigHash(sig(plain(item)));
+// the hash of sig(plain(item)), computed in one walk (sigPlain): the same hashes as before, so a kept base still matches
+export const itemHash = (item: unknown): string => sigHash(sigPlain(item) as string);
 // A client's worker pay: written only with Edit pay (saveSchedule).
 const CLIENT_PAY = ['defaultHourlyRate', 'defaultOtRate', 'defaultShabbatRate'];
 // A worker's money: written only with Edit pay (saveSchedule) — the same list as samePay() / noPay() in firestore.rules.
@@ -558,20 +582,33 @@ export async function initFirestoreBackend() {
   }
 
   let punchUnsub: (() => void) | null = null;
-  function listenPunches(t: string, onChange: (entries: Rec[]) => void, since?: Date): Promise<Rec[]> {
+  // onError: the listener stopped after its first answer (the app subscribes again on its next refresh).
+  // Each document is read into an entry once (C11): a later snapshot reads only the documents it changed
+  // (docChanges) and hands every entry over as a fresh copy, in the query's order — the same list as before.
+  function listenPunches(t: string, onChange: (entries: Rec[]) => void, since?: Date, onError?: (err: unknown) => void): Promise<Rec[]> {
     if (punchUnsub) punchUnsub();
     if (!since) { since = new Date(); since.setMonth(since.getMonth() - PUNCH_MONTHS); since.setDate(1); since.setHours(0,0,0,0); }
     const from = since;
     return hrOnly().then(hr => new Promise<Rec[]>((resolve, reject) => {
       const q = F.query(col(t,'punches'), ...hrWhere(hr), F.where('ts', '>=', F.Timestamp.fromDate(from)));
       let first = true;
+      const read = new Map<string, Rec>();
       punchUnsub = F.onSnapshot(q, (snap: any) => {
-        const entries: Rec[] = snap.docs.map(punchFromDoc);
+        if (first) read.clear();
+        else snap.docChanges().forEach((ch: any) => { if (ch.type === 'removed') read.delete(ch.doc.id); else read.set(ch.doc.id, punchFromDoc(ch.doc)); });
+        const entries: Rec[] = snap.docs.map((d: any) => {
+          let e = read.get(d.id);
+          if (!e) { e = punchFromDoc(d); read.set(d.id, e); }
+          return Object.assign({}, e);
+        });
         // Every snapshot counts, this device's own writes included: an
         // approved hours batch is written here but not by the app's punch code.
         if (first) { first = false; resolve(entries); }
         else onChange(entries);
-      }, (err: unknown) => { if (first) { first = false; reject(err); } else console.warn('Punch listener stopped:', err); });
+      }, (err: unknown) => {
+        if (first) { first = false; reject(err); }
+        else { console.warn('Punch listener stopped:', err); if (onError) onError(err); }
+      });
     }));
   }
   // Older punches, read once when the app needs them (a past month's
@@ -727,22 +764,26 @@ export async function initFirestoreBackend() {
     if (ctx.role !== 'tenant_admin' && ctx.role !== 'superadmin') return {error: 'Only the firm owner or super-admin can delete punch records'};
     const list0 = ((months || []) as unknown[]).filter(m => /^\d{4}-\d{2}$/.test(String(m))) as string[];
     if (!list0.length) return {error: 'No months selected'};
-    const refs = new Map<string, any>();
-    for (const m of list0) {
+    // Every month's two queries run together (C17), their answers taken in the months' order as before.
+    const reads = await Promise.all(list0.map(m => {
       const [y, mo] = m.split('-').map(Number);
-      const byDay = await F.getDocs(F.query(col(t,'punches'), F.where('day','>=',m + '-01'), F.where('day','<=',m + '-31')));
+      return Promise.all([
+        F.getDocs(F.query(col(t,'punches'), F.where('day','>=',m + '-01'), F.where('day','<=',m + '-31'))),
+        // A punch without a readable date has no day; its timestamp decides.
+        F.getDocs(F.query(col(t,'punches'),
+          F.where('ts','>=',F.Timestamp.fromDate(new Date(y, mo-1, 1))), F.where('ts','<',F.Timestamp.fromDate(new Date(y, mo, 1))))),
+      ]);
+    }));
+    const refs = new Map<string, any>();
+    for (const [byDay, byTs] of reads) {
       byDay.forEach((d: any) => refs.set(d.id, d.ref));
-      // A punch without a readable date has no day; its timestamp decides.
-      const byTs = await F.getDocs(F.query(col(t,'punches'),
-        F.where('ts','>=',F.Timestamp.fromDate(new Date(y, mo-1, 1))), F.where('ts','<',F.Timestamp.fromDate(new Date(y, mo, 1)))));
       byTs.forEach((d: any) => { if (!d.data().day) refs.set(d.id, d.ref); });
     }
     const list = [...refs.values()];
-    for (let i = 0; i < list.length; i += BATCH_LIMIT) {
-      const batch = F.writeBatch(db);
-      list.slice(i, i + BATCH_LIMIT).forEach(r => batch.delete(r));
-      await batch.commit();
-    }
+    // the deletes are committed together too
+    const parts: any[][] = [];
+    for (let i = 0; i < list.length; i += BATCH_LIMIT) parts.push(list.slice(i, i + BATCH_LIMIT));
+    await Promise.all(parts.map(part => { const batch = F.writeBatch(db); part.forEach(r => batch.delete(r)); return batch.commit(); }));
     return {ok: true, deleted: list.length};
   }
   // Hours-import queue (savePendingHoursBatch / loadPendingHours /
@@ -790,9 +831,12 @@ export async function initFirestoreBackend() {
     if (!snap.exists()) return {error: 'Batch not found'};
     const b: Rec = snap.data();
     if (b.status !== 'pending') return {ok: true, created: 0};
-    const workersSnap = await F.getDocs(col(t,'workers'));
+    // Only the batch's own workers are read (C15), together (at most READ_PARALLEL at a time): a worker not found
+    // stamps no name and no HR, as before.
     const names: Record<string, string> = {}, hrs: Record<string, string | null> = {};
-    workersSnap.forEach((d: any) => { names[d.id] = d.data().name || ''; hrs[d.id] = d.data().hrId || null; });
+    const wids = [...new Set(((b.rows || []) as Rec[]).map(r => String(r.workerId || '')).filter(Boolean))];
+    const wsnaps = await readAll<string, any>(wids, id => F.getDoc(F.doc(db,'tenants',t,'workers',id)));
+    wsnaps.forEach((d: any) => { if (d.exists()) { names[d.id] = d.data().name || ''; hrs[d.id] = d.data().hrId || null; } });
     const note = 'Imported' + (b.fileName ? ' from ' + b.fileName : '');
     // A row whose date or time is not readable makes no punch (null), never one at "now"
     // (savePendingHours lets only dd/MM/yyyy and HH:MM through; an older batch may hold others).
@@ -805,7 +849,7 @@ export async function initFirestoreBackend() {
     };
     const ddmmyyyy = (d: Date) => String(d.getDate()).padStart(2,'0') + '/' + String(d.getMonth()+1).padStart(2,'0') + '/' + d.getFullYear();
     const writes: [any, Rec][] = [];
-    let created = 0;
+    let created = 0, first: string | null = null;   // first: the earliest punch written (the app loads back to it)
     ((b.rows || []) as Rec[]).forEach((r, i) => {
       // An IN that is missing or not readable: the whole row is skipped, so no OUT is left alone.
       const inTs = r.inTime ? tsFor(r.date, r.inTime) : null;
@@ -820,6 +864,7 @@ export async function initFirestoreBackend() {
           const next = new Date(ts); next.setDate(next.getDate() + 1);
           ts = next.toISOString(); date = ddmmyyyy(next);
         }
+        if (!first || ts < first) first = ts;
         const id = 'imp-' + batchId + '-' + i + '-' + type;
         writes.push([F.doc(db,'tenants',t,'punches',id), punchDoc({id, workerId: r.workerId, workerName: names[r.workerId] || '',
           type, time, date, ts, clientId: r.clientId || '', notes: note, gpsWarnings: []},
@@ -832,7 +877,7 @@ export async function initFirestoreBackend() {
       await batch.commit();
     }
     await F.updateDoc(ref, {status: 'approved', decidedAt: new Date().toISOString()});
-    return {ok: true, created};
+    return {ok: true, created, first};
   }
   async function rejectPendingHours(t: string, ctx: ActionCtx, batchId: unknown): Promise<Reply> {
     if (!approver(ctx)) return {error: APPROVER_ERROR};
@@ -881,8 +926,11 @@ export async function initFirestoreBackend() {
   }
   // Another firm's punches for the super-admin summary (this week): the
   // same window the app keeps live — this month, plus the week before it.
-  async function punchesOnce(t: string): Promise<Reply> {
-    const since = new Date(); since.setDate(1); since.setHours(0,0,0,0); since.setDate(since.getDate() - 7);
+  // `from` (an ISO time, optional): read from then instead (the super-admin's payable summary needs only this week).
+  async function punchesOnce(t: string, from?: unknown): Promise<Reply> {
+    let since = new Date(); since.setDate(1); since.setHours(0,0,0,0); since.setDate(since.getDate() - 7);
+    const asked = typeof from === 'string' ? new Date(from) : null;
+    if (asked && !isNaN(asked.getTime())) since = asked;
     const snap = await F.getDocs(F.query(col(t,'punches'), ...hrWhere(await hrOnly()), F.where('ts','>=',F.Timestamp.fromDate(since))));
     return {entries: snap.docs.map(punchFromDoc)};
   }
@@ -909,7 +957,8 @@ export async function initFirestoreBackend() {
     if (!auth.currentUser) return {error: 'Session expired or invalid — please sign in again'};
     if (!t) return {error: 'No firm'};
     const action = body.action;
-    let kind: string, name: string, bytes: Uint8Array, type: string;
+    // a document may come as the file itself (`file`, a Blob: no base64 made or decoded on the main thread), else as base64
+    let kind: string, name: string, bytes: Uint8Array | Blob, type: string;
     if (action === 'saveWorkerPage') {
       // One scanned page, a JPEG (docs/contracts.md → Scanned pages).
       if (!body.fileBase64) return {error: 'No fileBase64'};
@@ -919,8 +968,9 @@ export async function initFirestoreBackend() {
       if (!body.fileBase64) return {error: 'No fileBase64'};
       kind = 'signature'; name = 'signature.png'; bytes = b64Bytes(body.fileBase64); type = 'image/png';
     } else if (action === 'saveWorkerFile') {
-      if (!body.fileBase64 || !body.fileName) return {error: 'Missing fileBase64 or fileName'};
-      kind = 'docs'; name = body.fileName; bytes = b64Bytes(body.fileBase64); type = body.mimeType || 'application/octet-stream';
+      const blob = typeof Blob !== 'undefined' && body.file instanceof Blob ? body.file : null;
+      if ((!blob && !body.fileBase64) || !body.fileName) return {error: 'Missing fileBase64 or fileName'};
+      kind = 'docs'; name = body.fileName; bytes = blob || b64Bytes(body.fileBase64); type = body.mimeType || (blob && blob.type) || 'application/octet-stream';
     } else return {error: 'Unknown action'};
     const wid = safeName(body.workerId || '_');
     const path = 'tenants/' + t + '/workers/' + wid + '/' + kind + '/' + Date.now() + '-' + safeName(name);
@@ -958,7 +1008,7 @@ export async function initFirestoreBackend() {
       case 'loadTimings': return ctx.role === 'superadmin' ? readLog('timings', params.from ? 5000 : 500, params.from, params.to, params.since) : {error: 'Super-admin only'};
       case 'resetLogs':   return ctx.role === 'superadmin' ? resetLogs() : {error: 'Super-admin only'};
       case 'loadSchedule': return loadSchedule(t, false);
-      case 'loadPunchLog': return punchesOnce(t);
+      case 'loadPunchLog': return punchesOnce(t, params.since);
       case 'deletePunchesByMonths': return deletePunchesByMonths(t, ctx, params.months);
       case 'savePendingHoursBatch': return savePendingHours(t, ctx, params);
       case 'loadPendingHours': return loadPendingHours(t, ctx);

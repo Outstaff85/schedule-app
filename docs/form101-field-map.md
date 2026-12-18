@@ -2,7 +2,7 @@
 
 What `build_form101_pdf()` of **builder b5** (`functions/builders/form101_b5.py`; its fields are b4's, `form101_b4.py`, to the byte — b5 only attaches the visa after the pages) writes into each field of the PDF template `form101/v3.pdf` (the owner's v2 with `addr_number`, `aliyah` and `id_top2` moved a little, 2026-12-10; b3 is the same on `v2.pdf`) — the owner's own placing of `v1.pdf`'s fields (2026-12-07: the same 104 names, 8 moved; builders b1 and b2 fill `v1.pdf` with the same rules, at the rects given here in brackets as v1) (template revision 0101/130, 11.2025, two pages, A4 595.3 × 841.9 pt). b1 is frozen ([form101.md](form101.md) → The builders): a field change is a new builder (`form101_b2.py`, a new template file when the PDF changes), and this file then describes the new one, its section for b1 kept. Keep this file in sync with the current builder. The request that feeds it and where the PDF is stored are in [form101.md](form101.md).
 
-The template files are `functions/assets/form101/v1.pdf` (b1, b2), `v2.pdf` (b3) and `v3.pdf` (b4, b5), which the builders read — the only copies, each checked by its hash at import (`FORM101_TEMPLATES`).
+The template files are `functions/assets/form101/v1.pdf` (b1, b2), `v2.pdf` (b3) and `v3.pdf` (b4, b5), which the builders read — the only copies, each checked by its hash when the builders are imported (`FORM101_TEMPLATES`).
 
 ## How values are written
 

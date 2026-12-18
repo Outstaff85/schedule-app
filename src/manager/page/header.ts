@@ -269,7 +269,9 @@ let __bellItems: any=[];
 export function refreshBell(){
   if(!notifEnabled()){ setFrame({bell:{shown:false, count:0}, bellOpen:false}); return; }
   const list=notifList(), n=list.filter((x?: any)=>!__notifRead.has(x.id)).length;
-  setFrame({bell:{shown:true, count:n}, bellV:frameState().bellV+1});
+  // the open list reads its items again (bellV); a closed one has nothing to redraw, so the frame changes only with the count
+  const f=frameState();
+  setFrame(f.bellOpen ? {bell:{shown:true, count:n}, bellV:f.bellV+1} : {bell:{shown:true, count:n}});
 }
 export function toggleBell(e?: any){
   if(e) e.stopPropagation();

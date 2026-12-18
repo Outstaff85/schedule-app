@@ -30,6 +30,7 @@ import { loadFirestoreBackend } from '@/manager/data/api';
 import { PAGE_KINDS, detectDoctype, pageCopy, type Doctype } from './doctype';
 import { attemptFolders, doctypeMode, scanAttempts, scanSessionId, sendFeedback, type DoctypeMode, type Example } from './server';
 import { loadBatches, saveBatches } from './store';
+import { jpegB64 } from './jpeg';
 import { engineStatusText } from './status-text';
 import { releaseSession, takeSession } from './keep';
 import { ScanSession } from './engine/session';
@@ -108,13 +109,6 @@ async function examples(pages: Stored[], workerId?: string): Promise<Example[]> 
   return out;
 }
 
-/** A canvas as JPEG base64 (no data: prefix). */
-async function jpegB64(c: OffscreenCanvas, quality: number): Promise<string> {
-  const b = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer());
-  let s = '';
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return btoa(s);
-}
 
 /** The site's line for an engine status: the models ready stay ready while the readers load behind them (only a
  *  new start — another way — or a failure is said again). */
@@ -188,7 +182,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
   React.useEffect(() => {
     if (!open || restored.current || (initial && initial.length)) return;
     restored.current = true;
-    void loadBatches<Batch>(owner).then(old => {
+    void loadBatches<Stored>(owner).then(old => {
       if (!old || !old.length) return;
       const back: KeptStored[] = [];
       for (const b of old) {
@@ -250,7 +244,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
     const still = () => shots.current.get(p.id)?.canvas === canvas;
     // its picture: tried again lighter when the phone could not make it (low on memory); '' when it cannot be
     // made at all — the page is then recorded with no picture (Done leaves it out), so Done never waits on it
-    const b64 = await jpegB64(canvas, 0.9).catch(() => jpegB64(canvas, 0.7)).catch(() => '');
+    const b64 = await jpegB64(canvas).catch(() => jpegB64(canvas, 0.7)).catch(() => '');
     let kind: Doctype | null = null, rotate = 0, m: DoctypeMode = 'shadow', pick: ModelPick = modelPick('off', p.turn, null);
     try {
       m = await mode.current;
@@ -269,7 +263,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
     if (b64 && [90, 180, 270].includes(rotate)) {
       try {
         const up = turned(canvas, rotate / 90) as OffscreenCanvas;
-        const upB64 = await jpegB64(up, 0.92);
+        const upB64 = await jpegB64(up);
         if (!still()) return;
         t.b64 = upB64; delete t.mrz; delete t.he;
         // given back to the session only while this scan goes on (closed meanwhile: the page is still kept on
@@ -384,7 +378,7 @@ export function Scanner({ open, onDone, onClose, initial, read, superAdmin, work
       // not typed in time (or its picture could not be made then): its picture as it is now, untyped if it was
       // not typed (the scan process types it)
       if (!t || !t.b64) {
-        const shot = shots.current.get(u.id), b64 = shot ? await jpegB64(shot.canvas, 0.9).catch(() => '') : '';
+        const shot = shots.current.get(u.id), b64 = shot ? await jpegB64(shot.canvas).catch(() => '') : '';
         if (b64) t = { ...(t || {}), b64, mediaType: 'image/jpeg' };
       }
       if (t && t.b64) list.push({ id: u.id, turn: -1, blurry: false, ...t, kind: u.chosen || chosen.current.get(u.id) || t.kind, picked: !!(u.chosen || chosen.current.get(u.id)) });

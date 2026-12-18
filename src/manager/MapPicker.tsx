@@ -52,8 +52,7 @@ export function MapPicker({ props }: { props: MapPickProps }) {
       try { await loadGoogleMaps(); } catch { showToast(tr('Google Maps failed to load')); props.close(); return; }
       if (gone || !mapEl.current) return;
       const google = (window as any).google;
-      const { Map, Circle } = await google.maps.importLibrary('maps');
-      const { AdvancedMarkerElement } = await google.maps.importLibrary('marker');
+      const [{ Map, Circle }, { AdvancedMarkerElement }] = await Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('marker')]);
       if (gone || !mapEl.current) return;
       const map = new Map(mapEl.current, {
         center: hasPos ? { lat, lng } : MAP_DEFAULT_CENTER, zoom: hasPos ? 17 : 12,

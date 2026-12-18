@@ -54,7 +54,7 @@ export function commitClient(id?: any, fields?: any){
     clients.push({id:uid(),...fields});
     showToast(tr('{0} added!',{0:fields.name}));
   }
-  closeModal('clientOverlay'); renderClientsPage(); render(); autoSave();
+  closeModal('clientOverlay'); render(); autoSave();  // render() draws the Clients tab when it is open (switchTab draws it on open)
 }
 // Delete from a window's ⋮: the window closes without saving (and does not
 // come back); the list then deletes behind its Undo snack (src/manager/Clients.tsx).

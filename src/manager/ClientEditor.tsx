@@ -34,6 +34,8 @@ import { hoursShort } from './today-core';
 import { canChange } from './logic/access';
 import { ClientContractSection, clientContractFile } from './ClientContract';
 import type { ClientDetails } from './logic/client-contract';
+import { CONTRACT_WARM_URLS, warmCloudFunctions } from './logic/functions';
+import { prefetchGoogleMaps } from './maps';
 import {
   billMain, billOf, clientFormOf, joinAddress, clientRadius, clientRecordOf, margin, moneyShort, parseMapsUrl, rateNum, setBillMain, setPayUnit, setRateMode,
   type Bill, type ClientForm,
@@ -115,10 +117,13 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
     clientContractFile(editId, fresh).then(f => setHasContract(!!f), () => {});
   }, [editId]);
   React.useEffect(() => { checkContract(true); }, [checkContract, props.seq]);
+  React.useEffect(() => { warmCloudFunctions(CONTRACT_WARM_URLS()); }, []);  // its Contract section signs and fills (C32)
   const [f, setF] = React.useState<ClientForm>(() => clientFormOf(c));
   const [bill, setBill] = React.useState<Bill>(() => billOf(c));
   const [badLink, setBadLink] = React.useState(false);
   const [open, setOpen] = React.useState<string[]>(editing ? [] : ['client']);
+  const placeOpen = open.includes('place');
+  React.useEffect(() => { if (placeOpen) prefetchGoogleMaps(); }, [placeOpen]);  // the map picker opens from this section
   const nameRef = React.useRef<HTMLInputElement>(null);
   const live = React.useRef({ f, bill });
   live.current = { f, bill };

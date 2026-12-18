@@ -1,17 +1,20 @@
 // Dashboard: figures — on site now (the last punch is IN), my workers, today's
 // punches — then today's punches as plates (green IN / red OUT, the client, the
 // time). No GPS: the server never sends it to this role.
+import * as React from 'react';
 import { tr } from '@/lib/i18n';
 import { Figures, Section } from '@/components/shared/section';
 import { Plate } from '@/components/shared/plate';
 import { PagedList } from '@/components/shared/paged-list';
-import { clientName, lastEntryFor, useSupplierData } from './api';
+import { clientName, lastEntryFor, useSupplierData, workerById } from './api';
 
 export function Dashboard() {
   const { d } = useSupplierData();
-  const onSite = d.workers.filter(w => lastEntryFor(d.punches, w.id)?.type === 'in').length;
+  const onSite = React.useMemo(() => d.workers.filter(w => lastEntryFor(d.punches, w.id)?.type === 'in').length, [d.workers, d.punches]);
   const today = new Date().toDateString();
-  const todays = d.punches.filter(e => new Date(e.ts).toDateString() === today).sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
+  // today's punches, newest first — once per load (and day), not on every draw
+  const todays = React.useMemo(() => d.punches.filter(e => new Date(e.ts).toDateString() === today)
+    .sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime()), [d.punches, today]);
   return (
     <div data-testid="dashboard">
       <Figures items={[
@@ -24,7 +27,7 @@ export function Dashboard() {
           items={todays}
           empty={<div className="py-4 text-center text-sm text-faint">{tr('No activity today')}</div>}
           render={(e, i) => {
-            const w = d.workers.find(x => x.id === e.workerId), isIn = e.type === 'in', c = clientName(d.clients, e.clientId);
+            const w = workerById(d.workers, e.workerId), isIn = e.type === 'in', c = clientName(d.clients, e.clientId);
             return (
               <Plate
                 key={(e.id as string) || i}

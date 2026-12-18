@@ -50,6 +50,7 @@ import logging
 import secrets
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -98,11 +99,14 @@ def _to_dt(v):
 def find_worker(db, token):
     """(tenant id, worker snapshot) for a punch-link token, or (None, None).
     A collection-group query on workers.token (firestore.indexes.json), so a
-    worker added or given a new link in the app is found at once."""
+    worker added or given a new link in the app is found at once. The snapshot
+    holds only LINK_WORKER_FIELDS — every field the punch actions and the
+    weather read (tests/auth/test_portal_reads.py holds the list whole)."""
     token = str(token or "").strip()
     if not token or len(token) > 200:
         return None, None
-    q = db.collection_group("workers").where(filter=FieldFilter("token", "==", token)).limit(2)
+    q = (db.collection_group("workers").where(filter=FieldFilter("token", "==", token))
+         .select(list(LINK_WORKER_FIELDS)).limit(2))
     hits = list(q.stream())
     if len(hits) != 1:  # none, or a token shared by two workers: refuse
         return None, None
@@ -142,6 +146,23 @@ def _dates(date_shifts, today=None):
     return out
 
 
+def _ok_id(v):
+    """A string that can name a Firestore document: not empty, no '/', not '.' / '..' / '__…__', at most 200 chars."""
+    v = str(v)
+    return bool(v) and "/" not in v and v not in (".", "..") and not (v.startswith("__") and v.endswith("__")) and len(v) <= 200
+
+
+def _clients_of(db, tid, ids, fields):
+    """The stored clients of the given ids, in the order of `ids` (a repeated id repeated, a missing one left out), read
+    in one batch (get_all) with only `fields`."""
+    ids = [str(c) for c in ids or [] if _ok_id(c)]
+    if not ids:
+        return []
+    col = db.collection("tenants").document(tid).collection("clients")
+    got = {s.id: s for s in db.get_all([col.document(c) for c in dict.fromkeys(ids)], field_paths=list(fields))}
+    return [got[c] for c in ids if c in got and got[c].exists]
+
+
 def _load(db, tid, w):
     d = w.to_dict()
     me = {"id": w.id, "name": d.get("name") or "", "colorIdx": d.get("colorIdx") or 0,
@@ -149,11 +170,9 @@ def _load(db, tid, w):
           "schedule": _week(d.get("schedule")),
           "dates": _dates(d.get("dateShifts"))}
     clients = []
-    for cid in me["clientIds"]:
-        c = db.collection("tenants").document(tid).collection("clients").document(str(cid)).get()
-        if c.exists:
-            cd = c.to_dict()
-            clients.append({k: (c.id if k == "id" else cd.get(k)) for k in SITE_FIELDS})
+    for c in _clients_of(db, tid, me["clientIds"], [k for k in SITE_FIELDS if k != "id"]):
+        cd = c.to_dict() or {}
+        clients.append({k: (c.id if k == "id" else cd.get(k)) for k in SITE_FIELDS})
     return {"workers": [me], "clients": clients}
 
 
@@ -184,9 +203,7 @@ def _save_punch(db, tid, w, data):
             return {"error": "Bad punch id"}  # never touch someone else's punch
         return {"ok": True, "id": out_id}  # already stored: never rewritten
 
-    old = ref.get()
-    if old.exists:
-        return stored(old)
+    # No read first: create() refuses a stored id (Conflict), answered by stored() below.
     doc = {k: data.get(k) for k in PUNCH_FIELDS if data.get(k) is not None}
     # A punch is filed only under one of the worker's own clients — never
     # another client of the firm (its hours review, signed month, billing).
@@ -214,7 +231,10 @@ def _save_punch(db, tid, w, data):
         ts = now
         doc["gpsSuspicious"] = True
     elif ts < now - MAX_KEEP:
-        return {"error": "Punch time too old"}
+        # A punch already stored (the offline queue sending it again after a month) is still answered ok — the page
+        # would otherwise drop a stored punch from its history; only a new one is refused.
+        old = ref.get()
+        return stored(old) if old.exists else {"error": "Punch time too old"}
     elif ts < now - CLOCK_SLACK:
         late = now - ts
         if late > MAX_LATE:
@@ -233,7 +253,7 @@ def _save_punch(db, tid, w, data):
         doc["hrId"] = str(hr)
     try:
         ref.create(doc)
-    except Conflict:  # the same punch arrived twice at once: the first one stands
+    except Conflict:  # already stored (sent again, or twice at once): the first one stands
         return stored(ref.get())
     return {"ok": True, "id": out_id}
 
@@ -241,6 +261,11 @@ def _save_punch(db, tid, w, data):
 MY_PUNCH_FIELDS = ("id", "type", "time", "date", "clientId", "dist")  # dist: metres from the site, shown in My Hours
 WORKER_PAY_FIELDS = ("payMode", "hourlyRate", "regRate", "otRate", "shabbatRate", "clientRates",
                      "dayOverrides", "travelAllowance", "travelMonthly")
+# Every field of the link's worker that the punch actions (load, savePunch, myMonth, the requests, logError) and the
+# weather (weather.py: clientIds) read — find_worker reads only these, never the whole record (its documents, scans,
+# Form 101 fields). A new read of the worker adds its field here; tests/auth/test_portal_reads.py runs every action on
+# the projected record and on the whole one and holds their replies equal.
+LINK_WORKER_FIELDS = ("name", "colorIdx", "token", "clientIds", "schedule", "dateShifts", "hrId") + WORKER_PAY_FIELDS
 
 
 def _my_month(db, tid, w, month):
@@ -272,11 +297,9 @@ def _my_month(db, tid, w, month):
     pay = {k: wd.get(k) for k in WORKER_PAY_FIELDS if wd.get(k) is not None}
     pay["id"] = w.id
     clients = []
-    for cid in wd.get("clientIds") or []:
-        c = t_ref.collection("clients").document(str(cid)).get()
-        if c.exists:
-            cd = c.to_dict() or {}
-            clients.append({"id": c.id, **{k: cd.get(k) for k in CLIENT_PAY_FIELDS if cd.get(k) is not None}})
+    for c in _clients_of(db, tid, wd.get("clientIds"), CLIENT_PAY_FIELDS):
+        cd = c.to_dict() or {}
+        clients.append({"id": c.id, **{k: cd.get(k) for k in CLIENT_PAY_FIELDS if cd.get(k) is not None}})
     return {"punches": punches, "pay": pay, "clients": clients}
 
 
@@ -315,19 +338,37 @@ def _shift_on(wd, date):
     return _week(wd.get("schedule"))[(d.weekday() + 1) % 7]
 
 
+def _site_values(ids):
+    """The values a worker's clientIds may hold for these sites: each id as stored by the app (a string), and an
+    all-digits one also as a number (an old record's), so array-contains-any finds either."""
+    out = []
+    for c in dict.fromkeys(str(c) for c in ids):
+        out.append(c)
+        if c.isdigit() and str(int(c)) == c:
+            out.append(int(c))
+    return out
+
+
 def _colleagues(db, tid, w):
-    """Active workers of the firm who share one of this worker's sites: id and name only."""
+    """Active workers of the firm who share one of this worker's sites: id and name only. Only those workers are
+    read (array-contains-any on clientIds, up to 30 values a query), never the whole firm."""
     mine = set(str(c) for c in ((w.to_dict() or {}).get("clientIds") or []))
     if not mine:
         return []
+    col = db.collection("tenants").document(tid).collection("workers")
+    vals = _site_values(sorted(mine))
+    seen = {}
+    for i in range(0, len(vals), 30):
+        q = col.where(filter=FieldFilter("clientIds", "array_contains_any", vals[i:i + 30])).select(["name", "clientIds", "status"])
+        for s in q.stream():
+            seen[s.id] = s
     out = []
-    q = db.collection("tenants").document(tid).collection("workers").select(["name", "clientIds", "status"])
-    for s in q.stream():
+    for s in seen.values():
         d = s.to_dict() or {}
         if s.id == w.id or d.get("status") == "fired" or not mine & set(str(c) for c in (d.get("clientIds") or [])):
             continue
         out.append({"id": s.id, "name": d.get("name") or ""})
-    return sorted(out, key=lambda x: x["name"].lower())
+    return sorted(out, key=lambda x: (x["name"].lower(), x["id"]))
 
 
 def _req_doc(w, kind, date, **extra):
@@ -341,13 +382,25 @@ def _req_doc(w, kind, date, **extra):
 
 def _my_requests(db, tid, w):
     today = datetime.now(TZ).date().isoformat()
+    mine = _req_col(db, tid).where(filter=FieldFilter("workerId", "==", w.id))
+    with ThreadPoolExecutor(2) as pool:
+        colleagues = pool.submit(_colleagues, db, tid, w)
+        try:
+            # From today on only (the (workerId, date) index): the past requests are never read.
+            snaps = list(mine.where(filter=FieldFilter("date", ">=", today)).stream())
+        except FailedPrecondition:
+            # The index is still building (functions deploy apart from the indexes) or its deploy failed: every
+            # request of the worker, the past ones dropped below.
+            logging.warning("myRequests: the shiftRequests (workerId, date) index is missing; filtering in Python")
+            snaps = list(mine.stream())
+        colleagues = colleagues.result()
     reqs = []
-    for s in _req_col(db, tid).where(filter=FieldFilter("workerId", "==", w.id)).stream():
+    for s in snaps:
         d = s.to_dict() or {}
         if str(d.get("date") or "") >= today:
             reqs.append({k: (s.id if k == "id" else d.get(k)) for k in REQ_FIELDS if k == "id" or d.get(k) is not None})
     reqs.sort(key=lambda x: (x.get("date") or "", x.get("kind") or ""))
-    return {"requests": reqs, "colleagues": _colleagues(db, tid, w)}
+    return {"requests": reqs, "colleagues": colleagues}
 
 
 def _set_unavailable(db, tid, w, body):
@@ -433,7 +486,7 @@ SUPPLIER_WORKER_FIELDS = ("id", "name", "docGiven", "docSurname", "docId", "docT
                           "address", "houseNumber", "city", "maritalStatus", "healthFund", "workStartDate",
                           "phone", "docChildren", "clientIds", "supplierId", "startDate",
                           "expiryEnabled", "expiryMonths", "expiryWarnMonths", "docExpiry",
-                          "avatarB64", "colorIdx", "notes", "createdAt", "schedule", "dateShifts", "status",
+                          "colorIdx", "notes", "createdAt", "schedule", "dateShifts", "status",
                           "signDate")
 # A worker's documents go to its supplier only as dates, for the bell (an expiring visa, permit, insurance; the
 # contract term's start): never a file, a link, a name or a scan (docs/portals.md → The supplier's bell).
@@ -480,15 +533,35 @@ def strip_worker(d, supplier_id, pay=False):
     return o
 
 
-def _own_workers(db, tid, supplier_id):
+# What strip_worker reads of a worker (SUPPLIER_WORKER_FIELDS, its documents' dates, the commission inputs, the
+# order): loadSchedule reads only these, never the rest of the record (scans, signatures, Form 101 fields, tokens).
+SUPPLIER_READ_FIELDS = tuple(dict.fromkeys(SUPPLIER_WORKER_FIELDS + SUPPLIER_PAY_FIELDS
+                                           + ("docs", "supplierRates", "payMode", "dayOverrides", "sortIndex")))
+
+
+def _own_workers(db, tid, supplier_id, fields=SUPPLIER_READ_FIELDS):
     q = db.collection("tenants").document(tid).collection("workers").where(
-        filter=FieldFilter("supplierId", "==", supplier_id))
+        filter=FieldFilter("supplierId", "==", supplier_id)).select(list(fields))
     out = []
     for s in q.stream():
         d = s.to_dict()
         d.setdefault("id", s.id)
         out.append((s, d))
     out.sort(key=lambda x: (x[1].get("sortIndex", 1e9), str(x[1].get("id"))))
+    return out
+
+
+def _supplier_clients(db, tid, ids, pay):
+    """The supplier's view of the given sites: id, name, object — and with "sees pay" the clients' worker-pay rates
+    (CLIENT_PAY_FIELDS); never billing, GPS or anything else of the client. Each once, by id."""
+    fields = ["name", "object"] + (list(CLIENT_PAY_FIELDS) if pay else [])
+    out = []
+    for c in _clients_of(db, tid, sorted(set(str(x) for x in ids)), fields):
+        cd = c.to_dict() or {}
+        row = {"id": c.id, "name": cd.get("name"), "object": cd.get("object") or None}
+        if pay:
+            row.update({k: cd[k] for k in CLIENT_PAY_FIELDS if k in cd})
+        out.append(row)
     return out
 
 
@@ -502,40 +575,44 @@ def supplier_action(db, caller, body, bucket=None):
     rights = caller.get("rights") or set()  # the flat rights (core.caller_rights)
     pay = "seePay" in rights
     if action == "loadSchedule":
-        workers = [strip_worker(d, sid, pay) for _, d in _own_workers(db, tid, sid)]
-        clients = []
-        for c in t_ref.collection("clients").stream():
-            cd = c.to_dict() or {}
-            row = {"id": c.id, "name": cd.get("name"), "object": cd.get("object") or None}
-            if pay:
-                row.update({k: cd[k] for k in CLIENT_PAY_FIELDS if k in cd})
-            clients.append(row)
-        st = t_ref.collection("settings").document("schedule").get()
-        sd = st.to_dict() if st.exists else {}
         # The supplier's own commission rate (set by the firm owner in the
         # supplier window): [{from, mode: hour|day, rate}] — what the firm owes
-        # this supplier, never anyone's wage.
-        sp = t_ref.collection("suppliers").document(sid).get()
+        # this supplier, never anyone's wage. Read beside its workers.
+        with ThreadPoolExecutor(2) as pool:
+            sp = pool.submit(lambda: t_ref.collection("suppliers").document(sid).get())
+            own = _own_workers(db, tid, sid)
+            sp = sp.result()
+        workers = [strip_worker(d, sid, pay) for _, d in own]
+        # Only the sites its workers are on (their names, and with pay their worker-pay rates); a site of a punch
+        # from before a move comes with the punch log (loadPunchLog's clients).
+        clients = _supplier_clients(db, tid, [c for _, d in own for c in (d.get("clientIds") or [])], pay)
         com = [{"from": str(x.get("from") or ""), "mode": "day" if x.get("mode") == "day" else "hour", "rate": x.get("rate")}
                for x in ((sp.to_dict() or {}).get("commission") or [] if sp.exists else []) if isinstance(x, dict)]
-        return {"workers": workers, "clients": clients, "suppliers": [], "showPay": pay, "commission": com,
-                "weekStart": sd.get("weekStart"), "savedAt": sd.get("savedAt")}
+        return {"workers": workers, "clients": clients, "suppliers": [], "showPay": pay, "commission": com}
 
     if action == "loadPunchLog":
-        ids = [str(d.get("id")) for _, d in _own_workers(db, tid, sid)]
+        ids = [str(d.get("id")) for _, d in _own_workers(db, tid, sid, ("id", "sortIndex"))]
         since = datetime.now(timezone.utc) - timedelta(days=31 * PUNCH_MONTHS)
-        entries = []
-        for i in range(0, len(ids), 30):  # 'in' takes up to 30 values
-            # Bounded by ts (the (workerId, ts) index): only the 13 months are read.
-            q = (t_ref.collection("punches").where(filter=FieldFilter("workerId", "in", ids[i:i + 30]))
-                 .where(filter=FieldFilter("ts", ">=", since)))
+
+        def chunk(part):
+            # Bounded by ts (the (workerId, ts) index): only the 13 months are read, only the fields handed out.
+            q = (t_ref.collection("punches").where(filter=FieldFilter("workerId", "in", part))
+                 .where(filter=FieldFilter("ts", ">=", since)).select(list(SUPPLIER_PUNCH_FIELDS) + ["ts", "tsRaw"]))
+            out = []
             for p in q.stream():
-                d = p.to_dict()
+                d = p.to_dict() or {}
                 ts = d.get("ts")
                 e = {k: d.get(k) for k in SUPPLIER_PUNCH_FIELDS if k in d}
                 e["ts"] = ts.isoformat().replace("+00:00", "Z") if hasattr(ts, "isoformat") else d.get("tsRaw")
-                entries.append(e)
-        return {"entries": entries}
+                out.append(e)
+            return out
+
+        parts = [ids[i:i + 30] for i in range(0, len(ids), 30)]  # 'in' takes up to 30 values
+        with ThreadPoolExecutor(max(1, min(8, len(parts)))) as pool:
+            entries = [e for got in pool.map(chunk, parts) for e in got]
+        # The sites those punches name (a worker since moved worked at one its record no longer lists): the same
+        # fields as loadSchedule's clients, merged with them by the page.
+        return {"entries": entries, "clients": _supplier_clients(db, tid, [e.get("clientId") for e in entries if e.get("clientId")], pay)}
 
     # The bell's read list: this login's own notifReads doc, merged (never a blind overwrite — another device's reads
     # stay), the ids sent last, so the cut to the last 500 drops the oldest stored ones first.

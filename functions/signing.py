@@ -37,6 +37,7 @@ import datetime
 import hashlib
 import io
 import json
+import logging
 import re
 import time
 import uuid
@@ -50,6 +51,8 @@ import builders
 import contracts
 from moves import move, create
 import seal as seal_mod
+
+_log = logging.getLogger(__name__)
 
 PAY_MARKS = contracts.PAY_MARKS
 MANAGER_ROLES = ("superadmin", "tenant_admin", "staff", "hr")
@@ -205,18 +208,50 @@ def _sidecar_pages(raw):
     return out
 
 
-def read_pages(bucket, worker, strict=False):
+PAGE_READERS = 8  # a signing's pages read at once
+
+
+def _download(bucket, path):
+    """One file's bytes, or None when it is not there (NotFound): one request, no exists() first."""
+    from google.api_core.exceptions import NotFound
+    try:
+        return bucket.blob(path).download_as_bytes()
+    except NotFound:
+        return None
+
+
+def fetch(bucket, paths, cache=None):
+    """{path: bytes or None} for these Storage paths, read in parallel (PAGE_READERS at once), each with one request.
+    cache (a dict, when given): the bytes already read in this call — a path in it is not read again, and what is read
+    goes into it (the signature's gate reads the pages it freezes, then builds both documents from those same files).
+    Any error but a file not there goes up as it is."""
+    want = [p for p in dict.fromkeys(str(x or "") for x in paths) if p]
+    out = {p: cache[p] for p in want if cache is not None and p in cache}
+    todo = [p for p in want if p not in out]
+    if len(todo) == 1:
+        out[todo[0]] = _download(bucket, todo[0])
+    elif todo:
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(PAGE_READERS, len(todo))) as pool:
+            out.update(zip(todo, pool.map(lambda p: _download(bucket, p), todo)))
+    if cache is not None:
+        cache.update({p: d for p, d in out.items() if d is not None})
+    return out
+
+
+def read_pages(bucket, worker, strict=False, cache=None):
     """The worker's scanned pages for Form 101 (docs/contracts.md → Scanned pages), the ID card or passport first, each with
     its kind → (pages, what freezes them: refs). The old sidecar (no kinds) for a worker not split yet, or, strict, one
-    whose listed pages are not all there; strict: a listed page with neither raises MissingPage."""
+    whose listed pages are not all there; strict: a listed page with neither raises MissingPage. The pages are read at
+    once (fetch; cache as there)."""
     pages = worker.get("scanPages") if isinstance(worker.get("scanPages"), list) else []
     first = [p for p in pages if p.get("primary")] + [p for p in pages if not p.get("primary")]
     out, refs, missing = [], [], False
+    got = fetch(bucket, [p.get("fileId") for p in first], cache)
     for p in first:
         file_id = p.get("fileId")
-        b = bucket.blob(str(file_id or ""))
-        if file_id and b.exists():
-            data = b.download_as_bytes()
+        data = got.get(str(file_id or "")) if file_id else None
+        if data is not None:
             page = {"b64": base64.b64encode(data).decode(), "mediaType": "image/jpeg", "caption": _caption(len(out))}
             if p.get("kind"):  # the builder lays the pages out by their kind (the A4 ID sheet)
                 page["kind"] = p["kind"]
@@ -225,24 +260,24 @@ def read_pages(bucket, worker, strict=False):
         elif file_id:
             missing = True
     if worker.get("assetsFileId") and (not out or (strict and missing)):
-        b = bucket.blob(worker["assetsFileId"])
-        if b.exists():
-            raw = b.download_as_bytes()
+        raw = fetch(bucket, [worker["assetsFileId"]], cache).get(str(worker["assetsFileId"]))
+        if raw is not None:
             return _sidecar_pages(raw), [{"sidecar": worker["assetsFileId"], "sha256": _sha(raw)}]
     if strict and missing:
         raise MissingPage("a listed page is not in Storage")
     return out, refs
 
 
-def frozen_pages(bucket, refs):
-    """The pages a signature was given on (read_pages' refs), these very files → pages; MissingPage when one is gone or changed."""
+def frozen_pages(bucket, refs, cache=None):
+    """The pages a signature was given on (read_pages' refs), these very files → pages; MissingPage when one is gone or
+    changed. Read at once (fetch; cache as there)."""
     out = []
+    got = fetch(bucket, [r.get("sidecar") or r.get("fileId") for r in refs], cache)
     for r in refs:
         path = r.get("sidecar") or r.get("fileId")
-        b = bucket.blob(str(path or ""))
-        if not path or not b.exists():
+        data = got.get(str(path or "")) if path else None
+        if data is None:
             raise MissingPage(str(path))
-        data = b.download_as_bytes()
         if _sha(data) != r.get("sha256"):
             raise MissingPage(str(path))
         if r.get("sidecar"):
@@ -289,19 +324,18 @@ def _visa_page(data):
             "caption": "Visa", "kind": "visa"}
 
 
-def read_visa(bucket, worker, prefix):
+def read_visa(bucket, worker, prefix, cache=None):
     """The worker's current visa for Form 101 (current_visa) → (pages of kind `visa`, what freezes them: refs). Only a file
     under the worker's own folder (prefix), there and readable (visa_ok); any other is left out, never a refusal: the
-    visa is attached when it is there, and a signing never waits for it."""
+    visa is attached when it is there, and a signing never waits for it. Read at once (fetch; cache as there)."""
     out, refs = [], []
-    for d in current_visa(worker):
-        path = str(d.get("fileId") or "")
-        if not path.startswith(prefix) or ".." in path.split("/"):
+    paths = [str(d.get("fileId") or "") for d in current_visa(worker)]
+    paths = [p for p in paths if p.startswith(prefix) and ".." not in p.split("/")]
+    got = fetch(bucket, paths, cache)
+    for path in paths:
+        data = got.get(path)
+        if data is None:
             continue
-        b = bucket.blob(path)
-        if not b.exists():
-            continue
-        data = b.download_as_bytes()
         if not visa_ok(data):
             continue
         out.append(_visa_page(data))
@@ -309,15 +343,16 @@ def read_visa(bucket, worker, prefix):
     return out, refs
 
 
-def frozen_visa(bucket, refs):
-    """The visa a signature was given on (read_visa's refs), these very files → pages; MissingPage when one is gone or changed."""
+def frozen_visa(bucket, refs, cache=None):
+    """The visa a signature was given on (read_visa's refs), these very files → pages; MissingPage when one is gone or
+    changed. Read at once (fetch; cache as there)."""
     out = []
+    got = fetch(bucket, [r.get("fileId") for r in refs], cache)
     for r in refs:
         path = str(r.get("fileId") or "")
-        b = bucket.blob(path)
-        if not path or not b.exists():
+        data = got.get(path) if path else None
+        if data is None:
             raise MissingPage(path)
-        data = b.download_as_bytes()
         if _sha(data) != r.get("sha256"):
             raise MissingPage(path)
         out.append(_visa_page(data))
@@ -328,9 +363,9 @@ def worker_prefix(tenant, worker_id):
     return f"tenants/{tenant}/workers/{worker_id}/"
 
 
-def _stored_pages(bucket, worker, strict=False):
+def _stored_pages(bucket, worker, strict=False, cache=None):
     """The worker's scanned pages as they are now (read_pages)."""
-    return read_pages(bucket, worker, strict)[0]
+    return read_pages(bucket, worker, strict, cache)[0]
 
 
 def sheet_fields(lang, builder=None):
@@ -342,10 +377,9 @@ def sheet_fields(lang, builder=None):
 def template_bytes(bucket, path, sha256=None):
     """A contract template's file → bytes. A file gone, or not the one a send signs on (its sha256, kept on the request
     since documents plan N3 — an older request has none), is TemplateBroken: never a contract filled on another text."""
-    b = bucket.blob(str(path or ""))
-    if not path or not b.exists():
+    tpl = _download(bucket, str(path)) if path else None   # one request: a file not there is NotFound (None)
+    if tpl is None:
         raise TemplateBroken("the template's file is gone")
-    tpl = b.download_as_bytes()
     if sha256 and _sha(tpl) != sha256:
         raise TemplateBroken("the template's file is not the one sent: its sha256 changed")
     return tpl
@@ -359,10 +393,9 @@ def template_files(bucket, path, sha256=None, docx_path=None, docx_sha256=None, 
     if docx_path:
         if not tenant or not str(docx_path).startswith(f"tenants/{tenant}/contracts/"):
             raise TemplateBroken("the template's Word file is not the firm's")
-        b = bucket.blob(str(docx_path))
-        if not b.exists():
+        data = _download(bucket, str(docx_path))
+        if data is None:
             raise TemplateBroken("the template's Word file is gone")
-        data = b.download_as_bytes()
         if not docx_sha256 or _sha(data) != docx_sha256:
             raise TemplateBroken("the template's Word file is not the one sent: its sha256 changed")
         return None, data
@@ -438,9 +471,10 @@ def form101_date(req, worker, date):
     return created_il(worker) or date
 
 
-def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict=False, lang=None, tenant=None, db=None):
+def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict=False, lang=None, tenant=None, db=None, cache=None):
     """One of the two documents filled for this request → (bytes, file name). A document with the signature (or strict)
-    is built strictly: a signature or a page that cannot be placed stops it (a ValueError), never a signed form without it."""
+    is built strictly: a signature or a page that cannot be placed stops it (a ValueError), never a signed form without it.
+    cache: the pages and visa already read in this call (fetch)."""
     date = date or req.get("signDate") or today_il()
     frozen = req.get("frozen") or {}
     if which == "contract":
@@ -452,16 +486,16 @@ def _pdf(req, which, worker, bucket, build101, signature=None, date=None, strict
         return data, re.sub(r"[\\/:*?\"<>|]", " ", name).strip() + ".pdf"
     strict = strict or bool(signature)
     # after the signature only what it was given on: a rescan never changes it (an older request has no `frozen`)
-    pages = frozen_pages(bucket, frozen["pages"]) if "pages" in frozen else _stored_pages(bucket, worker, strict)
+    pages = frozen_pages(bucket, frozen["pages"], cache) if "pages" in frozen else _stored_pages(bucket, worker, strict, cache)
     # the sheet's language: the signer's, frozen; before the signature the language it is being viewed in
     sheet = sheet_fields(frozen.get("lang"), frozen.get("builder")) if frozen else sheet_fields(builders.sheet_lang(lang))
     # the visa, after every page (builder b5 on): the one frozen at the signature; none for a signature frozen without
     # it; before the signature the worker's current one
     if builders.takes_visa(sheet["builder"]):
         if "visa" in frozen:
-            pages = pages + frozen_visa(bucket, frozen["visa"])
+            pages = pages + frozen_visa(bucket, frozen["visa"], cache)
         elif not frozen:
-            pages = pages + read_visa(bucket, worker, worker_prefix(tenant, req.get("workerId")))[0]
+            pages = pages + read_visa(bucket, worker, worker_prefix(tenant, req.get("workerId")), cache)[0]
     p = dict(req.get("form101") or {}, signDate=form101_date(req, worker, date), extraPages=pages, **sheet)
     if signature:
         p["signaturePngBase64"] = base64.b64encode(signature).decode()
@@ -480,13 +514,26 @@ def problem(which, e):
     return E_PAGE_DAMAGED if which == "form101" else E_CONTRACT_BROKEN
 
 
-def not_ready(req, worker, bucket, build101, signature=None, tenant=None, db=None):
-    """A dry run of both documents, strict, thrown away → None, or the error that stops the send or the signature."""
-    for which in WHICH:
+def not_ready(req, worker, bucket, build101, signature=None, tenant=None, db=None, cache=None, lang=None, keep=None):
+    """A dry run of both documents, strict → None, or the error that stops the send or the signature (Form 101's first,
+    as when they were built one after the other). The two are built at once (the contract often waits for the docx2pdf
+    service). cache: the pages already read in this call (fetch); lang: the language they are viewed in (_pdf); keep (a
+    dict, when given) gets each built document, {which: (bytes, name)} — else they are thrown away."""
+    import concurrent.futures
+
+    def one(which):
         try:
-            _pdf(req, which, worker, bucket, build101, signature=signature, strict=True, tenant=tenant, db=db)
+            return _pdf(req, which, worker, bucket, build101, signature=signature, strict=True, lang=lang, tenant=tenant, db=db, cache=cache), None
         except Exception as e:
+            return None, e
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(WHICH)) as pool:
+        done = dict(zip(WHICH, pool.map(one, WHICH)))
+    for which in WHICH:
+        built, e = done[which]
+        if e is not None:
             return problem(which, e)
+        if keep is not None:
+            keep[which] = built
     return None
 
 
@@ -546,6 +593,27 @@ def stuck(x, now=None):
     return ((now or datetime.datetime.now(datetime.timezone.utc)) - at).total_seconds() > STUCK_AFTER_S
 
 
+# the manager's `list`: its newest LIST_MAX requests by sentAt; at most DEFAULTS_MAX default templates read for its flag
+LIST_MAX = 300
+DEFAULTS_MAX = 50
+
+
+def _list_rows(col, hr_uid=None):
+    """The manager list's requests: the firm's newest LIST_MAX by sentAt (one field's order: an automatic index), or an
+    own-workers HR's own (hrId == its uid) — that one needs the composite index signRequests (hrId, sentAt desc); while
+    it is not built (FailedPrecondition) the HR's requests are read by the equality alone and sorted here."""
+    from google.api_core.exceptions import FailedPrecondition
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    if hr_uid is None:
+        return list(col.order_by("sentAt", direction="DESCENDING").limit(LIST_MAX).stream())
+    mine = col.where(filter=FieldFilter("hrId", "==", hr_uid))
+    try:
+        return list(mine.order_by("sentAt", direction="DESCENDING").limit(LIST_MAX).stream())
+    except FailedPrecondition:
+        _log.warning("sign_documents list: the signRequests (hrId, sentAt desc) index is missing; sorting in Python")
+        return sorted(mine.stream(), key=lambda d: str((d.to_dict() or {}).get("sentAt") or ""), reverse=True)[:LIST_MAX]
+
+
 def _both(x):
     """Both documents are built."""
     return all(k in (x.get("parts") or {}) for k in WHICH)
@@ -564,18 +632,18 @@ def run(db, bucket, claims, body, build101, server_time=None):
     col = db.collection("tenants").document(tenant).collection("signRequests")
 
     if action == "list":
-        rows = []
+        from google.cloud.firestore_v1.base_query import FieldFilter
+        rows = [_summary(d.id, d.to_dict() or {}) for d in _list_rows(col, claims.get("uid") if own else None)]
         latest = {}  # worker id -> (signed at, id, request): only a worker's latest signing is ever put on it
-        for d in col.stream():
+        # the firm's signed requests, only the fields this needs (never their values, seal or frozen data)
+        signed = col.where(filter=FieldFilter("status", "==", "signed")).select(["workerId", "status", "parts", "signedAtIso", "sentAt", "appliedAt"])
+        for d in signed.stream():
             x = d.to_dict() or {}
             if x.get("status") == "signed" and _both(x):
                 key = (str(x.get("signedAtIso") or ""), str(x.get("sentAt") or ""), d.id)
                 wid = str(x.get("workerId") or "")
                 if wid not in latest or key > latest[wid][0]:
                     latest[wid] = (key, d.id, x)
-            if own and x.get("hrId") != claims.get("uid"):
-                continue
-            rows.append(_summary(d.id, x))
         # a worker's latest signed request the server has not put on it yet (an apply at its build that failed, or one
         # signed before N2): put on now, by whoever reads the list (documents plan N6: the browser's `applied` call is
         # gone). An older signing of the same worker is never put on (it would replace the newer documents) — as the
@@ -586,9 +654,11 @@ def run(db, bucket, claims, body, build101, server_time=None):
             rows = [_summary(r["id"], dict(col.document(r["id"]).get().to_dict() or {})) if r["id"] in applied else r for r in rows]
         rows.sort(key=lambda r: str(r.get("sentAt") or ""), reverse=True)
         # whether a worker with no contract counts as missing one (workerDocStatus): a yes or no, nothing of the templates
-        templates = db.collection("tenants").document(tenant).collection("contractTemplates").stream()
+        # — only the defaults are read (one per category and kind: a few)
+        templates = (db.collection("tenants").document(tenant).collection("contractTemplates")
+                     .where(filter=FieldFilter("isDefault", "==", True)).limit(DEFAULTS_MAX).stream())
         default = any((d.to_dict() or {}).get("isDefault") and contracts._firm_of_kind(d.to_dict(), "worker") for d in templates)
-        return {"ok": True, "requests": rows[:300], "defaultContract": default}
+        return {"ok": True, "requests": rows[:LIST_MAX], "defaultContract": default}
 
     if action.startswith("client"):  # a client's contract (client_signing.py)
         import client_signing
@@ -631,12 +701,18 @@ def run(db, bucket, claims, body, build101, server_time=None):
                 tsha = _sha(template_bytes(bucket, tpath))
             except TemplateBroken:
                 return {"error": E_CONTRACT_BROKEN}
-        # Both documents built now and thrown away: a damaged page is the manager's to put right, before the worker signs.
+        # Both documents built now: a damaged page is the manager's to put right, before the worker signs. Signed here
+        # (way person) they are what the window shows next — built in the language it is viewed in and answered with the
+        # send (`views`), as `view` would build them; a send to the worker's page throws them away.
         rec = seal_mod.record(db, tenant)
+        person = body.get("way") == "person"
+        built = {} if person else None
+        view_lang = body.get("lang") if person else None
         error = not_ready(dict({"workerId": wid, "templatePath": tpath, "templateSha256": tsha, "templateName": tpl.get("name") or "", "values": values, "placed": tpl.get("placed") or [],
                                 "form101": _clean_form101(body.get("form101")), "signDate": sign_date or None,
                                 "seal": {"signature": (rec.get("signature") or {}).get("path"), "stamp": (rec.get("stamp") or {}).get("path"),
-                                         "everyPage": contracts.seal_every_page(tpl)}}, **word), worker, bucket, build101, tenant=tenant, db=db)
+                                         "everyPage": contracts.seal_every_page(tpl)}}, **word), worker, bucket, build101, tenant=tenant, db=db,
+                          lang=view_lang, keep=built)
         if error:
             return {"error": error}
         rid = uuid.uuid4().hex[:20]
@@ -660,7 +736,12 @@ def run(db, bucket, claims, body, build101, server_time=None):
             return {"error": E_NO_TEMPLATE}
         if prev_id and prev.get("status") == "sent":
             move(db, col.document(prev_id), lambda x: x.get("status") == "sent", {"status": "replaced"})
-        return {"ok": True, "id": rid, "request": _summary(rid, req)}
+        out = {"ok": True, "id": rid, "request": _summary(rid, req)}
+        if person and view_lang:
+            sd = req.get("signDate") or today_il()
+            out["views"] = [{"which": w_, "pdfBase64": base64.b64encode(built[w_][0]).decode(), "name": built[w_][1], "signDate": sd,
+                             "dateFixed": bool(req.get("dateFixed")), "signed": False} for w_ in WHICH]
+        return out
 
     rid = str(body.get("id") or "")
     snap = col.document(rid).get()
@@ -715,10 +796,17 @@ def run_worker(db, bucket, body, build101, server_time=None, finder=None):
     rid, req = _current(db, tenant, wid)
     action = str(body.get("action") or "")
     if action == "mine":
-        if not rid:
-            return {"ok": True, "request": None}
-        s = _summary(rid, req)
-        return {"ok": True, "request": {k: s.get(k) for k in ("id", "status", "templateName", "signDate", "dateFixed", "signedAt", "signedAtIso", "buildError", "stuck")}}
+        # the page's one call on open (C27): this firm's documents to sign and another firm's request for the worker
+        out = {"ok": True, "request": None}
+        if rid:
+            s = _summary(rid, req)
+            out["request"] = {k: s.get(k) for k in ("id", "status", "templateName", "signDate", "dateFixed", "signedAt", "signedAtIso", "buildError", "stuck")}
+        try:
+            import transfer
+            out["transfer"] = transfer.mine_summary(*transfer.current(db, tenant, wid, bucket))
+        except Exception:  # the move's state not read: the page keeps what it had (no `transfer` key), the documents still answered
+            _log.exception("sign_documents mine: the transfer state was not read")
+        return out
     if not rid:
         return {"error": E_NO_REQUEST}
     return _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time)
@@ -830,16 +918,17 @@ def _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time
             return {"error": E_SIG}
         # The last gate: nothing changes until both documents are built with this signature, from what it freezes.
         date = req.get("signDate") or today_il()
+        cache = {}  # the files read for the freeze are the files the gate builds from: read once
         try:
-            refs = read_pages(bucket, worker, strict=True)[1]
+            refs = read_pages(bucket, worker, strict=True, cache=cache)[1]
         except ValueError:
             return {"error": E_PAGE_DAMAGED}
         lang = builders.sheet_lang(body.get("lang"))
         frozen = {"today": today_il(), "pages": refs, "workerName": (worker.get("name") or "").strip(), "lang": lang,
                   "builder": builders.BUILDER_VERSION if lang else "b1"}
         if builders.takes_visa(frozen["builder"]):  # the visa it is signed with, frozen like the pages
-            frozen["visa"] = read_visa(bucket, worker, worker_prefix(tenant, req["workerId"]))[1]
-        error = not_ready(dict(req, frozen=frozen, signDate=date), worker, bucket, build101, signature=sig, tenant=tenant, db=db)
+            frozen["visa"] = read_visa(bucket, worker, worker_prefix(tenant, req["workerId"]), cache)[1]
+        error = not_ready(dict(req, frozen=frozen, signDate=date), worker, bucket, build101, signature=sig, tenant=tenant, db=db, cache=cache)
         if error:
             return {"error": error}
         # two at once never share a file: the one that loses below removes its own

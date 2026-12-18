@@ -12,8 +12,23 @@ type W = { id: string; name: string; clientIds: string[] };
 type C = { id: string; name: string };
 
 const tsOf = (e: AdminPunch) => new Date(e.ts).getTime();
+const p2 = (n: number) => (n < 10 ? '0' : '') + n;
+/** A date as en-GB writes it (dd/mm/yyyy), by hand (admin-tab-11: toLocaleDateString per punch is slow); 'Invalid Date' as it gives. */
+export function ddmmyyyy(d: Date): string {
+  return isNaN(d.getTime()) ? 'Invalid Date' : p2(d.getDate()) + '/' + p2(d.getMonth() + 1) + '/' + d.getFullYear();
+}
 /** The day of a punch as the log shows it (en-GB, dd/mm/yyyy). */
-export const dayOf = (e: AdminPunch) => new Date(e.ts).toLocaleDateString('en-GB');
+export const dayOf = (e: AdminPunch) => ddmmyyyy(new Date(e.ts));
+/** [start, end) of the local day `now` is in: a stamp inside it has the same toDateString() as `now`. */
+function dayBounds(now: Date): [number, number] {
+  return [new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()];
+}
+/** The punches newest first: each stamp read once, the same stable order as sorting by tsOf(b) - tsOf(a). */
+function newestFirst<T extends AdminPunch>(list: T[]): T[] {
+  const keyed = list.map(e => ({ e, t: tsOf(e) }));
+  keyed.sort((a, b) => b.t - a.t);
+  return keyed.map(x => x.e);
+}
 
 /** The workers that appear in the log (by name), the days that have punches (newest first). */
 export function filterChoices(log: AdminPunch[]) {
@@ -24,7 +39,7 @@ export function filterChoices(log: AdminPunch[]) {
   log.forEach(e => {
     const d = new Date(e.ts);
     if (isNaN(d.getTime())) return;
-    const k = d.toLocaleDateString('en-GB');
+    const k = ddmmyyyy(d);
     if (!byDay.has(k)) byDay.set(k, new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime());
   });
   const dates = [...byDay.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]);
@@ -45,16 +60,16 @@ export function filterLog(log: AdminPunch[], f: LogFilters, workers: W[]) {
   }
   if (f.date) out = out.filter(e => dayOf(e) === f.date);
   if (f.type) out = out.filter(e => e.type === f.type);
-  return [...out].sort((a, b) => tsOf(b) - tsOf(a));
+  return newestFirst(out);
 }
 
 /** Total IN, Total OUT, Today and Total over what is loaded. */
 export function logFigures(log: AdminPunch[], now = new Date()) {
-  const t = now.toDateString();
+  const [d0, d1] = dayBounds(now);
   return {
     in: log.filter(e => e.type === 'in').length,
     out: log.filter(e => e.type === 'out').length,
-    today: log.filter(e => new Date(e.ts).toDateString() === t).length,
+    today: log.filter(e => { const x = tsOf(e); return x >= d0 && x < d1; }).length,
     total: log.length,
   };
 }
@@ -85,16 +100,23 @@ export function latestOf<T extends AdminPunch>(list: T[]): T | null {
  * newest first, and today's latest.
  */
 export function byClient(log: AdminPunch[], clients: C[], workers: W[], now = new Date()) {
-  const t = now.toDateString();
+  const [d0, d1] = dayBounds(now);
+  // The log grouped by worker once, each worker's punches newest first (admin-tab-11: not the whole log per client):
+  // the same list as the client's punches, sorted, then filtered to the worker.
+  const byW = new Map<string, AdminPunch[]>();
+  log.forEach(e => { const l = byW.get(e.workerId); if (l) l.push(e); else byW.set(e.workerId, [e]); });
+  const sorted = new Map<string, AdminPunch[]>();
+  const of = (id: string) => { let l = sorted.get(id); if (!l) { l = newestFirst(byW.get(id) || []); sorted.set(id, l); } return l; };
   return clients.map(c => {
     const assigned = workers.filter(w => (w.clientIds || []).includes(c.id));
     const ids = new Set(assigned.map(w => w.id));
-    const clientLog = log.filter(e => ids.has(e.workerId)).sort((a, b) => tsOf(b) - tsOf(a));
     const rows = assigned.map(w => {
-      const wLog = clientLog.filter(e => e.workerId === w.id);
-      const last = latestOf(wLog.filter(e => new Date(e.ts).toDateString() === t));
+      const wLog = of(w.id);
+      const last = latestOf(wLog.filter(e => { const x = tsOf(e); return x >= d0 && x < d1; }));
       return { w, log: wLog, last, inNow: last?.type === 'in' };
     });
-    return { c, rows, total: clientLog.length, present: rows.filter(r => r.inNow).length };
+    let total = 0;
+    ids.forEach(id => { total += of(id).length; });
+    return { c, rows, total, present: rows.filter(r => r.inNow).length };
   });
 }

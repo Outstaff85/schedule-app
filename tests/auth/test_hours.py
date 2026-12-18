@@ -111,6 +111,22 @@ def test_approve_a_day_or_the_month_dispute_and_out_of_scope():
     assert set(docs) == {"supplier_s1_2026-10", "client_c1_2026-10"} and docs["client_c1_2026-10"]["ownerName"] == "Site A"
 
 
+def test_a_client_reviews_a_worker_by_a_punch_at_its_site_within_a_day_of_the_month():
+    """Only the named workers are checked (one punch read each): a punch at the site within the month and a day either
+    side lets the client review the worker; one two days before the month, or at another site, does not."""
+    W("w3").set({"name": "Moved", "clientIds": ["c9"]})
+    P("m1").set({"id": "m1", "workerId": "w3", "type": "in", "time": "13:00", "clientId": "c1", "ts": at("2026-09-30T10:00:00")})
+    W("w4").set({"name": "Long ago", "clientIds": ["c1"]})
+    P("o1").set({"id": "o1", "workerId": "w4", "type": "in", "time": "13:00", "clientId": "c1", "ts": at("2026-09-28T10:00:00")})
+    lines = ["w3|2026-10-01|13:00|", "w4|2026-10-02|13:00|", "w2|2026-10-06|09:00|", "w1|2026-10-05|08:00|17:00"]
+    assert sorted(hours.hours_action(DB, CL, {"action": "approve", "month": "2026-10", "lines": lines})["days"]) == ["w1|2026-10-05", "w3|2026-10-01"]
+    many = lines + [f"g{i}|2026-10-03|08:00|" for i in range(hours.CLIENT_CHECK_MAX)]  # a whole month: the site read once
+    assert sorted(hours.hours_action(DB, CL, {"action": "approve", "month": "2026-10", "lines": many})["days"]) == ["w1|2026-10-05", "w3|2026-10-01"]
+    assert hours.hours_action(DB, CL, {"action": "dispute", "month": "2026-10", "workerId": "w4", "day": "2026-10-02", "comment": "x"})["error"] == "Bad day"
+    r = hours.hours_action(DB, CL, {"action": "load", "month": "2026-10"})
+    assert [w["name"] for w in r["workers"]] == ["Avi", "Long ago", "Moved"]
+
+
 def test_a_fix_changes_the_punches_only_when_a_manager_accepts_it():
     r = hours.hours_action(DB, CL, {"action": "fix", "month": "2026-10", "workerId": "w1", "day": "2026-10-05",
                                     "line": "w1|2026-10-05|08:00|17:00", "inT": "08:00", "outT": "15:00", "comment": "Left early"})

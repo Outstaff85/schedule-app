@@ -51,18 +51,22 @@ export function storedLanguage(): string {
 // This device's copy first (instant), the file refreshes it.
 async function loadDictionary(lang: string, onFresh: (d: Record<string, string>) => void): Promise<Record<string, string>> {
   if (lang === 'en') return {};
-  let cached: Record<string, string> | null = null;
-  try { cached = JSON.parse(localStorage.getItem('i18n_' + lang) || 'null'); } catch { /* no copy */ }
+  // this device's copy is the file's own text: compared as text, written only when the file changed (the same rule as loadI18n)
+  let raw: string | null = null, cached: Record<string, string> | null = null;
+  try { raw = localStorage.getItem('i18n_' + lang); cached = JSON.parse(raw || 'null'); } catch { /* no copy */ }
   const fresh = fetch(`/i18n/${lang}.json`, { cache: 'no-cache' })
-    .then(r => (r.ok ? r.json() : null))
-    .then((d: Record<string, string> | null) => {
+    .then(r => (r.ok ? r.text() : null))
+    .then((text: string | null) => {
+      if (text == null) return null;
+      if (cached && text === raw) return cached;  // the same file: nothing parsed, nothing written
+      const d = JSON.parse(text) as Record<string, string> | null;
       if (!d || typeof d !== 'object') return null;
-      try { localStorage.setItem('i18n_' + lang, JSON.stringify(d)); } catch { /* full */ }
+      try { localStorage.setItem('i18n_' + lang, text); } catch { /* full */ }
       return d;
     })
     .catch(() => null);
   if (cached) {
-    fresh.then(d => { if (d && JSON.stringify(d) !== JSON.stringify(cached)) onFresh(d); });
+    fresh.then(d => { if (d && d !== cached && JSON.stringify(d) !== JSON.stringify(cached)) onFresh(d); });
     return cached;
   }
   return (await fresh) || {};

@@ -788,3 +788,72 @@ def test_storage_errors_are_never_silently_missing_pages(monkeypatch):
         db, bucket = bucket_of()
         bucket.fail[front], bucket.error = 2, err
         assert call(db, bucket, OWNER, action="form101") == {"error": workerdocs.E_STORAGE, "status": 503}
+
+
+class RoundsReader(workerdocs.Reader):
+    """The reader, counting the rounds that went to Storage (a read with a path not read before)."""
+    made = []
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.rounds = []
+        RoundsReader.made.append(self)
+
+    def read(self, paths):
+        fresh = [p for p in dict.fromkeys(str(x or "") for x in paths) if p and p not in self.seen]
+        if fresh:
+            self.rounds.append(fresh)
+        return super().read(paths)
+
+
+def test_a_bundle_reads_its_files_in_one_round_without_exists(monkeypatch):
+    """perf review form101-builders-2 / -3: each file is one download (no exists() first: a missing one is NotFound),
+    and every file the bundle certainly reads goes out in one parallel round; a withheld contract is never read
+    (it would count toward the size cap)."""
+    import test_contracts
+    monkeypatch.setattr(test_contracts.Blob, "exists", lambda self: (_ for _ in ()).throw(AssertionError("exists() called")))
+    monkeypatch.setattr(workerdocs, "Reader", RoundsReader)
+    db, plain = setup()
+    bucket = CountingBucket()
+    bucket.store.update(plain.store)
+    del bucket.store[P + "pages/1-3-other.jpg"]   # one page not there: dropped, as before
+    RoundsReader.made.clear()
+    out = call(db, bucket, OWNER, {"form101": True, "contract": True, "docs": True})
+    assert out["pdf"] and out["dropped"] == 1
+    assert len(RoundsReader.made) == 1 and len(RoundsReader.made[0].rounds) == 1, RoundsReader.made[0].rounds
+    RoundsReader.made.clear()
+    assert call(db, bucket, OWNER, ALL)["pdf"] and len(RoundsReader.made[0].rounds) == 1
+    # a login that does not see pay: the contract (no request behind it: it may hold pay) is withheld and never read
+    bucket.downloads.clear()
+    out = call(db, bucket, STAFF_RO, {"contract": True, "docs": True})
+    assert out["withheld"] == ["contract"] and P + "docs/2-c.pdf" not in bucket.downloads and bucket.downloads[P + "docs/1-permit.pdf"] == 1
+
+
+def test_the_summary_names_are_read_at_once():
+    """perf review form101-builders-7: the summary's client and supplier names and the firm's name in one get_all."""
+    db, bucket = setup(supplierId="s1")
+    t = db.collection("tenants").document("t1")
+    t.set({"companyName": "Firm One"})
+    t.collection("suppliers").document("s1").set({"name": "Supplier X"})
+    out = call(db, bucket, OWNER, {"docs": True})
+    assert db.gets == [["tenants/t1/clients/c1", "tenants/t1/suppliers/s1", "tenants/t1"]]
+    first = text(out)[0][0]
+    assert "Site A" in first and "Supplier X" in first and out["name"].endswith("Firm One.pdf")
+
+
+def test_a_preview_with_nothing_appended_is_the_builders_own_bytes():
+    """perf review form101-builders-8: the preview with no page to append is the builder's bytes as they are (already
+    saved with garbage=4), not opened and saved a second time."""
+    made = []
+
+    def spy(p, **kw):
+        made.append(build101(p, **kw)[0])
+        return made[-1], "f101.pdf"
+    db, bucket = setup(scanPages=[], docs=[])
+    body = {"action": "form101", "workerId": "w1", "form101": F101, "lang": "he"}
+    out = workerdocs.run(db, bucket, OWNER, body, spy)
+    assert out["pdf"] == made[-1] and out["pages"] == 2
+    # with pages appended the document is saved once, whole
+    db, bucket = setup()
+    out = workerdocs.run(db, bucket, OWNER, body, spy)
+    assert out["pages"] > 2 and out["pdf"] != made[-1]

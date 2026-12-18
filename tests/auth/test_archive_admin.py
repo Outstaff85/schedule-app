@@ -98,6 +98,16 @@ def test_a_file_is_answered_raw_and_only_from_inside_the_archive():
                 "archive/Firm Gone/stray.pdf", "archive//x/y.pdf", ""):
         assert run(db, b, {"action": "file", "path": bad})["error"] == archive_admin.E_PATH, bad
     assert run(db, b, {"action": "file", "path": AVI + "Contracts/missing.pdf"})["error"] == archive_admin.E_FILE_GONE
+    # one metadata round trip: get_blob, never exists() then reload()
+    calls = []
+    orig = type(b.blob("x"))
+    real_exists, real_reload = orig.exists, orig.reload
+    try:
+        orig.exists = lambda self: calls.append("exists") or real_exists(self)
+        orig.reload = lambda self: calls.append("reload") or real_reload(self)
+        assert run(db, b, {"action": "file", "path": path})["raw"] == b"%PDF contract" and calls == []
+    finally:
+        orig.exists, orig.reload = real_exists, real_reload
 
 
 def test_a_worker_s_folder_is_one_zip_and_a_folder_over_the_cap_is_refused_before_any_read(monkeypatch):
@@ -109,6 +119,11 @@ def test_a_worker_s_folder_is_one_zip_and_a_folder_over_the_cap_is_refused_befor
         assert z.read(n) == b.store[AVI + n]
     assert out["headers"]["Content-Type"] == "application/zip" and out["headers"]["X-Files"] == "4"
     assert out["headers"]["X-Name"] == "Avi%20Cohen%20123456782.zip" and "attachment" in out["headers"]["Content-Disposition"]
+    # a PDF or a picture is stored as it is (already compressed), anything else deflated
+    for i in z.infolist():
+        want = zipfile.ZIP_STORED if i.filename.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")) else zipfile.ZIP_DEFLATED
+        assert i.compress_type == want, i.filename
+    assert {i.compress_type for i in z.infolist()} == {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
     monkeypatch.setattr(archive_admin, "ZIP_MAX", 50)
     read = []
     real = b.blob
@@ -174,6 +189,10 @@ def test_an_unheld_object_is_deleted_too_and_the_log_reads_newest_first():
             d["at"] = "2099-01-01T00:00:00.000Z"
     rows = run(db, b, {"action": "log"})["rows"]
     assert [r["worker"] for r in rows] == ["Avi 12", "Dana Levi AB1234567"] and all(r["id"] for r in rows)
+    # the newest `limit` rows read, never the whole log
+    db.streams.clear()
+    assert [r["worker"] for r in run(db, b, {"action": "log", "limit": 1})["rows"]] == ["Avi 12"]
+    assert [x[:3] for x in db.streams if x[0] == "archiveLog"] == [("archiveLog", (), 1)]
     assert run(db, b, {"action": "delete", "firm": "Firm Gone", "worker": "Avi 12", "confirm": "delete"})["error"] == archive_admin.E_NOT_FOUND
     assert run(db, b, {"action": "what"}) == {"error": archive_admin.E_UNKNOWN}
 

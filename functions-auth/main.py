@@ -33,8 +33,10 @@ Minting custom tokens needs the runtime service account to hold
 """
 
 import json
+import logging
 import threading
 import time
+import uuid
 
 import requests
 
@@ -76,6 +78,23 @@ def _json(obj, status=200):
     return https_fn.Response(json.dumps(obj, ensure_ascii=False), status=status, mimetype="application/json")
 
 
+_log = logging.getLogger(__name__)
+
+# A failure the caller cannot fix (a bug, Firestore or Storage not answering): the caller is told only this and the
+# error's id, never the exception's own text (it may name paths, buckets, ids or other firms); the id is in the log
+# beside the traceback. The same text and shape as functions/main.py's. An expected refusal is still an ordinary
+# {"error": <its own text>} answer from the action itself (200 / 4xx), never this.
+E_SERVER = "Server error — try again. If it happens again, give this error id: {}"
+
+
+def _server_error(where):
+    """The 500 answer for the exception being handled (called inside `except`): logged with its traceback under a new
+    short id, answered {"error": E_SERVER with the id, "errorId": id}."""
+    error_id = uuid.uuid4().hex[:12]
+    _log.exception("%s failed (error id %s)", where, error_id)
+    return _json({"error": E_SERVER.format(error_id), "errorId": error_id}, 500)
+
+
 def _mint(uid, claims):
     return auth.create_custom_token(uid, claims).decode()
 
@@ -102,6 +121,16 @@ def _log_refused(username, reason):
     })
 
 
+def _warm():
+    """A ping's warm-up (perf review auth-core-3): the Admin SDK set up and one Firestore read, so the channel, its
+    credentials and core's _converted flag are ready before the real call; the read is skipped once the flag is set.
+    A failure is left for the real call to meet."""
+    try:
+        core.convert_old_rights(_db())
+    except Exception:
+        _log.warning("warm-up read failed", exc_info=True)
+
+
 def _body(req):
     # force=True: parse regardless of Content-Type (Flask's get_json() otherwise
     # returns None for a text/plain body).
@@ -120,13 +149,13 @@ def login(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": "POST only"}, 405)
     body = _body(req)
     if body.get("ping") is True:  # warm-up while the user types
-        _db()
+        _warm()
         return _json({"ok": True, "warm": True})
     try:
         return _json(core.login(_db(), body.get("username"), body.get("password"), _mint,
                                 on_refused=_log_refused))
-    except Exception as e:
-        return _json({"error": "Login failed: " + str(e)}, 500)
+    except Exception:
+        return _server_error("login")
 
 
 def _verified(req):
@@ -207,7 +236,7 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
     started = time.monotonic()
     body = _body(req)
     if body.get("ping") is True:  # warm-up when the app opens: no data, no token needed
-        _db()
+        _warm()
         return _json({"ok": True, "warm": True})
     decoded = _verified(req)
     if not decoded:
@@ -222,21 +251,30 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
             caller["rights"] = core.caller_rights(decoded)
             caller["own"] = decoded.get("own") is True
             tid = caller["tenantId"]
+            seen = {}  # a worker's record read once per call: the HR check and the signed check share it
+
+            def worker_snap(wid):
+                if wid not in seen:
+                    seen[wid] = _db().collection("tenants").document(tid).collection("workers").document(wid).get()
+                return seen[wid]
 
             def worker_hr(wid):
-                snap = _db().collection("tenants").document(tid).collection("workers").document(wid).get()
+                snap = worker_snap(wid)
                 return (snap.to_dict() or {}).get("hrId") if snap.exists else None
 
             def signed_lookup(wid):
-                # what a file delete is checked against (files.signed_file): the worker and its signings
+                # what a file delete is checked against (files.signed_file): the worker and its signings, the three
+                # reads at once (the worker's record from the HR check when it made one)
+                from concurrent.futures import ThreadPoolExecutor
                 from google.cloud.firestore_v1.base_query import FieldFilter
                 t_ref = _db().collection("tenants").document(tid)
-                snap = t_ref.collection("workers").document(wid).get()
-                reqs = [dict(d.to_dict(), _id=d.id) for d in t_ref.collection("signRequests")
-                        .where(filter=FieldFilter("workerId", "==", wid)).stream()]
-                reqs += [dict(d.to_dict(), _id=d.id) for d in _db().collection("transferRequests")
-                         .where(filter=FieldFilter("toTenant", "==", tid))
-                         .where(filter=FieldFilter("newWorkerId", "==", wid)).stream()]
+                signings = t_ref.collection("signRequests").where(filter=FieldFilter("workerId", "==", wid))
+                moves = (_db().collection("transferRequests").where(filter=FieldFilter("toTenant", "==", tid))
+                         .where(filter=FieldFilter("newWorkerId", "==", wid)))
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    got = [pool.submit(lambda q=q: [dict(d.to_dict(), _id=d.id) for d in q.stream()]) for q in (signings, moves)]
+                    snap = worker_snap(wid)
+                    reqs = got[0].result() + got[1].result()
                 return (snap.to_dict() if snap.exists else None), reqs
 
             def keep(path, worker, requests):
@@ -263,8 +301,8 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
         if body.get("action") == "deleteTenant" and caller["role"] == "superadmin" and body.get("tenantId"):
             return _json(_delete_tenant(caller, body, started))
         return _json(core.run_action(_db(), caller, body, _revoke))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("users_admin")
 
 
 # cpu=1, concurrency=20 (perf review C10): the punch page's parallel calls (load, myMonth) share one warm
@@ -281,8 +319,8 @@ def punch(req: https_fn.Request) -> https_fn.Response:
         return _json({"ok": True, "warm": True})
     try:
         return _json(portal.punch_action(_db(), body))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("punch")
 
 
 # Left at the default (perf review C10): its scan uploads (up to 12 pages of 4 MB sent at once, a 15 MB visa) and its
@@ -300,8 +338,8 @@ def supplier(req: https_fn.Request) -> https_fn.Response:
     try:
         # storage.bucket is passed uncalled: Storage is reached only by a delete
         return _json(portal.supplier_action(_db(), caller, _body(req), storage.bucket))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("supplier")
 
 
 # cpu=1, concurrency=20 (perf review C10): a review's bursts share one instance; nothing shared per request. 512 MB
@@ -320,15 +358,15 @@ def hours(req: https_fn.Request) -> https_fn.Response:
     caller["rights"] = core.caller_rights(decoded)
     try:
         return _json(hours_mod.hours_action(_db(), caller, _body(req), storage.bucket))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("hours")
 
 
 def _anthropic_post(url, payload, headers, read=ai.READ_TIMEOUT):
     """One request to Anthropic: ai.CONNECT_TIMEOUT to connect, `read` seconds for the answer (ai.read_timeout of
     the action); a missing answer is raised as ai.AnswerTimeout, never tried again."""
     try:
-        resp = requests.post(url, json=payload, headers=headers, timeout=(ai.CONNECT_TIMEOUT, read))
+        resp = ai.session().post(url, json=payload, headers=headers, timeout=(ai.CONNECT_TIMEOUT, read))
     except requests.exceptions.ReadTimeout as e:
         raise ai.AnswerTimeout(str(e)) from e
     return resp.status_code, resp.text, {"retry-after": resp.headers.get("retry-after")}
@@ -379,8 +417,8 @@ def ai_read(req: https_fn.Request) -> https_fn.Response:
         if meta.get("tries"):
             result["_meta"] = meta
         return _json(result)
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("ai_read")
 
 
 def _owm_get(url, params):
@@ -411,8 +449,8 @@ def weather(req: https_fn.Request) -> https_fn.Response:
         caller = {"tenantId": tid or None}
     try:
         return _json(weather_mod.weather_action(_db(), body, caller, (OPENWEATHER_API_KEY.value or "").strip(), _owm_get))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("weather")
 
 
 # Admin → Archive (archive_admin.py; documents plan N5): the super-admin alone. A file or a zip is answered raw (its own
@@ -426,7 +464,7 @@ def archive(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": "POST only"}, 405)
     body = _body(req)
     if body.get("ping") is True:
-        _db()
+        _warm()
         return _json({"ok": True, "warm": True})
     decoded = _verified(req)
     if not decoded:
@@ -439,5 +477,5 @@ def archive(req: https_fn.Request) -> https_fn.Response:
             return https_fn.Response(out["raw"], status=200, headers=out["headers"])
         status = out.pop("status", None)
         return _json(out, status or (400 if out.get("error") else 200))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("archive")
