@@ -92,24 +92,6 @@
         ]
       },
       {
-        "source": "/supplier",
-        "headers": [
-          {
-            "key": "Cache-Control",
-            "value": "no-cache, must-revalidate"
-          }
-        ]
-      },
-      {
-        "source": "/client",
-        "headers": [
-          {
-            "key": "Cache-Control",
-            "value": "no-cache, must-revalidate"
-          }
-        ]
-      },
-      {
         "source": "/",
         "headers": [
           {
@@ -155,6 +137,18 @@
         ]
       }
     ],
+    "redirects": [
+      {
+        "source": "/supplier",
+        "destination": "/schedule-manager.html",
+        "type": 302
+      },
+      {
+        "source": "/client",
+        "destination": "/schedule-manager.html",
+        "type": 302
+      }
+    ],
     "rewrites": [
       {
         "source": "/",
@@ -163,14 +157,6 @@
       {
         "source": "/punch",
         "destination": "/worker-punch.html"
-      },
-      {
-        "source": "/supplier",
-        "destination": "/supplier-portal.html"
-      },
-      {
-        "source": "/client",
-        "destination": "/client-portal.html"
       },
       {
         "source": "/next",

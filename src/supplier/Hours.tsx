@@ -21,7 +21,7 @@ import { Label } from '@/components/ui/label';
 import { Combobox } from '@/components/ui/combobox';
 import { DatePicker, MonthPicker, monthLabel, monthsBack } from '@/components/ui/date-picker';
 import { DataTable, type DataColumn } from '@/components/ui/data-table';
-import { SENT_KEY, queryClient, supplierCall, useSentBatch, useSentHours, useSupplierData, type HoursBatch, type SupplierData, type SWorker } from './api';
+import { SENT_KEY, queryClient, supplierCall, useSentBatch, useSentHours, useSupplierData, workerById, type HoursBatch, type SupplierData, type SWorker } from './api';
 import { payRows, summaryRows, workerMonthShifts, type PayRow } from './money';
 import { parseTimesheetFile, timesheetRowIsFor } from './timesheet';
 import { getUi, setUi, useUi } from './store';
@@ -274,7 +274,7 @@ const batchTitle = (b: HoursBatch, name: string) => tr('{0} · {1} shift(s): {2}
 function SentHours({ d }: { d: SupplierData }) {
   const q = useSentHours();
   const [open, setOpen] = React.useState<HoursBatch | null>(null);
-  const nameOf = (id?: string) => d.workers.find(w => w.id === id)?.name || '';
+  const nameOf = (id?: string) => workerById(d.workers, id)?.name || '';
   const list: HoursBatch[] = q.data || [];
   return (
     <Section label={tr('Sent for approval')} count={q.data ? list.length : undefined}>

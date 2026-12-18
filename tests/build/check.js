@@ -160,6 +160,12 @@ function walk(dir, base = '') {
   if (!globRe('/**/*.js').test('/assets/a-12345678.js') || globRe('/*.js').test('/assets/a-12345678.js') || !globRe('/*.js').test('/payroll.js'))
     errs.push('tests/build/check.js: the glob check itself is wrong');
   if (cc(rule('/*.js')) !== 'no-cache, must-revalidate') errs.push('firebase.json: the root scripts (/*.js: payroll.js, firestore-backend.js) must stay no-cache, must-revalidate');
+  // /supplier and /client (docs/portals.md): a Hosting redirect to the manager app, no page served to only send on
+  for (const src of ['/supplier', '/client']) {
+    const r = (fb.hosting.redirects || []).find(x => x.source === src);
+    if (!r || r.destination !== '/schedule-manager.html') errs.push(`firebase.json: ${src} must redirect to /schedule-manager.html`);
+    if ((fb.hosting.rewrites || []).some(x => x.source === src)) errs.push(`firebase.json: ${src} is redirected, not rewritten to a page`);
+  }
   const sw = fs.readFileSync(path.join(ROOT, 'service-worker.js'), 'utf8');
   if (!/const ASSETS = 'schedule-mgr-assets'/.test(sw) || !/\^\\\/assets\\\//.test(sw)) errs.push('service-worker.js: the hashed /assets/ files are not served from their own cache (ASSETS)');
   console.log(`${old.length} files of the old pages, ${built.length} files in dist/, ${errs.length} problems`);

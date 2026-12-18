@@ -46,7 +46,7 @@ import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { FieldRow, Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
-import { clientName, lastEntryFor, refreshData, supplierCall, useSupplierData, type SWorker } from './api';
+import { clientName, dropWorkers, lastEntryFor, patchWorker, refreshData, settleLimited, supplierCall, useSupplierData, type SWorker } from './api';
 import { plateRate } from './money';
 
 async function deleteNow(id: string): Promise<boolean> {
@@ -92,10 +92,11 @@ export function Workers() {
     undoDelete(
       ids.length === 1 && one ? tr('{name} deleted', { name: one.name }) : tr('{n} workers deleted', { n: ids.length }),
       async () => {
-        let ok = 0;
-        for (const id of ids) if (await deleteNow(id)) ok++;
-        if (ok) toast.success(tr('Removed'));
-        await refreshData();
+        // the deletes side by side, at most 5 at once; then one update of the list: the deleted out of the cache,
+        // a failed one (its toast shown) back in the list as it was
+        const res = await settleLimited(ids, 5, deleteNow);
+        const done = ids.filter((_, i) => { const r = res[i]; return r.status === 'fulfilled' && r.value; });
+        if (done.length) { toast.success(tr('Removed')); dropWorkers(done); }
         hide(ids, false);
       },
       () => hide(ids, false),
@@ -353,7 +354,10 @@ function WorkerForm({ worker, scan, again: back, onRescan, onDone }: { worker: S
       if (sc && sc.visa && id) await saveVisa(id, [fields.docGiven, fields.docSurname].filter(Boolean).join(' '), sc.visa);
       // the scan with what was saved, for the scanner's training (as a manager's scan)
       if (sc && id) sendTraining(id, saved);
-      await refreshData();
+      // the reply's worker (as loadSchedule gives it) patched into the list; a scanned visa adds a document (the
+      // bell's expiry) the reply does not carry, so then both loads are read again
+      const sw = r.worker as SWorker | undefined;
+      if (sw && sw.id && !(sc && sc.visa)) patchWorker(sw); else await refreshData();
       onDone();
     } catch (e) { toast.error(tr('Failed: {0}', { 0: (e as Error).message })); }
     finally { setBusy(false); }

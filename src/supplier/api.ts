@@ -139,10 +139,60 @@ export function useSentBatch(batchId: string | null) {
   });
 }
 
-/** The worker's last punch (IN = on site now). */
-export function lastEntryFor(punches: SPunch[], workerId: string): SPunch | null {
-  let best: SPunch | null = null;
-  for (const e of punches) if (e.workerId === workerId && (!best || new Date(e.ts).getTime() > new Date(best.ts).getTime())) best = e;
-  return best;
+// ── After a write: the cache patched with what the server returned, without reading both loads again ──
+/** A worker saved (supplierAddWorker / supplierUpdateWorker reply the worker as loadSchedule gives it): put in its place, or added. */
+export function patchWorker(w: SWorker) {
+  queryClient.setQueryData<SupplierData>(DATA_KEY, d => {
+    if (!d) return d;
+    const i = d.workers.findIndex(x => x.id === w.id);
+    return { ...d, workers: i < 0 ? [...d.workers, w] : d.workers.map((x, j) => (j === i ? w : x)) };
+  });
 }
-export const clientName = (clients: SClient[], id?: string) => clients.find(c => c.id === id)?.name || '';
+/** Workers deleted: out of the list, and their punches with them (the server no longer sends them). */
+export function dropWorkers(ids: string[]) {
+  const gone = new Set(ids);
+  queryClient.setQueryData<SupplierData>(DATA_KEY, d => d && { ...d, workers: d.workers.filter(w => !gone.has(w.id)), punches: d.punches.filter(e => !gone.has(e.workerId)) });
+}
+
+/** At most `limit` of `run` at once, every item run; the results in the items' order (Promise.allSettled's shape). */
+export async function settleLimited<T, R>(items: T[], limit: number, run: (x: T) => Promise<R>): Promise<PromiseSettledResult<R>[]> {
+  const out: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      try { out[i] = { status: 'fulfilled', value: await run(items[i]) }; } catch (e) { out[i] = { status: 'rejected', reason: e }; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
+}
+
+// ── Lookups made once per load (the data object is new on every load or patch, so a WeakMap never goes stale) ──
+const lastByWorker = new WeakMap<SPunch[], Map<string, { e: SPunch; t: number }>>();
+/** The worker's last punch (IN = on site now): one pass over the punches per load, then a Map lookup. */
+export function lastEntryFor(punches: SPunch[], workerId: string): SPunch | null {
+  let m = lastByWorker.get(punches);
+  if (!m) {
+    m = new Map();
+    for (const e of punches) {
+      const t = new Date(e.ts).getTime(), b = m.get(e.workerId);
+      if (!b || t > b.t) m.set(e.workerId, { e, t });
+    }
+    lastByWorker.set(punches, m);
+  }
+  return m.get(workerId)?.e || null;
+}
+const namesOf = new WeakMap<SClient[], Map<string, string>>();
+export const clientName = (clients: SClient[], id?: string) => {
+  let m = namesOf.get(clients);
+  if (!m) { m = new Map(); for (const c of clients) if (c.id != null && !m.has(c.id)) m.set(c.id, c.name); namesOf.set(clients, m); }
+  return (id != null && m.get(id)) || '';
+};
+const workersById = new WeakMap<SWorker[], Map<string, SWorker>>();
+/** A worker by id (the first with it, as Array.find). */
+export function workerById(workers: SWorker[], id?: string): SWorker | undefined {
+  let m = workersById.get(workers);
+  if (!m) { m = new Map(); for (const w of workers) if (!m.has(w.id)) m.set(w.id, w); workersById.set(workers, m); }
+  return id == null ? undefined : m.get(id);
+}
