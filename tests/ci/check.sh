@@ -72,7 +72,9 @@ image functions/requirements.lock            true
 image functions-auth/requirements.lock       true
 image tests/auth/builder_golden.json         true
 image scripts/builder_selfcheck.py           true
-image functions-auth/portal.py               false
+image functions-auth/portal.py               true
+image functions-auth/ai_prompts.json         true
+image services/docx2pdf/convert.py          false
 image firestore.rules                        false
 image tests/auth/test_core.py                false
 image src/manager/Today.tsx                  false

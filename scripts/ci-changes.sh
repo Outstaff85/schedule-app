@@ -7,7 +7,8 @@
 #           only for train), the node mirrors of its code (phone parity, passport zone sex rule) and the browser
 #           phone-parity check
 #   fnimage — functions/ built on the Cloud Functions image (tests.yml's functions-image): only what that build or its
-#           check reads — functions/, the two locks, the builders' golden hashes and their self-check
+#           checks read — functions/, functions-auth/ (its lock installed and its main imported in a clean venv), the
+#           builders' golden hashes and their self-check
 # A path it does not know, the workflows, the CI's own scripts and the tests' own shared files: everything (never a test
 # skipped by doubt). Only words, no test: docs/, *.md, archive/, .claude/ (but the scan-train skill's scripts are under
 # scripts/). tests/ci/check.sh checks this mapping.
@@ -43,7 +44,7 @@ while IFS= read -r f; do
   esac
   # what the Cloud Functions image's build and its check read (functions-image)
   case "$f" in
-    functions/*|functions-auth/requirements*|tests/auth/builder_golden.json|scripts/builder_selfcheck.py) fnimage=true ;;
+    functions/*|functions-auth/*|tests/auth/builder_golden.json|scripts/builder_selfcheck.py) fnimage=true ;;
   esac
   # the CI itself (the workflows, its scripts, the PC's runner, its own check) and the shared config: everything
   case "$f" in
