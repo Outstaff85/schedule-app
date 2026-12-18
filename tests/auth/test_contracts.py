@@ -168,6 +168,8 @@ class Blob:
         self._staged = {}
 
     def download_as_bytes(self):
+        if self.path not in self.store:  # as GCS: a download of an object that is not there raises NotFound
+            raise NotFound("404 " + self.path)
         return self.store[self.path]
 
     def upload_from_string(self, data, content_type=None, if_generation_match=None):
@@ -196,8 +198,14 @@ class Forbidden(Exception):
     pass
 
 
-class NotFound(Exception):
-    pass
+try:
+    from google.api_core.exceptions import NotFound as _GcsNotFound
+except Exception:  # pragma: no cover - the functions' packages always have it
+    _GcsNotFound = Exception
+
+
+class NotFound(_GcsNotFound):
+    """What GCS raises for an object that is not there (google.api_core's NotFound, a 404 ClientError)."""
 
 
 class Bucket:
