@@ -920,3 +920,22 @@ def test_signed_on_reads_only_the_moves_into_the_firm():
     assert contracts.signed_on(db, "t2", "tp1") is True
     assert contracts.signed_on(db, "t2", "tp9") is False  # another firm's move on a template of that id is not this firm's
     assert all(s[1] == (("toTenant", "==", "t2"),) for s in _moves_reads(db))
+
+
+def test_the_pages_one_mine_call_answers_the_documents_and_another_firms_request():
+    """C27: the worker's page asks once on open — the sign `mine` (no `transfer` flag) also carries the transfer state,
+    the same summary as the transfer `mine` (transfer.mine_summary); a failed transfer read leaves the key out and
+    still answers the documents."""
+    db, bucket = _setup()
+    one = lambda: signing.run_worker(db, bucket, {"action": "mine", "token": "tok-avi"}, build101, finder=finder(db))
+    assert one() == {"ok": True, "request": None, "transfer": None}
+    signing.run(db, bucket, ADMIN2, {"action": "transferAsk", "docNumber": "1234-5678-2"}, build101)
+    got = one()
+    assert got["request"] is None and got["transfer"] == w(db, bucket, {"action": "mine"})["transfer"]
+    assert got["transfer"]["firm"] == "New Firm" and got["transfer"]["status"] == "asked"
+    old = transfer.current
+    try:
+        transfer.current = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
+        assert one() == {"ok": True, "request": None}
+    finally:
+        transfer.current = old

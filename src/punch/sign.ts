@@ -6,7 +6,7 @@
 // again, from what the server froze at the signature: it keeps one copy of each, and the state read afterwards says what
 // happened (`retry`: a call that failed with nothing recorded on the server, such as a timeout).
 import { storedLanguage } from '@/lib/i18n';
-import { getState, set, wpToken, type SignReq } from './core';
+import { getState, set, wpToken, type SignReq, type TransferReq } from './core';
 
 export const SIGN_FN_URL = 'https://europe-west3-schedule-odinson.cloudfunctions.net/sign_documents';
 
@@ -17,13 +17,18 @@ export async function signFn<T = Record<string, unknown>>(body: Record<string, u
   return json as T;
 }
 
-/** Reads whether documents wait for this worker's signature (or were signed). Never throws. */
+/** Reads, in one call, whether documents wait for this worker's signature (or were signed) and whether another firm
+ *  asks for the worker (the answer's `transfer`; a server that did not read it leaves the page's as it was). A
+ *  signing whose PDFs are not built yet is built, each once. Never throws. */
 export async function loadSignState(): Promise<void> {
   if (!wpToken() || !navigator.onLine) return;
   try {
-    const j = await signFn<{ request: SignReq | null }>({ action: 'mine' });
-    set({ signReq: j.request });
-    if (j.request?.status === 'signing' && builtFor !== j.request.id) await buildSigned();
+    const j = await signFn<{ request: SignReq | null; transfer?: TransferReq | null }>({ action: 'mine' });
+    set(j.transfer !== undefined ? { signReq: j.request, transfer: j.transfer } : { signReq: j.request });
+    const builds: Promise<void>[] = [];
+    if (j.request?.status === 'signing' && builtFor !== j.request.id) builds.push(buildSigned());
+    if (j.transfer?.status === 'signing' && movedFor !== j.transfer.id) builds.push(buildTransfer());
+    await Promise.all(builds);
   } catch { /* kept as it was */ }
 }
 
@@ -62,11 +67,12 @@ export function openPdf(b64: string, name: string): void {
 
 // ── Another firm asks to take the worker's details (D6, functions/transfer.py) ──
 const tr_ = (body: Record<string, unknown>) => signFn({ ...body, transfer: true });
-/** Reads whether another firm asks for this worker. Never throws. */
+/** Reads whether another firm asks for this worker (again after its build; the page's open reads it with the
+ *  documents, loadSignState). Never throws. */
 export async function loadTransferState(): Promise<void> {
   if (!wpToken() || !navigator.onLine) return;
   try {
-    const j = await tr_({ action: 'mine' }) as { transfer: import('./core').TransferReq | null };
+    const j = await tr_({ action: 'mine' }) as { transfer: TransferReq | null };
     set({ transfer: j.transfer });
     if (j.transfer?.status === 'signing' && movedFor !== j.transfer.id) await buildTransfer();
   } catch { /* kept */ }

@@ -2687,7 +2687,7 @@ let fsSeen = 0;
   const stuckRoute = async r => {
     const b = JSON.parse(r.request().postData() || '{}');
     const answer = o => r.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify(o)});
-    if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action);
+    if (['build', 'withdraw', 'mine', 'list'].includes(b.action)) stuckCalls.push(b.action + (b.transfer ? '-transfer' : ''));
     if (b.action === 'build') return answer({error: STUCK});
     if (b.action === 'withdraw') return answer({ok: true});
     if (b.action === 'mine') return answer({ok: true, request: {id: 'r-stuck', status: 'signing', templateName: 'Hourly contract', buildError: STUCK}});
@@ -2707,6 +2707,8 @@ let fsSeen = 0;
   await spg.click('[data-testid="documents-retry"]');
   ok(autoBuilds === 2 && await waitFor(spg, () => !document.querySelector('[data-testid="documents-retry"]')?.disabled, 10000) && stuckCalls.filter(x => x === 'build').length === 4
     && !(await spg.$('[data-testid="documents-signed"]')), "signing: the worker's page built it again once by itself, and Try again builds it again " + JSON.stringify(stuckCalls));
+  // the page's open asks once (the sign `mine` carries another firm's request too — perf review C27), never the transfer `mine` apart
+  ok(!stuckCalls.includes('mine-transfer') && stuckCalls[0] === 'mine', "signing: the worker's page reads its documents and a move's request in one call " + JSON.stringify(stuckCalls));
   await spg.close();
   stuckCalls.length = 0;
   await p.route(/cloudfunctions\.net\/sign_documents$/, stuckRoute);

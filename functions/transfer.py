@@ -522,12 +522,18 @@ def _pdf(db, bucket, req, worker, which, build101, signature=None, strict=False,
     return build101(p, strict=True) if strict else build101(p)
 
 
+def mine_summary(rid, req):
+    """What the worker's page is told of its open request from another firm (its `mine`; also inside the sign `mine`,
+    signing.run_worker, so the page asks once): None when there is none."""
+    return {"id": rid, "firm": req.get("toName"), "status": req.get("status"), "buildError": signing.build_error(req), "stuck": signing.stuck(req)} if rid else None
+
+
 def run_worker(db, bucket, tenant, wid, worker, body, build101, server_time=None):
     """The worker's own page: mine / view / sign / build / decline for a request of another firm."""
     action = str(body.get("action") or "")
     rid, req = current(db, tenant, wid, bucket)
     if action == "mine":
-        return {"ok": True, "transfer": {"id": rid, "firm": req.get("toName"), "status": req.get("status"), "buildError": signing.build_error(req), "stuck": signing.stuck(req)} if rid else None}
+        return {"ok": True, "transfer": mine_summary(rid, req)}
     if not rid:
         return {"error": signing.E_NO_REQUEST}
     ref = db.collection("transferRequests").document(rid)

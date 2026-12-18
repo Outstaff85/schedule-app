@@ -37,6 +37,7 @@ import datetime
 import hashlib
 import io
 import json
+import logging
 import re
 import time
 import uuid
@@ -50,6 +51,8 @@ import builders
 import contracts
 from moves import move, create
 import seal as seal_mod
+
+_log = logging.getLogger(__name__)
 
 PAY_MARKS = contracts.PAY_MARKS
 MANAGER_ROLES = ("superadmin", "tenant_admin", "staff", "hr")
@@ -715,10 +718,17 @@ def run_worker(db, bucket, body, build101, server_time=None, finder=None):
     rid, req = _current(db, tenant, wid)
     action = str(body.get("action") or "")
     if action == "mine":
-        if not rid:
-            return {"ok": True, "request": None}
-        s = _summary(rid, req)
-        return {"ok": True, "request": {k: s.get(k) for k in ("id", "status", "templateName", "signDate", "dateFixed", "signedAt", "signedAtIso", "buildError", "stuck")}}
+        # the page's one call on open (C27): this firm's documents to sign and another firm's request for the worker
+        out = {"ok": True, "request": None}
+        if rid:
+            s = _summary(rid, req)
+            out["request"] = {k: s.get(k) for k in ("id", "status", "templateName", "signDate", "dateFixed", "signedAt", "signedAtIso", "buildError", "stuck")}
+        try:
+            import transfer
+            out["transfer"] = transfer.mine_summary(*transfer.current(db, tenant, wid, bucket))
+        except Exception:  # the move's state not read: the page keeps what it had (no `transfer` key), the documents still answered
+            _log.exception("sign_documents mine: the transfer state was not read")
+        return out
     if not rid:
         return {"error": E_NO_REQUEST}
     return _documents(db, bucket, tenant, rid, req, worker, body, build101, server_time)
