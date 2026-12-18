@@ -599,6 +599,15 @@ def test_the_sample_shows_the_firms_real_seal_or_made_up_ones():
     bucket.store["tenants/t1/firmSeal/stamp-1.png"] = stamp
     real = widths()
     assert 200 in real and 200 not in made_up  # the firm's own stamp (200 px wide)
+    # only the stamp uploaded: no made-up firm's signature beside it (owner, 2026-12-18) — the stamp and the worker's signature
+    assert len(real) == 2
+    # both uploaded: the two real ones, nothing made up
+    bucket.store["tenants/t1/firmSeal/signature-1.png"] = sig
+    db.collection("tenants").document("t1").collection("firmSeal").document("current").set(
+        {"stamp": {"path": "tenants/t1/firmSeal/stamp-1.png"}, "signature": {"path": "tenants/t1/firmSeal/signature-1.png"}})
+    both = widths()
+    assert len(both) == 3 and 200 in both and not set(both) & (set(made_up) - set(real))
+    real = both
     # a login with the right firmSign sees the real one; a login without it (staff, HR) only the made-up ones
     assert widths(dict(STAFF, rt=["firmSign"])) == real
     assert widths(STAFF) == made_up and widths({"uid": "u5", "role": "hr", "tenantId": "t1", "rt": ["workers"]}) == made_up

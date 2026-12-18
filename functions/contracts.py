@@ -614,8 +614,10 @@ def seal_every_page(d):
 
 
 def sample_seal(db, bucket, tenant, every_page, real_ok=True):
-    """The seal of a sample: the firm's real signature and stamp when uploaded, else made-up ones — the admin sees the placement.
-    real_ok False (a caller that may not handle them: seal.may_firm_sign) → always the made-up ones."""
+    """The seal of a sample: the firm's real pictures when it has uploaded either one — only those, a missing one drawn as
+    nothing, as a real contract draws it (owner, 2026-12-18: no made-up signature beside a real stamp) — else the made-up
+    ones, so the admin sees the placement. real_ok False (a caller that may not handle them: seal.may_firm_sign) → always
+    the made-up ones."""
     import seal as seal_mod
     real = {}
     if real_ok:
@@ -623,8 +625,9 @@ def sample_seal(db, bucket, tenant, every_page, real_ok=True):
             real = seal_mod.load(db, bucket, tenant)
         except Exception:
             real = {}
-    return {"signature": real.get("signature") or sample_company_signature(), "stamp": real.get("stamp") or sample_stamp(),
-            "every_page": bool(every_page)}
+    if real.get("signature") or real.get("stamp"):
+        return {"signature": real.get("signature"), "stamp": real.get("stamp"), "every_page": bool(every_page)}
+    return {"signature": sample_company_signature(), "stamp": sample_stamp(), "every_page": bool(every_page)}
 
 
 # ---- the function's actions (Admin → Contract templates) ---------------------
