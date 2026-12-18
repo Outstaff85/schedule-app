@@ -10,13 +10,16 @@ templates and the signing (contracts.py, signing.py) and the worker's documents 
 """
 import datetime
 import json
+import logging
 import pathlib
 import threading
+import uuid
 
 import firebase_admin
 from firebase_admin import auth as fb_auth
 from firebase_functions import https_fn, options
 from firebase_functions.params import SecretParam
+from werkzeug.exceptions import RequestEntityTooLarge
 
 import builders
 from builders import build_form101 as build_form101_pdf
@@ -162,6 +165,76 @@ DOCTYPE_MODES = ("off", "shadow", "mixed")
 
 def _json(obj, status=200):
     return https_fn.Response(json.dumps(obj, default=str), status=status, mimetype="application/json")
+
+
+_log = logging.getLogger(__name__)
+# A failure the caller cannot fix (a bug, Storage or Firestore not answering): the caller is told only this and the
+# error's id, never the exception's own text (it may name paths, buckets or other firms' ids); the id is in the log
+# beside the traceback. A ValueError of contract_templates / sign_documents is an expected refusal: its own text, 400.
+E_SERVER = "Server error — try again. If it happens again, give this error id: {}"
+
+
+def _server_error(where):
+    """The 500 answer for the exception being handled (called inside `except`): logged with its traceback under a new
+    short id, answered {"error": E_SERVER with the id, "errorId": id}."""
+    error_id = uuid.uuid4().hex[:12]
+    _log.exception("%s failed (error id %s)", where, error_id)
+    return _json({"error": E_SERVER.format(error_id), "errorId": error_id}, 500)
+
+
+# scan_feedback's largest body a valid call can carry (feedback.py's limits: a full document's six pages of at most
+# 3 MB each, base64, and its reads; ten scan attempts of 1.5 MB; twenty page copies), with room for the other fields.
+# A body over it is refused (413) before it is read, so no oversized body is ever held in memory.
+def _b64_len(n):
+    return (n + 2) // 3 * 4
+
+
+SCAN_MAX_BODY = max(feedback.DOC_MAX_PAGES * _b64_len(feedback.DOC_MAX_PAGE_BYTES) + 2 * feedback.DOC_MAX_READ_BYTES,
+                    feedback.MAX_ATTEMPTS * _b64_len(feedback.MAX_ATTEMPT_BYTES),
+                    feedback.MAX_EXAMPLES * 2 * _b64_len(feedback.MAX_IMAGE_BYTES)) + 1_000_000
+E_BODY_TOO_BIG = "The request is too large"
+
+# scan_feedback's bodies in memory at once on one instance (512 MiB, concurrency 20): each call reserves BODY_FACTOR × its
+# Content-Length (SCAN_MAX_BODY for a body sent without one) — the body, its parsed JSON and the decoded JPEGs are about
+# three copies — from SCAN_MEMORY_BUDGET before it is read, and gives it back when answered (finally). No room: 429 with
+# Retry-After at once, nothing read — about three of the largest full documents at a time, any number of small calls.
+SCAN_MEMORY_BUDGET = 256 * 1024 * 1024
+BODY_FACTOR = 3
+RETRY_AFTER_S = 5
+E_BUSY = "The server is busy — try again in a few seconds"
+_budget_lock = threading.Lock()
+_budget_used = 0
+
+
+def _reserve(n):
+    """True and n bytes taken from SCAN_MEMORY_BUDGET, or False when they are not free (nothing taken)."""
+    global _budget_used
+    with _budget_lock:
+        if _budget_used + n > SCAN_MEMORY_BUDGET:
+            return False
+        _budget_used += n
+        return True
+
+
+def _release(n):
+    global _budget_used
+    with _budget_lock:
+        _budget_used = max(0, _budget_used - n)
+
+
+def _busy():
+    return https_fn.Response(json.dumps({"error": E_BUSY, "retryAfter": RETRY_AFTER_S}), status=429, mimetype="application/json",
+                             headers={"Retry-After": str(RETRY_AFTER_S)})
+
+
+def _body_too_big(req, limit):
+    """A 413 answer when the body's Content-Length is over `limit` bytes, told before it is read. A body sent without
+    one (chunked) is never read past the limit (Flask's max_content_length): cut there, it is no JSON and is taken as
+    an empty call, or the reader raises RequestEntityTooLarge, answered 413 by the caller. None when it may be read."""
+    if req.content_length is not None and req.content_length > limit:
+        return _json({"error": E_BODY_TOO_BIG}, 413)
+    req.max_content_length = limit
+    return None
 
 
 def collects_documents(db, tenant_id):
@@ -406,6 +479,12 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
     Firebase Storage training/ (datastore.py)."""
     if req.method != "POST":
         return _json({"error": "POST only"}, 405)
+    too_big = _body_too_big(req, SCAN_MAX_BODY)
+    if too_big:
+        return too_big
+    need = BODY_FACTOR * (req.content_length if req.content_length is not None else SCAN_MAX_BODY)
+    if not _reserve(need):
+        return _busy()
     try:
         payload = req.get_json(silent=True, force=True) or {}
         pong = _ping_response(payload)
@@ -443,7 +522,8 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
             if claims.get("role") != "superadmin":
                 return _json({"error": "Only the super-admin sees the storage used"}, 403)
             import usage
-            return _json(usage.usage(storage.bucket()))
+            # kept in Firestore storageUsage/current for usage.FRESH_S; "refresh": count again now
+            return _json(usage.usage(storage.bucket(), db, refresh=payload.get("refresh") is True))
         if payload.get("action") == "stats":
             if claims.get("role") != "superadmin":
                 return _json({"error": "Only the super-admin sees the scanner's training"}, 403)
@@ -455,8 +535,12 @@ def scan_feedback(req: https_fn.Request) -> https_fn.Response:
         if payload.get("action") == "attemptOutcome":
             return _scan_attempt_outcome(payload, claims, db, storage)
         return _scan_add(payload, claims, db, stats_ref, storage)
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except RequestEntityTooLarge:   # a body sent without its length, over SCAN_MAX_BODY (_body_too_big)
+        return _json({"error": E_BODY_TOO_BIG}, 413)
+    except Exception:
+        return _server_error("scan_feedback")
+    finally:
+        _release(need)
 
 
 def _scan_stats(db, stats_ref):
@@ -501,8 +585,8 @@ def contract_templates(req: https_fn.Request) -> https_fn.Response:
         return _json(contracts.run(firestore.client(), _model_bucket(storage), claims, payload, req.headers.get("Authorization") or ""))
     except ValueError as e:
         return _json({"error": str(e)}, 400)
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("contract_templates")
 
 
 # ===== One signature for Form 101 and the contract (signing.py; docs/contracts.md → Signing) =====
@@ -545,8 +629,8 @@ def sign_documents(req: https_fn.Request) -> https_fn.Response:
         return _json(signing.run(db, bucket, claims, payload, build101, firestore.SERVER_TIMESTAMP))
     except ValueError as e:
         return _json({"error": str(e)}, 400)
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("sign_documents")
 
 
 # ===== The worker's documents built on request (workerdocs.py; docs/workers.md → Download data) =====
@@ -580,5 +664,5 @@ def worker_docs(req: https_fn.Request) -> https_fn.Response:
         if out.get("error"):
             return _json({"error": out["error"]}, out.get("status") or 400)
         return https_fn.Response(out["pdf"], status=200, headers=workerdocs.headers(out))
-    except Exception as e:
-        return _json({"error": str(e)}, 500)
+    except Exception:
+        return _server_error("worker_docs")

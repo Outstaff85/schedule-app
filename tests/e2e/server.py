@@ -78,7 +78,7 @@ def worker_docs(request):
 
 # Anthropic stand-in for aiFindField: finds the city (ישוב), nothing else.
 CALLS = []
-def _fake_anthropic(url, payload, headers):
+def _fake_anthropic(url, payload, headers, *_):  # *_: the read timeout ai_read passes
     text = payload['messages'][0]['content'][0].get('text', '')
     v = ''
     if 'Find ONLY these fields' in text:

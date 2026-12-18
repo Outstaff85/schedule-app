@@ -14,8 +14,9 @@ import { getPunchLog, savePunchLog } from '../data/punches';
 import { renderSuppliersPage } from './workers';
 import { render } from './render';
 import { showToast } from '../toast';
-import { mayWriteWorkers } from '../logic/access';
+import { isOwnOnlyHr, mayWriteWorkers } from '../logic/access';
 import { island } from '../bridge';
+import { withoutHiddenWorkers } from './clients';
 Object.defineProperties(window, {
   "openAddSupplier": {get: () => openAddSupplier, configurable: true},
   "openEditSupplier": {get: () => openEditSupplier, configurable: true},
@@ -48,8 +49,10 @@ export function commitSupplier(id?: any, fields?: any){
   closeModal('supplierOverlay'); renderSuppliersPage(); autoSave();
 }
 // A supplier's Undo time is up: removed and taken off every worker; saved.
-// Refused, as a client's delete, when this login may not write the workers it changes.
-export function deleteSuppliersNow(ids?: any){
+// Refused, as a client's delete, when this login may not write the workers it changes,
+// and for an own-only HR while the firm's other workers are on it (withoutHiddenWorkers) — made after that server
+// check (a promise, as deleteClientsNow); every other login's at once, in this call.
+export function deleteSuppliersNow(ids?: any): void | Promise<void>{
   const blocked=ids.filter((sid?: any)=>workers.some((w?: any)=>w.supplierId===sid||(w.supplierRates&&w.supplierRates[sid])) && !mayWriteWorkers(false));
   if(blocked.length){
     const sp=suppliers.find((x?: any)=>x.id===blocked[0]);
@@ -57,6 +60,17 @@ export function deleteSuppliersNow(ids?: any){
     ids=ids.filter((sid?: any)=>!blocked.includes(sid));
     if(!ids.length){ renderSuppliersPage(); render(); return; }
   }
+  if(!isOwnOnlyHr()){ removeSuppliers(ids); return; }
+  const asked=ids.length;
+  return withoutHiddenWorkers('supplier', ids, id=>(suppliers.find((x?: any)=>x.id===id)||{}).name||tr('Supplier')).then(ok=>{
+    ok=ok.filter(sid=>suppliers.some((x?: any)=>x.id===sid));
+    if(!ok.length){ renderSuppliersPage(); render(); return; }
+    if(ok.length<asked) renderSuppliersPage();
+    removeSuppliers(ok);
+  });
+}
+// The delete itself (synchronous): the suppliers removed and taken off every worker; saved.
+function removeSuppliers(ids: string[]){
   const one=ids.length===1?suppliers.find((s?: any)=>s.id===ids[0]):null;
   ids.forEach((sid?: any)=>{
     suppliers=suppliers.filter((x?: any)=>x.id!==sid);

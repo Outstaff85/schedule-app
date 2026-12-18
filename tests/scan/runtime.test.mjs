@@ -270,7 +270,7 @@ await run('a GPU that fails falls to the pool, noted as GPU, its one thread stop
   assert.equal(workers.filter(w => w.sent[0].ort === 'ort130').length, 1, 'one GPU thread tried');
   assert.ok(workers.filter(w => w.sent[0].ort === 'ort130').every(w => w.dead));
   let cpu = 0;
-  policy = (w, m) => (m.type === 'load' ? (m.ort === 'ort130' || (m.live === 'lite.onnx' && !m.cap && ++cpu <= 3) ? { error: 'WebGPU adapter not found' } : loadOk(w, m)) : undefined);
+  policy = (w, m) => (m.type === 'load' ? (m.ort === 'ort130' || (m.live === 'lite.onnx' && !m.cap && ++cpu <= 1) ? { error: 'WebGPU adapter not found' } : loadOk(w, m)) : undefined);
   const { eng } = newEngines(SU.siteSurface());
   await eng.ensureSession();
   assert.equal(eng.engineWay, 'bg-cpu');
@@ -1164,7 +1164,8 @@ function oneAtATime(line) {
   }
 }
 const LITE1 = ['load lite.onnx', 'up lite.onnx'];
-const LITE3 = ['load lite.onnx', 'load lite.onnx', 'load lite.onnx', 'up lite.onnx', 'up lite.onnx', 'up lite.onnx'];
+// the pool's first live thread alone, then the other two together (they take its model and runtime from the cache)
+const LITE3 = ['load lite.onnx', 'up lite.onnx', 'load lite.onnx', 'load lite.onnx', 'up lite.onnx', 'up lite.onnx'];
 
 await run('the pool (no GPU, or a weak phone): three CPU threads of the light model on the plain build, nothing on the GPU, then the capture thread; the pool ready before it is up', async () => {
   await flush(10);  // the earlier checks' last answers
@@ -1192,6 +1193,42 @@ await run('the pool (no GPU, or a weak phone): three CPU threads of the light mo
   assert.equal(SU.ortModuleUrl(SU.labSurface(), 'ort', false), '/scan-lab/ort/ort.wasm.min.mjs');
   assert.equal(SU.ortModuleUrl(SU.siteSurface(), 'ort', true), '/scan/ort/ort.all.min.mjs');
   for (const [dir, f] of [['src/scan/engine/worker.ts', "m.want !== 'wasm'"], ['src/scan/engine/engines.ts', "want !== 'wasm'"]]) assert.ok(read(dir).includes(f), dir + ' chooses the build by the backend asked');
+});
+
+await run('the pool\'s first live thread loads alone, the others only once it is up (no download of the same files in every thread at once); its failure fails the pool and the others are never asked', async () => {
+  await flush(10);
+  workers.length = 0; timeline.length = 0;
+  const held = [];
+  policy = (w, m) => (m.type === 'load' ? (held.push([w, m]), undefined) : undefined);  // the loads answered by hand
+  const { eng } = newEngines(SU.siteSurface(), { gpu: false });
+  const pool = eng.poolEngine(3, null, null);
+  let done = null;
+  const p = pool.load('lite.onnx', null, 'wasm').then(ep => { done = ep; });
+  await flush(10);
+  assert.equal(held.length, 1, 'one load sent while the first thread loads');
+  assert.equal(held[0][1].face, true, 'the first one holds the face finder');
+  held[0][0].reply(held[0][1], { ep: 'wasm', layout: null });
+  await flush(10);
+  assert.equal(held.length, 3, 'the other two asked together once the first is up');
+  assert.deepEqual(held.slice(1).map(([, m]) => m.face), [false, false]);
+  assert.equal(done, null, 'the pool waits for them');
+  for (const [w, m] of held.slice(1)) w.reply(m, { ep: 'wasm', layout: null });
+  await p;
+  assert.equal(done, 'wasm');
+  assert.deepEqual(timeline, ['load lite.onnx', 'up lite.onnx', 'load lite.onnx', 'load lite.onnx', 'up lite.onnx', 'up lite.onnx']);
+  pool.stop();
+  // the first thread fails: the pool's load fails with its error, nothing more is sent
+  held.length = 0;
+  const bad = eng.poolEngine(3, null, null);
+  const q = bad.load('lite.onnx', null, 'wasm');
+  await flush(10);
+  assert.equal(held.length, 1);
+  held[0][0].reply(held[0][1], { error: 'out of memory' });
+  await assert.rejects(q, /out of memory/);
+  await flush(10);
+  assert.equal(held.length, 1, 'the other threads never asked');
+  bad.stop();
+  policy = loadOk;
 });
 
 await run('the page way: the plain build for the CPU, the build with the GPU for the GPU', async () => {
@@ -1232,7 +1269,7 @@ await run('a whole open: the light model on one GPU thread, then the readers one
   const w = openOn({ memory: 3 }), up = w.session.prepare(true);
   await flush(20); w.fire(); await up;
   assert.equal(w.eng.engineWay, 'bg-pool');
-  assert.deepEqual(timeline, ['load lite.onnx', 'load lite.onnx', 'up lite.onnx', 'up lite.onnx', ...AFTER]);
+  assert.deepEqual(timeline, ['load lite.onnx', 'up lite.onnx', 'load lite.onnx', 'up lite.onnx', ...AFTER]);
   w.session.stop();
 }));
 
@@ -1397,11 +1434,16 @@ await run('several picks in a row start nothing twice: one accurate model, the l
   assert.equal(eng.engine, null); assert.ok(live);
   policy = holdLite(held);
   const again = eng.ensureSession(); await flush(10);
-  assert.equal(workers.length, stopped + 3, 'the pool: its three threads loading');
+  assert.equal(workers.length, stopped + 3, 'the pool: its three threads started');
+  const poolHeld = () => held.filter(([w]) => workers.indexOf(w) >= stopped).length;
+  assert.equal(poolHeld(), 1, 'the first of them loading alone');
   const later = picker(session);
   const p5 = session.pick([later.file]); await flush(10);
   assert.ok(workers.slice(stopped).every(w => !w.dead), 'the accurate model is up: the pool loads on');
   later.over(); await p5;
+  for (const [w, m] of held.splice(0)) if (!w.dead) w.reply(m, loadOk(w, m));
+  await flush(10);
+  assert.equal(poolHeld(), 2, 'the other two once the first is up');
   for (const [w, m] of held.splice(0)) if (!w.dead) w.reply(m, loadOk(w, m));
   await again;
   assert.equal(eng.engineWay, 'bg-pool');
@@ -1425,7 +1467,7 @@ await run('a pick on the failing paths: the GPU\'s late failure on a stopped way
   assert.ok(eng.stuckWays.has('bg-gpulive'));
   assert.deepEqual(JSON.parse(failStore.getItem('scanWayFails')).map(f => f.way), ['GPU live + CPU capture · bg'], 'noted once');
   assert.ok(said.log.includes('Trying the next way'));
-  assert.equal(countOf(LITE_LOAD), 1 + 1 + 3, 'one stopped, one that failed, the pool: ' + timeline.join(', '));
+  assert.equal(countOf(LITE_LOAD), 1 + 1 + 1, 'one stopped, one that failed, the pool\'s first thread (alone until it is up): ' + timeline.join(', '));
   session.stop();
   // a weak phone's pool loading: the same treatment, every thread of it stopped, and it comes back whole
   workers.length = 0; timeline.length = 0; held.length = 0;
@@ -1433,13 +1475,13 @@ await run('a pick on the failing paths: the GPU\'s late failure on a stopped way
   policy = holdLite(held, () => holding);
   const w = openOn({ memory: 3 }), wp = picker(w.session);
   void w.session.prepare(true); await flush(20);
-  assert.equal(countOf(LITE_LOAD), 2);
+  assert.equal(countOf(LITE_LOAD), 1, 'the pool\'s first thread alone');
   const pw = w.session.pick([wp.file]); await flush(20);
   assert.ok(workers.slice(0, 2).every(t => t.dead), 'both pool threads stopped');
   assert.equal(countOf(SA24_LOAD), 1); assert.equal(w.failStore.getItem('scanWayFails'), null); assert.equal(w.eng.stuckWays.size, 0);
   holding = false;
   wp.over(); await pw; await flush(20);
-  assert.equal(w.eng.engineWay, 'bg-pool'); assert.equal(countOf(LITE_LOAD), 4, timeline.join(', '));
+  assert.equal(w.eng.engineWay, 'bg-pool'); assert.equal(countOf(LITE_LOAD), 3, timeline.join(', '));
   w.session.stop();
   // the adapter still being asked for: nothing to stop, the start stays held
   workers.length = 0; timeline.length = 0; held.length = 0;
@@ -1497,7 +1539,7 @@ await run('a GPU way that hangs while it starts: dropped by the watchdog after 2
   policy = (w, m) => {
     if (m.type !== 'load') return undefined;
     if (m.want === 'webgpu') return undefined;  // the GPU's load never answers
-    return m.live === 'lite.onnx' && ++cpu <= 3 ? { error: 'it broke' } : loadOk(w, m);
+    return m.live === 'lite.onnx' && ++cpu <= 1 ? { error: 'it broke' } : loadOk(w, m);  // the pool's first thread
   };
   const { session, eng, clock, store, fire, failStore, said } = openOn();
   store.setItem('scanGpuPassed:scan-models', JSON.stringify({ 'lite.onnx': PASS }));
@@ -1510,7 +1552,7 @@ await run('a GPU way that hangs while it starts: dropped by the watchdog after 2
   assert.equal(eng.engineWay, 'bg-cpu', 'the next way took over');
   assert.deepEqual(JSON.parse(failStore.getItem('scanWayFails')).map(f => f.kind), ['hang', 'error']);
   assert.deepEqual(eng.gpuPasses(), {}, 'the GPU way\'s check forgotten');
-  assert.ok(workers.filter(w => w.sent[0].want === 'webgpu').every(w => w.dead), 'the GPU threads stopped');
+  assert.ok(workers.filter(w => w.sent[0] && w.sent[0].want === 'webgpu').every(w => w.dead), 'the GPU threads stopped');
   fire(); await ready;
   oneAtATime(timeline.filter(t => !/lite/.test(t)));
   // the one thread of that way holds the light model alone, the accurate one follows on the capture thread
@@ -1736,7 +1778,7 @@ await run('a slow first open: a one-thread CPU way gives the frame after the lig
   await flush(10);
   workers.length = 0; timeline.length = 0;
   let pool = 0;
-  policy = (w, m) => (m.type === 'load' ? (m.ort === 'ort130' || (m.live === 'lite.onnx' && ++pool <= 3) ? { error: 'it broke' } : loadOk(w, m)) : undefined);
+  policy = (w, m) => (m.type === 'load' ? (m.ort === 'ort130' || (m.live === 'lite.onnx' && ++pool <= 1) ? { error: 'it broke' } : loadOk(w, m)) : undefined);
   const { eng, said } = newEngines(SU.siteSurface());
   await eng.ensureSession();
   assert.equal(eng.engineWay, 'bg-cpu');
@@ -1758,7 +1800,7 @@ await run('a slow first open: a one-thread CPU way gives the frame after the lig
   iso.eng.stopAll();
   // one model for both: its one thread holds it
   await flush(10); workers.length = 0; pool = 0;
-  policy = (w, m) => (m.type === 'load' ? (m.ort === 'ort130' || ++pool <= 3 ? { error: 'it broke' } : loadOk(w, m)) : undefined);
+  policy = (w, m) => (m.type === 'load' ? (m.ort === 'ort130' || ++pool <= 1 ? { error: 'it broke' } : loadOk(w, m)) : undefined);
   const one = newEngines(SU.siteSurface());
   one.eng.setSettings({ model: 'sa24_w16.onnx' });
   await one.eng.ensureSession();

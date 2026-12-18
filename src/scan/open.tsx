@@ -50,5 +50,6 @@ export async function openScanner(opts: { initial?: ScannedPage[]; read?: ReadFn
 
 // For the browser tests (like window.ManagerAcc): the contract PDF builder, and the scanner's own hooks
 // (hooks.ts: the engine's pure functions, the kept session, its attempts, pages given with no camera), loaded
-// with its chunk.
-(window as unknown as { ManagerScan: unknown }).ManagerScan = { imagesToPdf, jpegSize, hooks: () => import('./hooks') };
+// with its chunk; sendFeedback: the page examples' send (server.ts — the queue's checks).
+(window as unknown as { ManagerScan: unknown }).ManagerScan = { imagesToPdf, jpegSize, hooks: () => import('./hooks'),
+  sendFeedback: (examples?: unknown[]) => import('./server').then(m => m.sendFeedback(examples as Parameters<typeof m.sendFeedback>[0])) };

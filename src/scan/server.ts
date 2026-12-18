@@ -3,6 +3,7 @@
 // attempts told the worker's id, the scanner's settings and its training figures (Admin → Scanner). Finding and cutting the documents is the phone's (the full-screen scanner, src/scan/ui/ and src/scan/engine/ — docs/scan.md → The scan window).
 import { SCAN_FEEDBACK_FN_URL } from '@/manager/logic/functions';
 import { loadFirestoreBackend } from '@/manager/data/api';
+import { busyRetryMs, feedbackQueue, pump } from './feedback-queue';
 
 async function post(url: string, body: unknown) {
   const idToken = await (await loadFirestoreBackend()).idToken();
@@ -12,7 +13,13 @@ async function post(url: string, body: unknown) {
     body: JSON.stringify(body),
   });
   const json = await resp.json().catch(() => null);
-  if (!resp.ok || !json || !json.ok) throw new Error((json && (json.error || json.reason)) || 'HTTP ' + resp.status);
+  if (!resp.ok || !json || !json.ok) {
+    // the status goes with the error: the page examples' queue drops a batch the server refused (feedback-queue.ts)
+    const e = new Error((json && (json.error || json.reason)) || 'HTTP ' + resp.status) as Error & { status?: number; retryAfter?: number };
+    e.status = resp.status;
+    if (json && typeof json.retryAfter === 'number') e.retryAfter = json.retryAfter; // a 429's wait (Retry-After is not exposed through CORS)
+    throw e;
+  }
   return json;
 }
 
@@ -89,7 +96,15 @@ export type ScanDocument = {
 };
 export async function sendScanDocument(doc: ScanDocument): Promise<void> {
   attemptsSaved(doc.workerId);
-  try { await post(SCAN_FEEDBACK_FN_URL, { action: 'document', sessionId: scanSessionId(), ...doc }); } catch { /* offline or refused: this one is not collected */ }
+  const body = { action: 'document', sessionId: scanSessionId(), ...doc };
+  for (let tryNo = 1; ; tryNo++) {
+    try { await post(SCAN_FEEDBACK_FN_URL, body); return; } catch (e) {
+      // the server busy (429): tried again a few times in the background; offline or refused: this one is not collected
+      const wait = busyRetryMs(e, tryNo);
+      if (wait === null) return;
+      await new Promise(r => setTimeout(r, wait));
+    }
+  }
 }
 
 /** A page's training example (functions/feedback.py): the scan window's pages are cut by the phone
@@ -104,25 +119,14 @@ export type Example = {
   doctypeConfirmed?: true;
   sessionId?: string; workerId?: string; turnBy?: 'face' | 'haiku' | 'model';
 };
-const QUEUE_KEY = 'scanFeedbackQueue', QUEUE_MAX = 60;
-const readQueue = (): Example[] => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
-const writeQueue = (q: Example[]) => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_MAX))); } catch { /* full or private */ } };
-let sending = false;
-
-/** Adds the scan's examples to the phone's queue and sends the queue in the background;
- * what cannot be sent now (no network) waits for the next scan. Never throws. */
+/** Adds the scan's examples to the phone's queue (IndexedDB, feedback-queue.ts) and sends the queue in the background,
+ * 10 at a time (pump): a batch the server refuses (4xx but 401, 408, 429) is dropped; what cannot be sent now (no
+ * network, a server error, not signed in) waits for the next scan. Never throws. */
 export async function sendFeedback(examples: Example[] = []): Promise<void> {
-  if (examples.length) writeQueue([...readQueue(), ...examples]);
-  if (sending) return;
-  sending = true;
-  try {
-    for (let q = readQueue(); q.length; q = readQueue()) {
-      const batch = q.slice(0, 10);
-      await post(SCAN_FEEDBACK_FN_URL, { action: 'add', examples: batch });
-      writeQueue(readQueue().slice(batch.length));
-    }
-  } catch { /* offline or refused: kept for the next time */ }
-  finally { sending = false; }
+  const q = feedbackQueue<Example>();
+  if (examples.length) await q.add(examples);
+  await pump(q, async () => (await loadFirestoreBackend()).idToken(),
+    batch => post(SCAN_FEEDBACK_FN_URL, { action: 'add', examples: batch }));
 }
 
 /** How the scan window uses the document type model (Admin → Scanner's Off / Shadow / Mixed); shadow
@@ -175,10 +179,14 @@ export type StorageUsage = {
   firebase: { bytes: number; files: number; parts: Record<string, { bytes: number; files: number }>; kinds?: Record<string, { bytes: number; files: number }> };
   hf: { bucket: UsagePart; models: UsagePart };
   total: number;
+  /** when the server counted it (ms); a count younger than usage.FRESH_S is served from Firestore */
+  computedAt: number;
+  cached: boolean;
 };
-export async function storageUsage(): Promise<StorageUsage> {
-  const j = await post(SCAN_FEEDBACK_FN_URL, { action: 'usage' });
-  return { firebase: j.firebase, hf: j.hf, total: Number(j.total || 0) };
+/** Admin → Archive → Storage used; `refresh` counts again now instead of the kept count. */
+export async function storageUsage(refresh = false): Promise<StorageUsage> {
+  const j = await post(SCAN_FEEDBACK_FN_URL, refresh ? { action: 'usage', refresh: true } : { action: 'usage' });
+  return { firebase: j.firebase, hf: j.hf, total: Number(j.total || 0), computedAt: Number(j.computedAt || 0), cached: !!j.cached };
 }
 export async function trainingStats(): Promise<TrainingStats | null> {
   try {

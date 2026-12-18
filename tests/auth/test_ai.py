@@ -151,7 +151,7 @@ def test_http_ai_read(monkeypatch):
     _clear()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     sent = []
-    monkeypatch.setattr(main, "_anthropic_post", lambda u, p, h: (sent.append((p, h)), (200, reply('{"type":"passport"}')))[1])
+    monkeypatch.setattr(main, "_anthropic_post", lambda u, p, h, *_: (sent.append((p, h)), (200, reply('{"type":"passport"}')))[1])
     assert _call(main.ai_read, {"ping": True})[1]["warm"]
     assert _call(main.ai_read, {"action": "aiReadDoc", "image": "I"})[0] == 401
     sup = _id_token("u-s", {"role": "supplier", "tenantId": "t", "supplierId": "s"})

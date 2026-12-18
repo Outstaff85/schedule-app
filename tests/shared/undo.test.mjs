@@ -4,7 +4,8 @@
 //  - a second delete commits the first one;
 //  - the page hidden (visibilitychange → hidden) commits the delete waiting; visible again does nothing;
 //  - pagehide commits it, listened to with capture (so before the store's keepPendingOnDevice);
-//  - finishUndo('commit') (sign-out, a firm switch) commits it; nothing when no snack is shown.
+//  - finishUndo('commit') (sign-out, a firm switch) commits it; nothing when no snack is shown;
+//  - finishUndo returns the commit's promise (capped at 10 s), which the sign-out and firm switches await.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,6 +76,24 @@ try {
   check("finishUndo('commit') (sign-out, firm switch) → commit", log.join() === 'commit f');
   finishUndo('commit'); doc.visibilityState = 'hidden'; doc.dispatchEvent(new Event('visibilitychange'));
   check('no snack → nothing', log.length === 1);
+
+  // a commit's promise (an own-workers HR's client / supplier delete, after its server check) is handed back by
+  // finishUndo, so a sign-out or firm switch awaits it before its save; a failed one still ends the wait
+  let finishCommit; log.length = 0;
+  undoDelete('g', () => new Promise(r => { finishCommit = () => { log.push('commit g'); r(); }; }), () => log.push('restore g'));
+  let waited = false; const w = finishUndo('commit').then(() => { waited = true; });
+  await Promise.resolve(); await Promise.resolve();
+  check('finishUndo waits for the commit\'s promise', !waited && log.length === 0);
+  finishCommit(); await w;
+  check('…and ends once it has', waited && log.join() === 'commit g');
+  undoDelete('h', () => Promise.reject(new Error('x')), () => {});
+  check('a failed commit ends the wait too', await finishUndo('commit').then(() => true, () => false));
+  undoDelete('i', () => new Promise(() => {}), () => {});
+  const hung = finishUndo('commit'); let over = false; hung.then(() => { over = true; });
+  tick(10000); await Promise.resolve(); await Promise.resolve();
+  check('a commit that never answers holds the wait 10 s at most', over);
+  check('a plain commit: finishUndo resolves', (undoDelete('j', () => {}, () => {}), await finishUndo('commit').then(() => true)));
+  check('no snack: finishUndo resolves', await finishUndo('commit').then(() => true));
 } finally {
   fs.rmSync(TMP, { recursive: true, force: true });
 }
@@ -84,6 +103,7 @@ const wiring = fs.readFileSync(path.join(ROOT, 'src/manager/page/wiring.ts'), 'u
 for (const fn of ['logout', 'switchToTenant', 'backToFirmsList']) {
   const body = wiring.slice(wiring.search(new RegExp(`function ${fn}\\(`)));
   check(`${fn} commits the waiting delete first`, /^[^]*?\{\s*(?:[^\n]*\n){0,3}?[^\n]*finishUndo\('commit'\)/.test(body.slice(0, 400)));
+  check(`${fn} awaits it before its save`, /await finishUndo\('commit'\)/.test(body.slice(0, 400)));
 }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

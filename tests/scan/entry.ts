@@ -3,5 +3,5 @@ export { readPages, visaLike, noZone, visaFound } from '../../src/scan-process/r
 export { workerFields } from '../../src/scan-process/worker';
 export { isValidIsraeliId, normDate, normDigits } from '../../src/scan-process/ids';
 export { pickName, mrzNames } from '../../src/scan-process/names';
-export { readers } from '../../src/scan-process/ai';
+export { readers, timedCall, AI_ABORT_MS, AI_TIMEOUT_ERROR } from '../../src/scan-process/ai';
 export { mergeVisa, passKey, visaDateIso, visaWorkerFields } from '../../src/scan-process/visa';

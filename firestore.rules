@@ -265,12 +265,18 @@ service cloud.firestore {
 
     // Telemetry: any signed-in caller may append, only a superadmin may read.
     // The super-admin reads them and may wipe them (Admin → Reset).
+    // A row sent again under its own id (kept on the device at a page's
+    // close, sent by the next open — src/manager/data/telemetry.ts) may
+    // change only its `when` (the time of the writing): nothing is written
+    // twice and nobody changes what a row says.
     match /errors/{id} {
       allow create: if signedIn();
+      allow update: if signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['when']);
       allow read, delete: if isSuper();
     }
     match /timings/{id} {
       allow create: if signedIn();
+      allow update: if signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['when']);
       allow read, delete: if isSuper();
     }
   }

@@ -525,6 +525,27 @@ let fsSeen = 0;
   await p.click('#scheduleRoot [data-testid="sched-day"][data-date] >> nth=1');
   sch.editor = await waitFor(p, () => !!document.querySelector('[data-testid="shift-window"]') && /09:00/.test(document.getElementById('shiftFrom').value), 3000);
   await p.keyboard.press('Escape'); await waitFor(p, () => !document.querySelector('[data-testid="shift-window"]'), 3000);
+  // Another day's window shows its own shift from its very first frame: the fields never hold the previous edit's
+  // values (09:00–17:00) for a frame. Every change of the time fields' value attribute is recorded with its old value
+  // from before the window opens, so a stale first frame shows up as a change from 09:00 / 17:00.
+  await p.evaluate(() => {
+    const seen = window.__shiftFirst = {first: null, changes: []};
+    const mo = new MutationObserver(recs => {
+      for (const r of recs) {
+        if (r.type === 'attributes' && (r.target.id === 'shiftFrom' || r.target.id === 'shiftTo')) seen.changes.push(r.target.id + ':' + r.oldValue + '>' + r.target.getAttribute('value'));
+      }
+      const f = document.getElementById('shiftFrom'), t = document.getElementById('shiftTo');
+      if (!seen.first && f && t) seen.first = f.getAttribute('value') + '-' + t.getAttribute('value');
+    });
+    mo.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['value'], attributeOldValue: true});
+    window.__shiftFirstStop = () => mo.disconnect();
+  });
+  await p.click('#scheduleRoot [data-testid="sched-day"][data-date] >> nth=2');
+  sch.second = await waitFor(p, () => !!document.querySelector('[data-testid="shift-window"]') && document.getElementById('shiftFrom').value === '22:00' && document.getElementById('shiftTo').value === '06:00', 3000);
+  sch.firstFrame = await p.evaluate(() => { window.__shiftFirstStop(); return window.__shiftFirst; });
+  await p.keyboard.press('Escape'); await waitFor(p, () => !document.querySelector('[data-testid="shift-window"]'), 3000);
+  ok(sch.second && sch.firstFrame.first === '22:00-06:00' && !sch.firstFrame.changes.some(c => /^shift(From|To):(09:00|17:00)>/.test(c)),
+    'schedule: the shift window of another day shows that day\'s shift from its first frame, never the previous edit\'s ' + JSON.stringify(sch.firstFrame));
   await p.click(schedPlate, {position: {x: 30, y: 14}});
   sch.closedNow = await waitFor(p, () => document.querySelectorAll('#scheduleRoot [data-testid="sched-day"]').length === 0, 3000);
   ok(/shift/.test(sch.sum) && sch.days && sch.editor && sch.closedNow && /–/.test(sch.week) && !sch.old && sch.noCrumb, 'schedule: a plate per worker, a tap opens its 7 days, a day opens the shift window ' + JSON.stringify(sch));
@@ -3669,6 +3690,65 @@ let fsSeen = 0;
   });
   ok(!nums.diffs.length && nums.checked > 30 && nums.all && nums.all.rows >= 2 && nums.all.payable >= 1 && nums.all.billable >= 1,
     'accounting numbers: the React tab and its exports equal the old tab\'s code on the e2e data (' + nums.checked + ' figures) ' + JSON.stringify(nums));
+  // The PDF exports that load first (Export salary → PDF: the period; the worker card's Export hours → PDF: the month)
+  // open their window on the tap itself, since a pop-up blocker lets nothing open after the load: window.open has run
+  // by the time click() returns, the window says "Preparing…" while the period's load is held, then holds the report;
+  // a period that did not load closes the window and writes nothing.
+  {
+    const pdf = {};
+    await p.evaluate(async () => {
+      window.__opens = 0; const realOpen = window.open; window.__realOpen = realOpen;
+      window.open = function (...a) { window.__opens++; return realOpen.apply(window, a); };
+      window.__keepEnsure = ManagerBridge.ensurePeriod; window.__held = null;
+      ManagerBridge.ensurePeriod = per => new Promise(res => { window.__held = () => window.__keepEnsure(per).then(res); });
+      switchTab('accounting'); setAccTab('salary');
+      await T.until(() => document.querySelector('#accountingRoot [data-testid=sal-export]'), 5000);
+      document.querySelector('#accountingRoot [data-testid=sal-export]').click();
+      await T.until(() => document.querySelector('[data-testid=sal-export-pdf]'), 3000);
+    });
+    let popP = p.waitForEvent('popup', {timeout: 10000}).catch(() => null);
+    pdf.sync = await p.evaluate(() => { document.querySelector('[data-testid=sal-export-pdf]').click(); return {opens: window.__opens, held: !!window.__held}; });
+    let pop = await popP; pdf.popup = !!pop;
+    if (pop) {
+      await pop.evaluate(() => { window.print = () => {}; }).catch(() => {});
+      pdf.before = await pop.evaluate(() => document.body.innerText).catch(e => 'err ' + e);
+      await p.evaluate(() => { window.__held(); });
+      await pop.waitForSelector('table tfoot', {timeout: 10000}).catch(() => {});
+      pdf.after = await pop.evaluate(() => ({h2: (document.querySelector('h2') || {}).textContent || '', foot: !!document.querySelector('table tfoot')})).catch(e => ({err: String(e)}));
+      await pop.close().catch(() => {});
+    }
+    // a period that did not load: the window opened on the tap closes again
+    await p.evaluate(async () => {
+      ManagerBridge.ensurePeriod = () => Promise.resolve(false);
+      document.querySelector('#accountingRoot [data-testid=sal-export]').click();
+      await T.until(() => document.querySelector('[data-testid=sal-export-pdf]'), 3000);
+    });
+    popP = p.waitForEvent('popup', {timeout: 10000}).catch(() => null);
+    await p.evaluate(() => document.querySelector('[data-testid=sal-export-pdf]').click());
+    pop = await popP;
+    if (pop) { await pop.waitForEvent('close', {timeout: 5000}).catch(() => {}); pdf.failClosed = pop.isClosed(); if (!pdf.failClosed) await pop.close().catch(() => {}); }
+    // the worker card's Export hours → PDF: the same, the window opened before the month's punches are read
+    await p.evaluate(async () => {
+      ManagerBridge.ensurePeriod = window.__keepEnsure; window.__opens = 0;
+      ManagerBridge.openHoursExport('w1');
+      await T.until(() => document.querySelector('[data-testid=hours-export-pdf]'), 5000);
+    });
+    popP = p.waitForEvent('popup', {timeout: 10000}).catch(() => null);
+    pdf.hoursSync = await p.evaluate(() => { document.querySelector('[data-testid=hours-export-pdf]').click(); return window.__opens; });
+    pop = await popP; pdf.hoursPopup = !!pop;
+    if (pop) {
+      await pop.evaluate(() => { window.print = () => {}; }).catch(() => {});
+      await pop.waitForSelector('table tfoot', {timeout: 10000}).catch(() => {});
+      pdf.hours = await pop.evaluate(() => ({h2: (document.querySelector('h2') || {}).textContent || '', head: [...document.querySelectorAll('thead th')].length})).catch(e => ({err: String(e)}));
+      await pop.close().catch(() => {});
+    }
+    Object.assign(pdf, await p.evaluate(() => { window.open = window.__realOpen; return {w1: workers.find(w => w.id === 'w1').name, prep: tr('Preparing…'), sal: tr('Salary — {period}', {period: ''}).trim()}; }));
+    ok(pdf.sync.opens === 1 && pdf.sync.held && pdf.popup && (pdf.before || '').includes(pdf.prep) && ((pdf.after || {}).h2 || '').startsWith(pdf.sal) && (pdf.after || {}).foot
+      && pdf.failClosed === true,
+      'accounting: Export salary → PDF opens its window on the tap ("Preparing…" while the period loads), writes the report into it, and closes it when the period did not load ' + JSON.stringify(pdf));
+    ok(pdf.hoursSync === 1 && pdf.hoursPopup && (pdf.hours || {}).head === 4 && ((pdf.hours || {}).h2 || '').startsWith(pdf.w1),
+      'worker card: Export hours → PDF opens its window on the tap and writes the month\'s hours into it ' + JSON.stringify(pdf));
+  }
   // Workers search: by ID / passport number (dashes ignored) and by client.
   const srch = await p.evaluate(async () => {
     const avi = workers.find(w => w.id === 'w1'), keep = avi.docId; avi.docId = '12345678-2';
@@ -4723,7 +4803,8 @@ let fsSeen = 0;
   ok(await waitFor(p, () => document.querySelectorAll('#adminRoot [data-testid="payable-row"]').length === 2, 20000), 'boss: summary rendered');
   const sum = await p.evaluate(() => [...document.querySelectorAll('#adminRoot [data-testid="payable-row"]')].map(r => r.innerText.replace(/\s+/g, ' ')).join(' | '));
   ok(/Firm Two Hours \(this week\): 2\.0h ₪200/.test(sum), 'summary: Firm Two pays 2h × its own client rate 100 = ₪200 ' + sum);
-  ok(await p.evaluate(() => clients.length === 2 && clients[0].id === 'c1'), 'summary: the loaded firm\'s clients are back');
+  const cBack = await p.evaluate(() => clients.map(c => c.id));
+  ok(cBack.length === 2 && cBack[0] === 'c1', 'summary: the loaded firm\'s clients are back ' + JSON.stringify(cBack));
   // From another firm, as a super-admin (owner, 2026-10-26): the worker is picked from a list — the other firms' workers
   // with an ID / passport, a search on top (name or ID), five in view at a time — and fills the number sent.
   await fetch(FN_URL + '/transferSetup', {method: 'POST'});
@@ -4917,6 +4998,30 @@ let fsSeen = 0;
     for (let i = 0; i < 40; i++) items.push({type:'timing', kind:'appOpen', totalMs:1000 + i, tenantId:'tenant-one', user:'boss', role:'superadmin', details:{}});
     await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'logBatch', items})});
   });
+  // Telemetry kept on the device at a close and sent again at the next open (docs/app-core.md → Telemetry;
+  // writeTelemetry in src/lib/firestore-backend.ts): an item's id is its document id, its own time is kept as `at`
+  // and `when` is the time of the writing; the same ids sent twice (the second batch with a new item beside them)
+  // are written once; a resend that would change what a row says is refused by the rules — the batch then goes one
+  // item at a time, so the others still land, and the reply is an error (the app keeps the items to send again)
+  const tre = await p.evaluate(async () => {
+    const at = new Date(Date.now() - 1000).toISOString(), tag = 'e2e-resend-' + Date.now().toString(36);
+    const it = k => ({id: tag + '-' + k, at, type:'error', page:'x', role:'manager', message: tag + ' ' + k, source:'e2e'});
+    const send = async items => await (await fetch(API_URL, {method:'POST', body: JSON.stringify({action:'logBatch', items})})).json();
+    const first = (await send([it('a')])).ok, second = (await send([it('a'), it('b')])).ok;
+    // straight to the backend (the dispatcher would log its refusal as a console warning, and so an error row)
+    const b = await window.__fsBackendLoad;
+    const changed = await b.handleAction('logBatch', {action:'logBatch', items: [Object.assign(it('a'), {message: tag + ' changed'}), it('c')]}, {})
+      .then(r => r || {}, e => ({error: String((e && (e.code || e.message)) || e)}));
+    const rows = ((await (await fetch(API_URL + '?action=loadErrors' + gsAuthQuery())).json()).rows || []).filter(r => String(r.message).startsWith(tag));
+    return {first, second, changedOk: !!changed.ok, changedErr: String(changed.error || ''),
+      msgs: rows.map(r => r.message).sort().join(','), ids: rows.map(r => r.id).sort().join(','),
+      at: rows.every(r => r.at === at), when: rows.every(r => r.when && r.when !== at && r.when > at), tag};
+  });
+  ok(tre.first === true && tre.second === true && tre.msgs === [tre.tag + ' a', tre.tag + ' b', tre.tag + ' c'].join(',')
+    && tre.ids === [tre.tag + '-a', tre.tag + '-b', tre.tag + '-c'].join(',') && tre.at && tre.when,
+    'telemetry: the item\'s id is the row\'s id, its own time `at`, `when` the writing\'s time; a resent batch writes each id once ' + JSON.stringify(tre));
+  ok(!tre.changedOk && /permission|insufficient/i.test(tre.changedErr),
+    'telemetry: a resend that changes a row is refused and answered as an error, the batch\'s other items written one by one ' + JSON.stringify(tre));
   for (const [w, h] of [[1280, 800], [390, 800]]) {
     await p.setViewportSize({width:w, height:h});
     await p.evaluate(() => { switchTab('admin'); switchAdminPane('errors'); });
@@ -4960,6 +5065,24 @@ let fsSeen = 0;
   });
   console.log('PERIOD', JSON.stringify(per));
   ok(per.opts === 14 && per.cur >= 20 && per.past === 0 && per.shownPeriod !== '30d' && per.epast === 0 && per.enow >= 40 && per.kinds >= 1 && per.plateShadow === 'none' && /median/.test(per.copied), 'errors/timings: period picker loads one period at a time; Copy all; the kinds plate casts no shadow ' + JSON.stringify(per));
+  // The kept rows (src/manager/logic/logcache.ts): one stored period per kind, without stack / role; reopening a held
+  // period reads only the rows since its newest (`since`), Refresh the whole period; the snapshot keeps the same array.
+  const kept = await p.evaluate(async () => {
+    const urls = [], keep = window.fetch;
+    window.fetch = (u, ...a) => { if (typeof u === 'string' && /action=load(Errors|Timings)/.test(u)) urls.push(u); return keep(u, ...a); };
+    try {
+      const loaded = kind => { const l = ManagerBridge.admin().logs; return !!l && l.kind === kind && l.period === '30d' && Array.isArray(l.rows); };
+      switchAdminPane('timings'); await T.until(() => loaded('timings') && urls.length >= 1, 8000);
+      const a = ManagerBridge.admin().logs.rows, b = ManagerBridge.admin().logs.rows;
+      const n = urls.length; await ManagerBridge.reloadLog('timings');
+      const stored = JSON.parse(localStorage.getItem('adminCache_log_errors') || 'null');
+      return {incremental: /[?&]since=/.test(urls[0]), refreshFull: urls.length > n && !/[?&]since=/.test(urls[urls.length - 1]), sameRows: a === b,
+        keys: Object.keys(localStorage).filter(k => /^adminCache_(errors|timings|log_)/.test(k)).sort(),
+        storedPeriod: stored && stored.period, slim: !!stored && stored.rows.length >= 40 && stored.rows.every(r => r.id && !('stack' in r) && !('role' in r))};
+    } finally { window.fetch = keep; }
+  });
+  ok(kept.incremental && kept.refreshFull && kept.sameRows && kept.keys.join() === 'adminCache_log_errors,adminCache_log_timings' && kept.storedPeriod === '30d' && kept.slim,
+    'errors/timings: one stored period per kind, without stack and role; a held period is read since its newest row, Refresh reads it all ' + JSON.stringify(kept));
   // Reset (Timings / Errors): behind the Alert Dialog; every error and measurement is deleted, the panes show none.
   await p.evaluate(() => switchAdminPane('timings'));
   await waitFor(p, () => { const l = ManagerBridge.admin().logs; return !!l && l.kind === 'timings' && Array.isArray(l.rows) && !!document.querySelector('#adminRoot [data-testid="timings"] [data-testid="log-reset"]'); }, 8000);
@@ -5164,6 +5287,16 @@ let fsSeen = 0;
   await waitFor(p, () => /Sent for review/i.test(document.querySelector('[data-testid="sent-hours"]').innerText), 10000);
   const s_sh = await p.evaluate(() => document.querySelector('[data-testid="sent-hours"]').innerText);
   ok(bad.outlined && bad.sent === 0 && s_sh.includes('Avi Cohen · 1 shift(s): ' + today) && /Sent for review/i.test(s_sh) && !(await p.$('[data-send-row]')), 'supplier: a row without times is outlined, nothing sent; hours sent for approval are listed as pending ' + JSON.stringify({bad, s_sh}));
+  // The list holds summaries without rows; a tap on a batch reads its rows (supplierGetHours) into a window.
+  {
+    const listNoRows = supReplies.filter(x => x.action === 'supplierListHours').every(x => !/"entries"|"rows"|"inTime"/.test(x.text));
+    await p.click('[data-testid="sent-hours"] .og-plate b');
+    const shown = await waitFor(p, () => /09:00 – 13:00/.test((document.querySelector('[data-testid="sent-batch"]') || {}).innerText || ''), 10000);
+    const got = supReplies.some(x => x.action === 'supplierGetHours' && /"09:00"/.test(x.text));
+    ok(listNoRows && shown && got, 'supplier: the sent list has no rows; a tap opens the batch and only then reads its shifts ' + JSON.stringify({listNoRows, shown, got}));
+    await p.keyboard.press('Escape');
+    await waitFor(p, () => !document.querySelector('[data-testid="sent-batch"]'), 5000);
+  }
   // The date of a row is picked with the Date Picker (a calendar in a popover).
   await p.click('[data-testid="send-hours"] button:has-text("Add shift")');
   await p.click('[data-send-row] [data-slot="date-picker"]');
@@ -5489,6 +5622,34 @@ let fsSeen = 0;
   ok(cp.workers.includes('Avi Cohen') && acts.join() === 'Approve this day,Dispute this day,Propose a fix' && hoursReplies.length >= 1 && !/₪|Agency|hourlyRate|billRate|gpsAccuracy|"dist"|tok-|supplier|docUrl|docFileId|sigFileId|scanPages|\/form101\/|\/signature\/|0501/i.test(cp.text + hoursReplies.join('')),
     'client: only hours of its workers, per-day approve / dispute / fix under ⋮ — no money, supplier, GPS, files or tokens ' + JSON.stringify({workers: cp.workers, acts, replies: hoursReplies.length}));
   ok(cp.inApp && cp.workersLoaded === 0 && cp.tabs === 'Hours' && /Site B/.test(cp.text) && cp.plate, 'client: in the manager app with one tab, Hours (its client named on top), no firm data, days as plates ' + JSON.stringify({inApp: cp.inApp, w: cp.workersLoaded, tabs: cp.tabs, plate: cp.plate}));
+  // A quick month switch: an older month's answer that comes while the newer month still loads neither ends its
+  // loading (an empty screen) nor shows its data — only the latest load applies (HoursReview.tsx, reload()).
+  {
+    const cur = await p.evaluate(() => document.querySelector('[data-testid="hours-review"]').dataset.month);
+    const back = n => { const [y, m] = cur.split('-').map(Number), d = new Date(y, m - 1 - n, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+    const m1 = back(1), m2 = back(2), delays = {[m1]: 1200, [m2]: 4000};
+    const slowLoad = async r => { let b = {}; try { b = JSON.parse(r.request().postData() || '{}'); } catch (e) {}
+      if (b.action === 'load' && delays[b.month]) await sleep(delays[b.month]);
+      return r.fallback().catch(() => {}); };
+    await p.route(/cloudfunctions\.net\/hours$/, slowLoad);
+    const prev = '[data-testid="hours-review"] button[aria-label="Previous month"]';
+    const hrvState = () => p.evaluate(() => { const h = document.querySelector('[data-testid="hours-review"]');
+      return {month: h.dataset.month, ready: h.dataset.ready, loading: /Loading…/.test(h.innerText), avi: !!document.querySelector('[data-day-key^="w1|"]')}; });
+    await p.click(prev); await p.click(prev);
+    await sleep(2400); // the first month's answer is in, the second's still delayed
+    const mid = await hrvState();
+    await p.evaluate(m => { window.__hrvWant = m; }, m2);
+    ok(await waitFor(p, () => { const h = document.querySelector('[data-testid="hours-review"]'); return h.dataset.month === window.__hrvWant && h.dataset.ready === '1'; }, 15000), 'hours review: the second month loads after a quick switch');
+    const end = await hrvState();
+    await p.unroute(/cloudfunctions\.net\/hours$/, slowLoad);
+    ok(mid.month === m2 && mid.ready === '0' && mid.loading && !mid.avi && end.month === m2 && end.ready === '1' && !end.avi,
+      'hours review: a quick month switch keeps loading the newer month — the older month\'s answer neither empties the screen nor shows ' + JSON.stringify({mid, end, m2}));
+    const next = '[data-testid="hours-review"] button[aria-label="Next month"]';
+    await p.click(next); await p.click(next);
+    await p.evaluate(m => { window.__hrvWant = m; }, cur);
+    ok(await waitFor(p, () => { const h = document.querySelector('[data-testid="hours-review"]'); return h.dataset.month === window.__hrvWant && h.dataset.ready === '1' && !!document.querySelector('[data-day-key^="w1|"]'); }, 15000),
+      'hours review: back on this month, its days are shown again');
+  }
   // Select mode: Select shows the tick boxes, a tap ticks a day, the glass bar approves the ticked days.
   await p.click('[data-testid="hours-review"] button:has-text("Select")');
   await p.click(dayOf(avi) + ' .og-plate b');
@@ -5971,6 +6132,22 @@ let fsSeen = 0;
   hang.state = await p.evaluate(() => document.getElementById('bigPunchBtn').dataset.state);
   ok(hang.result && hang.inFlight.q.length === 1 && /^out:/.test(hang.inFlight.q[0]) && !hang.inFlight.badge && hang.notSent && hang.flushed && hang.stored && hang.state === 'in',
     'punch: a punch whose request hangs is queued before the reply; reloaded, the page sends it and it is stored ' + JSON.stringify(hang));
+  // A full storage (the punch log and the queue can't be written): the punch is still sent and stored, the page says
+  // so, and the log kept in memory turns the button to Punch out (src/punch/core.ts: savePunchLog / saveQueue never throw).
+  await p.clock.fastForward(4200); // the double-tap guard
+  await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'in' && !document.getElementById('bigPunchBtn').disabled, 10000);
+  const qf = {n0: (await srv('/punches')).n};
+  await p.evaluate(() => { const set = Storage.prototype.setItem; window.__qfSet = set;
+    Storage.prototype.setItem = function (k, v) { if (k === 'punchLog' || k === 'punchQueue') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; });
+  try {
+    const fbb = await (await p.$('#bigPunchBtn')).boundingBox();
+    await p.mouse.move(fbb.x + fbb.width / 2, fbb.y + fbb.height / 2); await p.mouse.down(); await sleep(1300); await p.mouse.up();
+    qf.result = await waitFor(p, () => /Punched in at/.test(document.getElementById('punchResult').textContent), 5000);
+    qf.stored = !!(await untilSrv('/punches', a => a.n >= qf.n0 + 1));
+    qf.out = await waitFor(p, () => document.getElementById('bigPunchBtn').dataset.state === 'out', 5000);
+    qf.noBadge = await waitFor(p, () => !document.getElementById('offlineBadge'), 5000);
+  } finally { await p.evaluate(() => { Storage.prototype.setItem = window.__qfSet; }); }
+  ok(qf.result && qf.stored && qf.out && qf.noBadge, 'punch: with a full storage a punch is still sent and stored, and the button follows ' + JSON.stringify(qf));
   // A site without a geofence: the punch carries no distance — not a stale one from an earlier GPS reading of the same visit
   // (the cached site with its geofence reads the GPS first, then the fresh load has the site without coordinates).
   punchTweak = j => { (j.clients || []).forEach(c => { c.lat = null; c.lng = null; }); };

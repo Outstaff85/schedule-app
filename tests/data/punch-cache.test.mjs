@@ -5,7 +5,9 @@
 //    is the same; a save updates the memory copy (no parse after it); a change written to localStorage by anyone
 //    else (another tab, a test, a purge) is parsed again; another firm's key is its own log;
 //  - a full localStorage keeps the list in memory only (as before);
-//  - the punch page's copy (src/punch/core.ts) does the same for its own 'punchLog';
+//  - the punch page's copy (src/punch/core.ts) does the same for its own 'punchLog'; its writes keep about two
+//    months (trimPunchLog: older punches go unless still queued, or a worker's latest), never store the link's token,
+//    and never throw — a full storage keeps the log in memory for the visit;
 //  - readAll keeps the items' order, runs at most `limit` at a time, runs them together (not one after
 //    another) and rejects when one rejects.
 import assert from 'node:assert/strict';
@@ -124,6 +126,44 @@ await run("the punch page's copy parses its 'punchLog' once and again only when 
   assert.equal(parses, 2);
   ls.removeItem('punchLog');
   assert.deepEqual(M.punchGet(), []);
+});
+
+await run("the punch page's log keeps about two months: older punches go unless queued, or a worker's latest", () => {
+  const now = Date.parse('2026-12-17T12:00:00.000Z'), ago = d => new Date(now - d * 864e5).toISOString();
+  const e = (id, w, d) => ({ id, workerId: w, type: 'in', ts: ago(d), time: '10:00' });
+  ls.setItem('punchQueue', JSON.stringify([e('q-old', 'w1', 90)]));
+  try {
+    const log = [e('old', 'w1', 70), e('q-old', 'w1', 90), e('edge', 'w1', 61), e('new', 'w1', 1), e('only', 'w2', 200), e('w2-older', 'w2', 300),
+      { id: 'bad-ts', workerId: 'w3', type: 'in', ts: 'not a date' }, e('w3-new', 'w3', 2)];
+    const kept = M.trimPunchLog(log, now).map(x => x.id);
+    assert.deepEqual(kept, ['q-old', 'edge', 'new', 'only', 'bad-ts', 'w3-new']);
+    assert.equal(M.PUNCH_LOG_KEEP_MS, 62 * 864e5);
+  } finally { ls.removeItem('punchQueue'); }
+});
+
+await run("the punch page's save trims, never stores the link's token, and never throws on a full storage", () => {
+  const old = { id: 'old', workerId: 'w1', type: 'in', ts: new Date(Date.now() - 100 * 864e5).toISOString(), time: '08:00' };
+  const mid = { id: 'mid', workerId: 'w1', type: 'out', ts: new Date(Date.now() - 99 * 864e5).toISOString(), time: '16:00' };
+  const now1 = { id: 'n1', workerId: 'w1', type: 'in', ts: new Date().toISOString(), time: '09:00', workerToken: 'tok-secret' };
+  M.punchSave([old, mid, now1]);
+  const stored = realParse(ls.getItem('punchLog'));
+  assert.deepEqual(stored.map(x => x.id), ['n1'], 'the punches older than two months are trimmed on a write');
+  assert.ok(!('workerToken' in stored[0]), "the link's token is not stored");
+  parses = 0;
+  assert.deepEqual(M.punchGet().map(x => x.id), ['n1']);
+  assert.equal(parses, 0, 'a save keeps the parsed copy: the next read parses nothing');
+  ls.full = true;
+  const warn = console.warn; console.warn = () => {};  // the expected 'Punch log write failed'
+  try {
+    const n2 = { id: 'n2', workerId: 'w1', type: 'out', ts: new Date().toISOString(), time: '17:00', workerToken: 'tok-secret' };
+    assert.doesNotThrow(() => M.punchSave(M.punchGet().concat([n2])));
+    assert.deepEqual(M.punchGet().map(x => x.id), ['n1', 'n2'], 'a full storage keeps the log in memory for this visit');
+    assert.ok(M.punchGet().every(x => !('workerToken' in x)));
+    assert.deepEqual(realParse(ls.getItem('punchLog')).map(x => x.id), ['n1'], 'the stored copy is left as it was');
+  } finally { ls.full = false; console.warn = warn; }
+  M.punchSave(M.punchGet());
+  assert.deepEqual(realParse(ls.getItem('punchLog')).map(x => x.id), ['n1', 'n2'], 'stored again once there is room');
+  ls.removeItem('punchLog');
 });
 
 await run('readAll keeps the order, runs together, at most `limit` at a time, and rejects on a rejection', async () => {

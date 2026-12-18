@@ -43,6 +43,20 @@
       ]
     },
     {
+      "collectionGroup": "pendingHours",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "supplierId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "uploadedAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "punches",
       "queryScope": "COLLECTION",
       "fields": [

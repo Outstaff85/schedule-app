@@ -689,3 +689,102 @@ def test_the_worker_s_requests_are_read_by_a_query_on_the_worker():
     db.collection("tenants").document("t2").collection("signRequests").document("d").set({"workerId": "w1"})
     assert [x["status"] for x in workerdocs._requests(db, "t1", "w1")] == ["signed", "sent"]
     assert db.streams == [("tenants/t1/signRequests", (("workerId", "==", "w1"),), 2)]
+
+
+class CountingBucket(Bucket):
+    """The in-memory bucket that counts each path's downloads and can fail a path's reads: `fail[path]` is how many
+    reads of it raise `error` before it answers."""
+
+    def __init__(self):
+        super().__init__()
+        self.downloads, self.fail, self.error = {}, {}, None
+
+    def blob(self, path):
+        b, bucket = super().blob(path), self
+        real = b.download_as_bytes
+
+        def download():
+            if bucket.fail.get(path):
+                bucket.fail[path] -= 1
+                raise bucket.error
+            bucket.downloads[path] = bucket.downloads.get(path, 0) + 1
+            return real()
+        b.download_as_bytes = download
+        return b
+
+
+def _sidecar_worker(bucket_cls=CountingBucket):
+    import json
+    side = P + "assets/1-x.json"
+    db, plain = setup(scanPages=[], assetsFileId=side)
+    bucket = bucket_cls()
+    bucket.store.update(plain.store)
+    bucket.store[side] = json.dumps({"scanB64": base64.b64encode(CARD).decode(), "scanMediaType": "image/jpeg",
+                                     "sigPng": "data:image/png;base64," + base64.b64encode(PNG).decode(),
+                                     "extraPages": []}).encode()
+    return db, bucket, side
+
+
+def test_the_old_sidecar_is_downloaded_once_and_counted_once(monkeypatch):
+    """perf review form101-builders-4: the preview's signature and its pages both read the old sidecar — one download,
+    counted once towards the size cap."""
+    db, bucket, side = _sidecar_worker()
+    texts, doc = text(call(db, bucket, OWNER, action="form101"))
+    assert "SIGNED" in texts[0] and doc.page_count == 3
+    assert bucket.downloads[side] == 1
+    # the size cap counts the sidecar once: the call's reader totals its bytes once
+    readers = []
+    real = workerdocs.Reader
+
+    class Spy(real):
+        def __init__(self, *a):
+            super().__init__(*a)
+            readers.append(self)
+    monkeypatch.setattr(workerdocs, "Reader", Spy)
+    call(db, bucket, OWNER, action="form101")
+    assert [r.total for r in readers] == [len(bucket.store[side])]
+    # the reader itself: a second read of a path neither downloads nor counts again; a missing one is dropped once
+    r = workerdocs.Reader(bucket, "t1", "w1")
+    r.read([side, P + "nothing.jpg"])
+    total, dropped, before = r.total, r.dropped, bucket.downloads[side]
+    assert r.read([side, P + "nothing.jpg"]) == {side: bucket.store[side], P + "nothing.jpg": None}
+    assert (r.total, r.dropped, bucket.downloads[side]) == (total, dropped, before) and dropped == 1
+
+
+def test_storage_errors_are_never_silently_missing_pages(monkeypatch):
+    """perf review form101-builders-10: a file Storage answers with a lasting 4xx for (NotFound, Forbidden, BadRequest)
+    is left out and counted in X-Dropped, never retried; a passing error (5xx, 408, 429, the connection) is tried once
+    more — answered then, the PDF is whole; failing again, the call is refused (503)."""
+    from google.api_core.exceptions import BadRequest, Forbidden, NotFound, ServiceUnavailable, TooManyRequests, from_http_status
+    monkeypatch.setattr(workerdocs, "RETRY_PAUSE", 0)
+    front = P + "pages/1-0-id_front.jpg"
+
+    def bucket_of():
+        db, plain = setup()
+        b = CountingBucket()
+        b.store.update(plain.store)
+        return db, b
+
+    # a lasting 4xx (NotFound gone between the check and the download, Forbidden, BadRequest on a bad id): left out,
+    # counted dropped, not retried, the PDF given — even when it would fail again every time
+    for err in (NotFound("gone"), Forbidden("no"), BadRequest("bad id")):
+        db, bucket = bucket_of()
+        bucket.fail[front], bucket.error = 99, err
+        out = call(db, bucket, OWNER, {"scans": True})
+        assert out["pdf"] and out["dropped"] == 1 and workerdocs.headers(out)["X-Dropped"] == "1", err
+        assert bucket.fail[front] == 98, err  # read once, no retry
+    # a passing error: tried again, the page is there
+    for err in (ServiceUnavailable("busy"), TooManyRequests("slow down"), ConnectionError("reset")):
+        db, bucket = bucket_of()
+        bucket.fail[front], bucket.error = 1, err
+        out = call(db, bucket, OWNER, {"scans": True})
+        assert out["pdf"] and out["dropped"] == 0 and bucket.downloads[front] == 1, err
+    # failing twice: refused with a clear error, no PDF with the page missing
+    for err in (ServiceUnavailable("busy"), TooManyRequests("slow down"), from_http_status(408, "late"),
+                ConnectionError("reset"), TimeoutError("timed out")):
+        db, bucket = bucket_of()
+        bucket.fail[front], bucket.error = 2, err
+        assert call(db, bucket, OWNER, {"scans": True}) == {"error": workerdocs.E_STORAGE, "status": 503}
+        db, bucket = bucket_of()
+        bucket.fail[front], bucket.error = 2, err
+        assert call(db, bucket, OWNER, action="form101") == {"error": workerdocs.E_STORAGE, "status": 503}

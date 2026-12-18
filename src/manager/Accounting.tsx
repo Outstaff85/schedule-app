@@ -37,6 +37,7 @@ import {
   type AccAlert, type AccData, type ApprovalDoc, type SalaryEntry,
 } from './accounting-core';
 import { exportAccountant, exportPayable, exportSalary } from './acc-export';
+import { openPrintWindow } from '@/lib/print-window';
 
 export type AccTab = 'salary' | 'billing' | 'approvals' | 'alerts';
 const TABS: [AccTab, string][] = [['salary', 'Salary'], ['billing', 'Billing'], ['approvals', 'Approvals'], ['alerts', 'Alerts']];
@@ -546,10 +547,15 @@ function AccPeriodPicker({ value, onChange, locale, className, ...rest }: { valu
 function ExportWindow({ snap, api, onClose }: { snap: AccountingSnapshot; api: ManagerBridge; onClose: () => void }) {
   const [period, setPeriod] = React.useState(snap.period);
   const run = async (format: 'csv' | 'excel' | 'pdf' | 'accountant') => {
+    // the PDF's window opens on the tap itself (a pop-up blocker lets nothing open after the period's load), "Preparing…" till then
+    const win = format === 'pdf' ? openPrintWindow(tr('Preparing…')) : undefined;
     onClose();
-    await api.ensurePeriod(period);
-    if (format === 'accountant') await exportAccountant(api, period, snap.firmName);
-    else await exportSalary(api, format, period);
+    // a period that did not load (ensurePeriod has said why) writes no file: the window closes
+    if (!await api.ensurePeriod(period)) { win?.close(); return; }
+    try {
+      if (format === 'accountant') await exportAccountant(api, period, snap.firmName);
+      else await exportSalary(api, format, period, null, win);
+    } catch (e) { win?.close(); throw e; } // never a window left on "Preparing…"
   };
   return (
     <Window open onOpenChange={o => { if (!o) onClose(); }} title={tr('Export salary')}>

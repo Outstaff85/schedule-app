@@ -29,6 +29,7 @@ expect tests/e2e/main.test.js                true  true  false
 expect i18n/he.json                          true  true  false
 expect i18n/ru.json                          true  false false
 expect tests/shared/undo.test.mjs           true  false false
+expect tests/i18n/load-race.test.mjs        true  false false
 expect addresses/cities.json                 true  true  false
 expect scripts/addresses/build.py            true  true  false
 expect src/lib/addresses.ts                  true  true  false
@@ -175,6 +176,29 @@ for w in deploy deploy-functions deploy-rules; do
   printf '%s\n' "$top" | grep -qE "^  group: $w(-hosting)?$" || bad "$w.yml: its concurrency group is not its own"
   printf '%s\n' "$top" | grep -qE '^  cancel-in-progress: false$' || bad "$w.yml: a deploy under way may be cancelled"
 done
+
+# ---------- 7. the functions deploy's installs ----------
+# a job limit of its own (GitHub's is 6 h); pip's cache restored before the first install; LibreOffice through the
+# shared script (its apt tries cut), and every install step with its own limit (docs/backend.md → Deploys)
+DF="$ROOT/.github/workflows/deploy-functions.yml"
+awk '/^  deploy:/{f=1} f && /^    steps:/{exit} f' "$DF" | grep -qE '^    timeout-minutes: [0-9]+' || bad "deploy-functions.yml: the job has no timeout-minutes"
+line_of() { grep -nF -- "$1" "$DF" | head -1 | cut -d: -f1; }
+c="$(line_of 'path: ~/.cache/pip')"; v="$(line_of 'python -m venv venv')"
+[ -n "$c" ] && [ -n "$v" ] && [ "$c" -lt "$v" ] || bad "deploy-functions.yml: pip's cache is not restored before the first venv install"
+grep -q 'run: bash scripts/ci-libreoffice.sh' "$DF" || bad "deploy-functions.yml: LibreOffice not installed by scripts/ci-libreoffice.sh"
+grep -q 'apt-get' "$DF" && bad "deploy-functions.yml: an apt-get of its own (no time limit) instead of scripts/ci-libreoffice.sh"
+# each install step (a venv, the Firebase CLI, LibreOffice, the test venv) carries its own timeout-minutes
+for name in 'Build functions venv' 'Build functions-auth venv' 'Firebase CLI' "LibreOffice (the Word templates' test)" 'Test the functions on the emulators'; do
+  awk -v n="      - name: $name" 'index($0, n) == 1 {f=1; next} f && /^      - /{exit} f' "$DF" | grep -qE '^        timeout-minutes: [0-9]+' \
+    || bad "deploy-functions.yml: the step \"$name\" has no timeout-minutes (or is missing)"
+done
+# LibreOffice's step outlasts the script's worst case (3 tries × (update + install) × 8 min); its cache follows the
+# script and the runner's image
+lo="$(awk -v n="      - name: LibreOffice (the Word templates' test)" 'index($0, n) == 1 {f=1; next} f && /^      - /{exit} f' "$DF" | sed -nE 's/^        timeout-minutes: ([0-9]+).*/\1/p')"
+[ -n "$lo" ] && [ "$lo" -gt 48 ] || bad "deploy-functions.yml: LibreOffice's timeout-minutes ($lo) below the script's worst case (48 min)"
+grep -qF "path: ~/lo-debs" "$DF" || bad "deploy-functions.yml: LibreOffice's packages not cached"
+grep -E '^ +key: lo-debs-' "$DF" | grep -qF "hashFiles('scripts/ci-libreoffice.sh')" || bad "deploy-functions.yml: the lo-debs cache key does not follow the script"
+grep -E '^ +key: lo-debs-' "$DF" | grep -qF 'steps.image.outputs.id' || bad "deploy-functions.yml: the lo-debs cache key does not follow the runner's image"
 
 [ "$fail" = 0 ] && echo "CI checks: ok"
 exit "$fail"

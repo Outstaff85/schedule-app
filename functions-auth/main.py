@@ -212,7 +212,9 @@ def users_admin(req: https_fn.Request) -> https_fn.Response:
     decoded = _verified(req)
     if not decoded:
         return _json({"error": E_SESSION}, 401)
-    caller = {"uid": decoded["uid"], "role": decoded.get("role"), "tenantId": decoded.get("tenantId")}
+    # own: an HR login with only its own workers (the token's claim, as firestore.rules hrMine) — core.linked_workers
+    caller = {"uid": decoded["uid"], "role": decoded.get("role"), "tenantId": decoded.get("tenantId"),
+              "own": decoded.get("own") is True}
     if caller["role"] == "superadmin":
         caller["tenantId"] = body.get("asTenantId") or None  # the firm it is viewing
     try:
@@ -322,9 +324,14 @@ def hours(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": str(e)}, 500)
 
 
-def _anthropic_post(url, payload, headers):
-    resp = requests.post(url, json=payload, headers=headers, timeout=90)
-    return resp.status_code, resp.text
+def _anthropic_post(url, payload, headers, read=ai.READ_TIMEOUT):
+    """One request to Anthropic: ai.CONNECT_TIMEOUT to connect, `read` seconds for the answer (ai.read_timeout of
+    the action); a missing answer is raised as ai.AnswerTimeout, never tried again."""
+    try:
+        resp = requests.post(url, json=payload, headers=headers, timeout=(ai.CONNECT_TIMEOUT, read))
+    except requests.exceptions.ReadTimeout as e:
+        raise ai.AnswerTimeout(str(e)) from e
+    return resp.status_code, resp.text, {"retry-after": resp.headers.get("retry-after")}
 
 
 # Pattern: a function that receives parallel AI calls (docs/backend.md →
@@ -364,7 +371,10 @@ def ai_read(req: https_fn.Request) -> https_fn.Response:
         return _json({"error": "Not available for the supplier role"})
     try:
         meta = {}
-        result = ai.run(str(body.get("action") or ""), body, (ANTHROPIC_API_KEY.value or "").strip(), _anthropic_post, meta=meta)
+        action = str(body.get("action") or "")
+        read = ai.read_timeout(action)
+        result = ai.run(action, body, (ANTHROPIC_API_KEY.value or "").strip(),
+                        lambda u, p, h: _anthropic_post(u, p, h, read), meta=meta)
         # How the call went, for the app's Timings pane (ai.run's meta).
         if meta.get("tries"):
             result["_meta"] = meta

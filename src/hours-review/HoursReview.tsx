@@ -52,16 +52,22 @@ let busy = false;
 /** A client's page passes `sign`: the approved month is signed with a finger (the signer's name goes into the PDF). */
 export type SignOpts = { signer: string };
 
+// Each load gets a number; only the latest one applies its data, shows its
+// error and ends the loading, so a quick month switch never lets an older
+// month's answer end the newer month's loading (an empty screen) or show it.
+let loadSeq = 0;
 async function reload() {
-  const key = monthKey(st.month);
+  const key = monthKey(st.month), seq = ++loadSeq;
+  const latest = () => seq === loadSeq && key === monthKey(st.month);
   set({ loading: true });
   try {
     const r = await callRef!({ action: 'load', month: key });
+    if (!latest()) return;
     if (r.error) { toast.error(r.error); return; }
-    if (key === monthKey(st.month)) set({ data: r });
+    set({ data: r });
   } catch {
-    toast.error(tr('Could not load — check the connection and try again.'));
-  } finally { set({ loading: false }); }
+    if (latest()) toast.error(tr('Could not load — check the connection and try again.'));
+  } finally { if (seq === loadSeq) set({ loading: false }); }
 }
 /** Reload the month (after a manager's answer, from outside the screen). */
 export const hoursReviewReload = reload;

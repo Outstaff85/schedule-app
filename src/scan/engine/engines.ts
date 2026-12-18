@@ -516,10 +516,14 @@ export class Engines {
       shared: !!capOf,
       async load(liveName, capName, want) {
         two = !!capName && !!capOf;
-        // the first live thread holds the face finder: a shot before the accurate model is up is cut there
-        const eps = await Promise.all(lives.map((e, i) => e.load(liveName, null, liveEp || want, i === 0)));
+        // the first live thread holds the face finder: a shot before the accurate model is up is cut there. It loads
+        // alone first: on a first open its model file goes into the surface's cache and ONNX Runtime's .wasm into the
+        // HTTP cache, so the other live threads, loaded together after it, take both from there instead of each
+        // downloading the same files at once. Its failure is the pool's, and the others are then never asked.
+        const first = await lives[0].load(liveName, null, liveEp || want, true);
+        await Promise.all(lives.slice(1).map(e => e.load(liveName, null, liveEp || want, false)));
         if (two && !stopped) void ask();  // the accurate model right after the live frame's — not waited for here
-        return eps[0] + (two ? '/wasm' : '');
+        return first + (two ? '/wasm' : '');
       },
       hasCap: () => two && (!capFailed || !!cap()),
       capUp: () => !!cap(),

@@ -6,25 +6,41 @@
 // sign-out (purgeDeviceData) clears them.
 const DB = 'scanner', STORE = 'batches', KEY = 'current', KEEP_MS = 3 * 60 * 1000;
 
-function db(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore(STORE); };
+/** A run of one request in an object store of an IndexedDB database (version 1, the store made on its first open), the
+ *  database closed after it: resolved with the request's result once its transaction commits, rejected when it aborts
+ *  (a quota refused at the commit) or there is no IndexedDB here (a private window, blocked storage). */
+export type IdbRun = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) => Promise<T>;
+/** The one IndexedDB wrapper of the scanner's keeps on the phone: the batches here, the page examples' queue
+ *  (feedback-queue.ts). keyPath: the rows' own key (none: a key given with each put); idb: the factory (the browser's
+ *  by default — the node checks give a stand-in). */
+export function idbStore(name: string, store: string, keyPath?: string, idb?: IDBFactory | null): IdbRun {
+  const factory = (): IDBFactory => {
+    let f = idb;
+    if (f === undefined) { try { f = (globalThis as { indexedDB?: IDBFactory }).indexedDB || null; } catch { f = null; } }
+    if (!f) throw new Error('no IndexedDB');
+    return f;
+  };
+  const db = (): Promise<IDBDatabase> => new Promise((resolve, reject) => {
+    const r = factory().open(name, 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore(store, keyPath ? { keyPath } : undefined); };
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
   });
+  return async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+    const d = await db();
+    try {
+      // settled by the transaction, not the request: a write the quota refuses fails at the commit (abort)
+      return await new Promise<T>((resolve, reject) => {
+        const tx = d.transaction(store, mode), req = fn(tx.objectStore(store));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onabort = () => reject(tx.error || req.error || new Error('IndexedDB transaction aborted'));
+        tx.onerror = () => reject(tx.error || req.error);
+      });
+    } finally { d.close(); }
+  };
 }
 
-async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const d = await db();
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const req = fn(d.transaction(STORE, mode).objectStore(STORE));
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  } finally { d.close(); }
-}
+const run = idbStore(DB, STORE);
 
 /** The batches kept for this owner, or null (none, older than 3 minutes or another owner's — then cleared —,
  * or no storage here). */

@@ -621,6 +621,24 @@ const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'P
     return {leak: workers.some(w => w.id === 'wX'), punch: getPunchLog().some(e => e.workerId === 'wX'), cache: /Leaked/.test(localStorage.getItem('schedMgr_v1_tenant-one') || '')}; });
   ok(purged.length === 0 && hrIn && !left.leak && !left.punch && !left.cache,
     'sign-out: the firm\'s cache (and the old unscoped copy) and punches leave the device; another login starts without the last one\'s cache ' + JSON.stringify({purged, hrIn, left}));
+  // An own-only HR loads only its own workers: a client's or supplier's delete would take the id off those alone and
+  // leave it on the firm's others (Avi, not its own, is on Site A and Agency). The server counts them (linkedWorkers)
+  // and the delete is refused before anything changes: the client / supplier stays, here and on the server.
+  const hid = await p.evaluate(async () => {
+    const toast = re => re.test(document.body.innerText);
+    const r = {own: getSession().ownOnly === true, sees: workers.map(w => w.id).join()};
+    ManagerBridge.deleteClients(['c1']);
+    r.cToast = await T.until(() => toast(/Site A was not deleted — other workers of the firm are on it/), 8000);
+    ManagerBridge.deleteSuppliers(['s-1']);
+    r.sToast = await T.until(() => toast(/Agency was not deleted — other workers of the firm are on it/), 8000);
+    await T.tick(500);
+    r.kept = clients.some(c => c.id === 'c1') && suppliers.some(s => s.id === 's-1');
+    const d = await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false);
+    r.server = d.clients.some(c => c.id === 'c1') && d.suppliers.some(s => s.id === 's-1');
+    return r;
+  });
+  ok(hid.own && !/\bw1\b/.test(hid.sees) && hid.cToast && hid.sToast && hid.kept && hid.server,
+    'hr (own workers only): a client / supplier other workers of the firm are on is not deleted ' + JSON.stringify(hid));
   // A login that may not write the workers a client's delete changes (an HR with Clients but without Edit pay, and a
   // worker with a rate at that client) is refused before anything is saved: the client stays, a toast says why.
   const octx = await newCtx(); const o = await page(octx);
@@ -640,6 +658,22 @@ const putSidecar = async body => (await fetch(FN_URL + '/putSidecar', {method:'P
     return r;
   });
   ok(cd.kept && cd.rate && cd.toast, 'clients: a delete that would change workers this login may not edit is refused, the client stays ' + JSON.stringify(cd));
+  // A client deleted and the login signed out within its Undo time: the sign-out makes the delete first (finishUndo,
+  // awaited) and saves it before the session ends — the client is gone on the server, not just on the device.
+  await o.evaluate(async () => { clients.push({id: 'cgone', name: 'Gone Site', color: '#60a5fa'}); await gsSave(getDataObj()); switchTab('clients'); renderClientsPage(); });
+  const cgone = '#clientsRoot [data-testid="client-plate"][data-cid="cgone"]';
+  await o.waitForSelector(cgone);
+  await o.click(cgone + ' button[aria-label="Actions"]'); await o.waitForSelector('[role="menuitem"]');
+  await o.click('[role="menuitem"]:has-text("Delete")');
+  const pend = await waitFor(o, () => /Gone Site/.test((document.querySelector('[data-testid="undo-snack"]') || {}).textContent || '') && clients.some(c => c.id === 'cgone'), 5000);
+  await o.evaluate(() => ManagerBridge.signOut());
+  const outU = await o.waitForSelector('#loginScreen', {state: 'visible', timeout: 15000}).then(() => true, () => false);
+  await o.fill('#loginUsername', 'owner1'); await o.fill('#loginPassword', 'owner-pass-1');
+  const oIn0 = o.waitForNavigation().catch(()=>{}); await o.click('#loginBtn'); await oIn0;
+  const back = await waitFor(o, () => typeof clients !== 'undefined' && clients.some(c => c.id === 'c1'), 15000);
+  const gone = await o.evaluate(async () => ({here: clients.some(c => c.id === 'cgone'),
+    server: (await (await loadFirestoreBackend()).loadSchedule(fsTenantId(), false)).clients.some(c => c.id === 'cgone')}));
+  ok(pend && outU && back && !gone.here && !gone.server, 'clients: a delete behind the Undo snack is made and saved by a sign-out within its 5 s ' + JSON.stringify({pend, outU, back, gone}));
   // One's own password changed together with the phone: the phone is saved first, then the password, then the
   // session ends on purpose (sign-in screen) — no "Session expired" error in the window.
   const sp = await o.evaluate(async () => {

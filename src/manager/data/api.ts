@@ -171,6 +171,16 @@ export async function gsUpdatePunch(data: Rec): Promise<void> {
  * delete (a file replaced, a rescan) leaves a signed one (the server refuses; docs/contracts.md → Signed files are kept). */
 /** Delete worker in one server call (documents plan N1): what the worker signed by hand into the signed archive first,
  * then their files and the record (docs/contracts.md → The signed archive). → the reply ({ok} or {error}). */
+/** How many of the firm's workers on this client / supplier this login does not load (an own-only HR's — the others;
+ *  functions-auth/core.py linked_workers): a number only. null when it could not be asked (no network, refused). */
+export async function gsLinkedWorkers(kind: 'client' | 'supplier', id: string): Promise<number | null> {
+  try {
+    const r = await (await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'linkedWorkers', ...gsAuth(), kind, id }) })).json();
+    return r && r.ok && typeof r.others === 'number' ? r.others : null;
+  } catch (e) {
+    return null;
+  }
+}
 export async function gsDeleteWorker(workerId: string): Promise<Rec> {
   try {
     return await (await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'deleteWorker', ...gsAuth(), workerId }) })).json();

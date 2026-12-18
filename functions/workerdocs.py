@@ -27,7 +27,9 @@ the summary page, the two form pages and the other documents' captions stay Hebr
 Who: a manager-side login (functions/gate.py) of the firm with the Workers right (the owner always; a super-admin
 in the firm it views, `asTenantId`); an own-workers HR only its own workers. A supplier, a client or a worker's
 punch link never (the gate refuses them). Every Storage path read must lie under tenants/<t>/workers/<w>/; another
-is not read (counted as dropped). A contract may hold pay unless shown otherwise: the sign request whose contract
+is not read (counted as dropped). Each file is read once per call (Reader); one Storage answers with a lasting 4xx for
+(NotFound, Forbidden, BadRequest) is dropped; a passing error (5xx, 408, 429, the connection) is tried once more and
+then refuses the call (503, E_STORAGE). A contract may hold pay unless shown otherwise: the sign request whose contract
 part is that file says whether it printed pay (`printPay`); none found (a legacy entry, an uploaded or scanned
 contract) counts as holding pay — either way it needs a login that sees pay (`signing.may_see_pay`), else it is
 left out (`withheld`).
@@ -39,6 +41,7 @@ signing date is filled in."""
 import base64
 import concurrent.futures
 import re
+import time
 from urllib.parse import quote
 
 import pathlib
@@ -61,6 +64,9 @@ E_TOO_BIG = "Too large to put together (over 25 MB) — pick fewer parts"
 E_ACTION = "Unknown action"
 E_NO_FILE = "File not found"
 E_PAY = "This document holds pay — a login that sees pay opens it"
+E_STORAGE = "Storage did not answer — try again in a minute"
+# a Storage error other than "not there" is tried once more after this pause (seconds), then the call is refused (503)
+RETRY_PAUSE = 0.5
 # the headers a browser may read from the answer (CORS)
 EXPOSE = "X-Pages, X-Parts, X-Dropped, X-Withheld, X-Name"
 
@@ -120,32 +126,55 @@ def _signed(w):
 
 
 class Reader:
-    """Reads the worker's files: only paths under tenants/<t>/workers/<w>/, several at once, within MAX_BYTES."""
+    """Reads the worker's files: only paths under tenants/<t>/workers/<w>/, several at once, within MAX_BYTES.
+    Each path is read once per call (one Reader per request): a second read of it (the old sidecar, read by the
+    preview's signature and by the pages) comes from memory, and neither downloads nor counts towards the size cap
+    or the dropped files again. A file Storage answers with a lasting 4xx for (NotFound, Forbidden, BadRequest) is
+    None, counted dropped; a passing error (5xx, 408, 429, a broken connection, a timeout) is tried once more, and
+    failing again the call is refused (503, E_STORAGE) — never a PDF with pages silently missing."""
 
     def __init__(self, bucket, tenant, wid):
         self.bucket, self.prefix = bucket, f"tenants/{tenant}/workers/{wid}/"
         self.total, self.dropped = 0, 0
+        self.seen = {}  # path → bytes or None, already read (and counted) in this call
 
     def ok(self, path):
         p = str(path or "")
         return p.startswith(self.prefix) and ".." not in p.split("/") and "//" not in p and "\\" not in p
 
-    def _one(self, path):
+    def _try(self, path):
+        from google.api_core.exceptions import ClientError
         try:
             b = self.bucket.blob(path)
             return b.download_as_bytes() if b.exists() else None
-        except Exception:
+        except ClientError as e:
+            # a lasting 4xx (NotFound, Forbidden, BadRequest on a bad file id): the file is missing, retrying will not help;
+            # 408 / 429 pass, as a 5xx does
+            if getattr(e, "code", None) in (408, 429):
+                raise
             return None
+
+    def _one(self, path):
+        try:
+            return self._try(path)
+        except Exception:
+            time.sleep(RETRY_PAUSE)
+        try:
+            return self._try(path)
+        except Exception:
+            raise Refused(503, E_STORAGE)
 
     def read(self, paths):
         """{path: bytes or None}; a path outside the worker's folder is not read (None, counted as dropped)."""
         want = [p for p in dict.fromkeys(str(x or "") for x in paths) if p]
-        out = {p: None for p in want}
+        out = {p: self.seen[p] for p in want if p in self.seen}
+        fresh = [p for p in want if p not in self.seen]
         good = []
-        for p in want:
+        for p in fresh:
             if self.ok(p):
                 good.append(p)
             else:
+                out[p] = None
                 self.dropped += 1
         if good:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(good))) as pool:
@@ -156,9 +185,10 @@ class Reader:
                 self.dropped += 1
             else:
                 self.total += len(out[p])
+        self.seen.update({p: out[p] for p in fresh})
         if self.total > MAX_BYTES:
             raise Refused(413, E_TOO_BIG)
-        return out
+        return {p: out[p] for p in want}
 
 
 def _pages_of(w, reader):

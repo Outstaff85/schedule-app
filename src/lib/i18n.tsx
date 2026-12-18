@@ -68,6 +68,26 @@ async function loadDictionary(lang: string, onFresh: (d: Record<string, string>)
   return (await fresh) || {};
 }
 
+// Each loadLanguage call takes a number; only the last call's answers are
+// taken, so a slow file of an earlier choice never overrides a newer one (the
+// same rule as loadI18n in src/manager/logic/i18n.ts).
+let loadSeq = 0;
+
+/**
+ * Loads a language and makes it the current one (its dictionary, `<html lang>`).
+ * Only the last call wins: an earlier call that ends later changes nothing and
+ * gives false. `onFresh` runs when a newer file replaced this device's copy
+ * while the language is still the last one asked for.
+ */
+export async function loadLanguage(l: string, onFresh?: () => void): Promise<boolean> {
+  const my = ++loadSeq;
+  const d = await loadDictionary(l, fresh => { if (my === loadSeq) { dict = fresh; onFresh?.(); } });
+  if (my !== loadSeq) return false;
+  dict = d; current = l;
+  document.documentElement.lang = l;
+  return true;
+}
+
 type I18nState = { lang: string; setLanguage: (lang: string) => Promise<void>; ready: boolean };
 const I18nContext = createContext<I18nState>({ lang: 'en', setLanguage: async () => {}, ready: true });
 
@@ -82,10 +102,7 @@ export function I18nProvider({ children, onSave }: { children: ReactNode; onSave
   const [, bump] = useState(0);
 
   const apply = useCallback(async (l: string) => {
-    const d = await loadDictionary(l, fresh => { if (current === l) { dict = fresh; bump(n => n + 1); } });
-    dict = d; current = l;
-    document.documentElement.lang = l;
-    setLang(l);
+    if (await loadLanguage(l, () => bump(n => n + 1))) setLang(l);
   }, []);
 
   useEffect(() => { apply(storedLanguage()).finally(() => setReady(true)); }, [apply]);

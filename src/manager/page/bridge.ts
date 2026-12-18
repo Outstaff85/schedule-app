@@ -16,6 +16,7 @@ import { canChange, hasEditPay, hasPermission, hrPayOnly, isAccTab, isFirmAdminS
 import { isDailyPay, localYMD, salaryPeriodKey, wOwnRate } from '../logic/pay';
 import { getSundayOfWeek, loadXlsx } from '../logic/util';
 import { csvText } from '../../lib/utils';
+import { openPrintWindow } from '../../lib/print-window';
 import { hasBillRate } from '../accounting-core';
 import { editedPunchTs, punchDate } from '../logic/punches';
 import { autoSave, latestHoursBatch } from '../data/store';
@@ -283,7 +284,7 @@ provideBridge({
   },
   accData:()=>accData(),
   setPeriod:async (p?: any)=>{ await ensurePunchesSince(periodPunchStart(p)); accPeriod=p; renderAccounting(); },
-  ensurePeriod:async (p?: any)=>{ await ensurePunchesSince(periodPunchStart(p)); },
+  ensurePeriod:(p?: any)=>ensurePunchesSince(periodPunchStart(p)),
   openClientWindow:(id?: any)=>openEditClient(id),
   hourApprovals:async(month?: any,fresh?: any)=>{ const docs=await hourApprovalsOf(month,fresh); if(__punchSynced) await __punchSynced.catch(()=>{}); return docs; },
   resolveFix:async(docId?: any,key?: any,accept?: any)=>{ const r=await hoursCall({action:'resolve', docId, key, accept, tenantId:fsTenantId()}); __hourApprovalsCache=null; return r.error||''; },
@@ -362,7 +363,7 @@ provideBridge({
   openUserWindow:(id?: any,preset?: any)=>{ if(id) openEditUserForm(id); else openCreateUserForm(preset); },
   deleteUsers:(ids?: any)=>deleteUsersNow(ids),
   setLogPeriod:(kind?: any,v?: any)=>{ __logPeriod[kind]=v; renderAdmin(); loadLogPane(kind); },
-  reloadLog:(kind?: any)=>loadLogPane(kind),
+  reloadLog:(kind?: any)=>loadLogPane(kind, true),
   resetLogs:()=>resetLogs(),
   copyText:(t?: any)=>{ copyTextToClipboard(t); },
   firmInfo:()=>__firmWin,
@@ -575,7 +576,13 @@ provideBridge({
   },
   // An own-workers HR reads only its own batches (the rules).
   async loadPendingHours(){ return ((await (await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'loadPendingHours',...gsAuth()})})).json()).batches)||[]; },
-  async exportHours(id?: any,y?: any,m?: any,format?: any){ await ensurePunchesSince(new Date(y,m,0)); exportShiftsDetail(id,y,m,format); },
+  // The PDF's window opens on the tap itself (a pop-up blocker lets nothing open after the month's load), "Preparing…"
+  // till then; a month that did not load (ensurePunchesSince has said why) writes no file and closes the window.
+  async exportHours(id?: any,y?: any,m?: any,format?: any){
+    const win=format==='pdf'?openPrintWindow(tr('Preparing…')):undefined;
+    if(!await ensurePunchesSince(new Date(y,m,0))){ win?.close(); return; }
+    try{ exportShiftsDetail(id,y,m,format,win); }catch(e){ win?.close(); throw e; } // never a window left on "Preparing…"
+  },
 });
 // The head of the worker card, the notices sheet and the worker window: the
 // plate's colour, site, today's punch, the month's hours and the notices with

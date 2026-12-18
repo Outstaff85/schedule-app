@@ -23,7 +23,7 @@ In the scan window (docs/scan.md → The scan window):
 - **Corners** — a tap on a page opens its photo with the frame the model found; the user drags a corner and taps Apply. The model's corners and the user's are an example.
 - **Page kind** — each page shows the kind Haiku gave it (ID card, its back, ספח, passport, contract, other); the user can pick another. Haiku's kind and the user's are an example.
 
-On **Done**, every page the server found is sent in the background to the function `scan_feedback` (`src/scan/server.ts`, `sendFeedback`); with no network the examples wait in a queue on the phone (`localStorage` `scanFeedbackQueue`) and go the next time the scan window opens. A page:
+On **Done**, every page the server found is sent in the background to the function `scan_feedback` (`src/scan/server.ts`, `sendFeedback`); with no network (or a server error, 5xx) the examples wait in a queue on the phone (IndexedDB `scanFeedback`, `src/scan/feedback-queue.ts`; in memory where there is no IndexedDB) and go the next time the scan window opens; a batch the server refuses (4xx but 401, 408, 429) is dropped (docs/scan.md → Training examples). A page:
 
 | | sends | kept? |
 |---|---|---|
@@ -448,7 +448,7 @@ Three steps of the automatic cycle (loop.py runs each as `python -m gen …`; ea
 
 | What | Where |
 |---|---|
-| page kinds, their examples, sending a full document (H8a) | `src/scan/doctype.ts`, `src/scan/Scanner.tsx` (`classify`, `examples`), `src/scan/server.ts` (`sendFeedback`, `doctypeMode`, `sendScanDocument`) — the pages are cut by the full-screen scanner on the phone, so they send document type examples only (`source: "page"`), no corner examples |
+| page kinds, their examples, sending a full document (H8a) | `src/scan/doctype.ts`, `src/scan/Scanner.tsx` (`classify`, `examples`), `src/scan/server.ts` (`sendFeedback`, `doctypeMode`, `sendScanDocument`), `src/scan/feedback-queue.ts` (the examples' queue on the phone) — the pages are cut by the full-screen scanner on the phone, so they send document type examples only (`source: "page"`), no corner examples |
 | receiving, checks, counts | `functions/main.py` (`scan_feedback`), `functions/feedback.py` |
 | the bell's notices | `src/manager/page/header.ts` (`scanEdgesNotice`, `scanDoctypeNotice`, `scanAttemptsNotice` — S8, at 15 new attempts —, `scanPassportsNotice` / `scanIdCardsNotice` — the readers, at 30 real passports / ID cards: `functions/feedback.py` `reader_counts`, `readers_due` —, `scanLoopNotice` — the automatic cycle's latest report: `src/manager/logic/scanloop.ts`) |
 | the automatic cycle's reports | `scripts/scan-train/loop_report.py` (`send`, `clean`, `store`, `toast`) → Firestore `scanTrainingStats/loop`; `functions/main.py` `_scan_stats`, `functions/feedback.py` `loop_reports`; `src/manager/logic/scanloop.ts`, `src/manager/ScanAdmin.tsx` (`AutoTraining`) |

@@ -133,7 +133,7 @@ async function legacyRun(pages) {
 // ── the scan process ──
 const newCtx = { console: { error() {}, warn() {}, log() {} }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   navigator: { language: 'en' }, location: { href: 'http://x/', pathname: '/', search: '', hostname: 'x' }, document: { documentElement: {}, addEventListener() {} },
-  addEventListener() {}, performance, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, URL, URLSearchParams, TextEncoder, TextDecoder, crypto };
+  addEventListener() {}, performance, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, URL, URLSearchParams, TextEncoder, TextDecoder, crypto, AbortController };
 newCtx.window = newCtx; newCtx.self = newCtx; newCtx.globalThis = newCtx;
 vm.createContext(newCtx);
 vm.runInContext(newCode, newCtx);
@@ -361,6 +361,23 @@ await run('visa: into the worker window — names only where empty, the passport
   assert.equal(SP.visaDateIso('31/12/2027') + SP.visaDateIso('1.2.2028') + '|' + SP.visaDateIso('31/02/2027') + SP.visaDateIso(''), '2027-12-312028-02-01|');
   assert.equal(SP.mergeVisa([null, { validUntil: '01/01/2027' }, { validUntil: '02/02/2027', visaNo: '1' }]).visaNo, '1');
   assert.equal(SP.mergeVisa([null, {}]), null);
+});
+// ai.ts timedCall: a hung AI request is abandoned (its signal aborted) with a plain error; an answer in time is kept
+await run('AI request: abandoned after its time with an error, its fetch aborted; an answer in time kept', async () => {
+  let signal = null;
+  const warned = [], plain = v => JSON.parse(JSON.stringify(v));
+  newCtx.console.warn = m => warned.push(String(m));
+  try {
+    const hung = await SP.timedCall(s => { signal = s; return new Promise(() => {}); }, 'aiReadDoc', 30);
+    assert.deepEqual(plain(hung), { error: SP.AI_TIMEOUT_ERROR });
+    assert.equal(signal.aborted, true);
+    assert.ok(warned.some(m => m.startsWith('aiReadDoc: ' + SP.AI_TIMEOUT_ERROR)), warned.join(' | '));
+    const ok = await SP.timedCall(s => { signal = s; return Promise.resolve(new Response('{"ok":true,"parsed":{"type":"passport"}}')); }, 'aiReadDoc', 1000);
+    assert.deepEqual(plain(ok), { ok: true, parsed: { type: 'passport' } });
+    assert.equal(signal.aborted, false);
+    assert.equal(await SP.timedCall(() => Promise.reject(new Error('down')), 'aiReadDoc', 1000), null);
+    assert.equal(SP.AI_ABORT_MS, 100000);
+  } finally { newCtx.console.warn = () => {}; }
 });
 console.log(`scan process: ${passed} passed, ${failed} failed (${N} generated scans: ${JSON.stringify(seen)})`);
 process.exit(failed ? 1 : 0);
