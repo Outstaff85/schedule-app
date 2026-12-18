@@ -49,14 +49,26 @@ function localMonthData(): MonthData {
   return { local: true, pay: { id: w.id }, clients: [], punches: getPunchLog().filter(e => e.workerId === w.id) as unknown as Record<string, unknown>[] };
 }
 const bump = () => set({ rev: getState().rev + 1 });
+/** The month's myMonth read in flight (one per month): My Hours opened while the tile's background read of this
+ * month is still on its way waits for that reply instead of asking again. */
+const monthBusy: Partial<Record<string, Promise<MonthData>>> = {};
+function askMonth(key: string): Promise<MonthData> {
+  const busy = monthBusy[key];
+  if (busy) return busy;
+  const askedAt = Date.now();
+  const p = punchFn({ action: 'myMonth', token: wpToken(), month: key }).then(r => r.json()).then(r => {
+    if (r && !r.error) { hoursData[key] = r; noteServerPunches(r.punches, key, askedAt); }
+    return r;
+  }).finally(() => { delete monthBusy[key]; });
+  monthBusy[key] = p;
+  return p;
+}
 /** One month from the punch function (myMonth: own punches, own pay inputs, the sites' worker-pay rates). */
 export async function loadMonth(key: string) {
   if (!URL_TOKEN) { hoursData[key] = localMonthData(); bump(); return; }
   try {
-    const askedAt = Date.now();
-    const r = await (await punchFn({ action: 'myMonth', token: wpToken(), month: key })).json();
-    hoursData[key] = (r && !r.error) ? r : (hoursData[key] || { failed: true });
-    if (r && !r.error) noteServerPunches(r.punches, key, askedAt);
+    const r = await askMonth(key);
+    if (!r || r.error) hoursData[key] = hoursData[key] || { failed: true };
   } catch { hoursData[key] = hoursData[key] && !hoursData[key].failed ? hoursData[key] : { failed: true }; }
   if (hoursData[key].failed) { const l = localMonthData(); if (l.punches!.length) hoursData[key] = l; }
   bump();
@@ -67,9 +79,9 @@ export function refreshTileHours() {
   const key = localYMD(new Date()).slice(0, 7), d = hoursData[key];
   if (d && d.punches) { try { set({ tileHours: tr('{h}h', { h: myMonthFigures(d, key).hours.toFixed(1) }) }); } catch { /* bad data */ } }
   if (URL_TOKEN && navigator.onLine && Date.now() - _tileAt > 60e3) {
-    const askedAt = _tileAt = Date.now();
-    punchFn({ action: 'myMonth', token: wpToken(), month: key }).then(r => r.json()).then(r => {
-      if (r && !r.error) { hoursData[key] = r; noteServerPunches(r.punches, key, askedAt); try { set({ tileHours: tr('{h}h', { h: myMonthFigures(r, key).hours.toFixed(1) }) }); } catch { /* bad data */ } }
+    _tileAt = Date.now();
+    askMonth(key).then(r => {
+      if (r && !r.error) { try { set({ tileHours: tr('{h}h', { h: myMonthFigures(r, key).hours.toFixed(1) }) }); } catch { /* bad data */ } }
     }).catch(() => {});
   }
 }

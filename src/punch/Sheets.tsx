@@ -77,8 +77,10 @@ const Msg = ({ children }: { children: React.ReactNode }) => <div style={{ textA
 // ── My Schedule: the worker's own roster as a month calendar, in the colours of
 // the manager's Schedule tab (work green, a shift past midnight blue, a day off
 // amber); the totals on top; the day plates, 10 at a time; a tap on a day puts it first.
-export function ScheduleSheet({ hidden }: { hidden: boolean }) {
-  const s = usePunch();
+// Memo'd, and reading the store only while shown: a sheet slid away keeps its DOM (its id, its last drawing) and
+// does no work when the store changes (a GPS reading, a punch); it is drawn afresh when it opens.
+export const ScheduleSheet = React.memo(function ScheduleSheet({ hidden }: { hidden: boolean }) {
+  const s = usePunch(!hidden);
   const [month, setMonth] = React.useState(0);
   const [sel, setSel] = React.useState<number | null>(null);
   const [shown, setShown] = React.useState(10);
@@ -169,7 +171,7 @@ export function ScheduleSheet({ hidden }: { hidden: boolean }) {
       </div>
     </Sheet>
   );
-}
+});
 
 const ymd = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 function swapLabel(status: string, name: string) {
@@ -217,8 +219,8 @@ function DayActions({ date, work }: { date: string; work: boolean }) {
 
 // ── My Hours: the month's shifts (newest first; a tap opens its punches), the
 // days and hours on top, the Pay card — the figures of myMonthFigures.
-export function HoursSheet({ hidden }: { hidden: boolean }) {
-  const s = usePunch();
+export const HoursSheet = React.memo(function HoursSheet({ hidden }: { hidden: boolean }) {
+  const s = usePunch(!hidden);
   const [month, setMonth] = React.useState(0);
   const key = monthKey(month);
   React.useEffect(() => { if (!hidden) setMonth(0); }, [hidden]);
@@ -267,7 +269,7 @@ export function HoursSheet({ hidden }: { hidden: boolean }) {
       </div>
     </Sheet>
   );
-}
+});
 
 const PayRow = ({ l, v, cls }: { l: string; v: string; cls?: string }) => <div className={'pay-r' + (cls ? ' ' + cls : '')}><span>{l}</span><b>{v}</b></div>;
 

@@ -120,7 +120,17 @@ let st: PunchState = {
 const subs = new Set<() => void>();
 export const set = (p: Partial<PunchState>) => { st = { ...st, ...p }; subs.forEach(f => f()); };
 export const getState = () => st;
-export const usePunch = () => React.useSyncExternalStore(cb => { subs.add(cb); return () => { subs.delete(cb); }; }, () => st);
+// One subscribe function for every reader (a new one per render would make React unsubscribe and subscribe again).
+const subscribe = (cb: () => void) => { subs.add(cb); return () => { subs.delete(cb); }; };
+const noSubscribe = () => () => {};
+/** The store for a screen. `active` false (a sheet slid away): no subscription, the state it last drew is kept,
+ * so a hidden sheet does no work on the store's changes; it reads the store again when shown. */
+export function usePunch(active = true): PunchState {
+  const last = React.useRef(st);
+  const snap = React.useSyncExternalStore(active ? subscribe : noSubscribe, active ? getState : () => last.current);
+  last.current = snap;
+  return snap;
+}
 
 let workers: PWorker[] = [];
 export let allClients: PClient[] = [];
