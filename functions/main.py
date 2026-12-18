@@ -567,8 +567,8 @@ def _scan_stats(db, stats_ref):
     memory=options.MemoryOption.GB_1,
     cpu=1,
     concurrency=20,
-    # a Word file's prepare converts twice in a row (the file, then its sample filled in Word), each up to 110 s on a
-    # cold docx2pdf service: 300 s, so a cold start never cuts the upload off
+    # a Word file's prepare converts twice (the file and its sample filled in Word, side by side), each up to 110 s on a
+    # cold docx2pdf service (two instances may both start cold): 300 s, so a cold start never cuts the upload off
     timeout_sec=300,
 )
 def contract_templates(req: https_fn.Request) -> https_fn.Response:

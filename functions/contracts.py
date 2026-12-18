@@ -954,6 +954,37 @@ def fill_template(pdf, values, placed=None, signature=None, seal=None, sign_mark
     return fill(out, values, placed, signature, seal=seal, sign_mark=sign_mark)
 
 
+class _Early:
+    """A conversion started on a thread of its own; wait() blocks until it is done (its result, or its error, is left
+    to the cache — the caller converts again through fill_template only when it failed)."""
+    def __init__(self, fn):
+        import threading
+        self._t = threading.Thread(target=self._run, args=(fn,), daemon=True)
+        self._t.start()
+
+    @staticmethod
+    def _run(fn):
+        try:
+            fn()
+        except Exception:
+            pass
+
+    def wait(self):
+        self._t.join()
+
+
+def _convert_sample_early(docx, sign_mark, convert):
+    """The sample of a Word upload (SAMPLE_VALUES filled in Word, as fill_template fills it) converted on a thread while
+    the file itself is converted (perf: one conversion's wall time per upload): it lands in _cached_convert's cache, so
+    the sample's fill_template converts nothing. → an _Early to wait for."""
+    import docxfill
+
+    def go():
+        filled, _ = docxfill.fill_docx(docx, SAMPLE_VALUES, word_keep(sign_mark), MARKS)
+        _cached_convert(filled, convert)
+    return _Early(go)
+
+
 def check_docx(data):
     """A .docx kept with a template must be one the build can fill: a Word file, 20 MB at most, its parts readable."""
     import docxfill
@@ -1142,9 +1173,11 @@ def run(db, bucket, claims, body, authorization="", docx=None):
         data = _b64(body.get("pdfBase64"))
         name = _clean(body.get("name"), 120) or "contract"
         raw = None
+        early = None  # a Word file's sample, converted beside the file itself (two conversions at once, not in a row)
         try:
             if body.get("docxBase64"):  # a Word file (D7): turned into a PDF first, then the same way
                 raw = _b64(body.get("docxBase64"))
+                early = _convert_sample_early(raw, sign_mark_of(kind_of(body)), admin_convert)
                 data = admin_convert(raw)
             out, info = light(data)
         except ValueError as e:
@@ -1156,7 +1189,10 @@ def run(db, bucket, claims, body, authorization="", docx=None):
                       + (" — " + ", ".join(info["heavyReasons"]) if info["heavyReasons"] else ""), "contracts.prepare")
         doc = _open(out)
         placed = _placed(body.get("placed"))
-        # a Word file's sample is filled in Word, as its contracts will be (the .docx is kept with it on save)
+        # a Word file's sample is filled in Word, as its contracts will be (the .docx is kept with it on save); its
+        # conversion was started beside the file's (early): fill_template finds it in the cache
+        if early is not None:
+            early.wait()
         try:
             sample = fill_template(out, SAMPLE_VALUES, placed, sample_signature(), seal=sample_seal(db, bucket, tenant, seal_every_page(body)),
                                    sign_mark=sign_mark_of(kind_of(body)), docx=raw, convert=admin_convert)

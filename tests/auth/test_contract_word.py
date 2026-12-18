@@ -516,3 +516,21 @@ def test_the_docx2pdf_address_is_read_once_and_kept_for_a_while(monkeypatch):
     monkeypatch.setattr(contracts.time, "time", lambda: now + contracts.URL_TTL_S + 1)
     contracts.docx_service_url(db)
     assert len(reads) == 2
+
+
+def test_a_word_upload_converts_the_file_and_its_sample_at_once(conv):
+    """perf review signing-contracts-9: prepare converts the Word file and its sample (filled in Word) side by side —
+    each conversion waits here until the other has started — and each once."""
+    both = threading.Barrier(2, timeout=10)
+
+    class Slow(Converter):
+        def __call__(self, docx):
+            both.wait()
+            return super().__call__(docx)
+    db, bucket = Db(), Bucket()
+    c = Slow()
+    contracts._pdf_cache.clear()
+    p = contracts.run(db, bucket, OWNER, {"action": "prepare", "docxBase64": _b64(word(LINES)), "name": "Word"}, docx=c)
+    assert p["ok"] and p["word"] and p["sampleBase64"] and len(c.got) == 2
+    texts = ["".join(lines_of(d)) for d in c.got]
+    assert any("{{given}}" in t for t in texts) and any("123456782" in t for t in texts)   # the file and its sample
