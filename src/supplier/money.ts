@@ -1,6 +1,6 @@
 // The supplier's hours, pay and commission (docs/portals.md → Supplier login).
 // Hours and pay come only from the one payroll copy (src/lib/payroll.ts) with
-// this page's clients (the firm's clients with their worker-pay rates only),
+// this page's clients (its workers' sites and those its punches name, with their worker-pay rates only),
 // so a worker's pay is the same figure as in the manager's Salary table.
 // Commission is independent of pay. myRateOn / myShiftCommission are copies of
 // the manager app's supplierRateOn / supplierShiftCommission, and myCommission
