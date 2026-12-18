@@ -909,7 +909,8 @@ export async function initFirestoreBackend() {
     if (!auth.currentUser) return {error: 'Session expired or invalid — please sign in again'};
     if (!t) return {error: 'No firm'};
     const action = body.action;
-    let kind: string, name: string, bytes: Uint8Array, type: string;
+    // a document may come as the file itself (`file`, a Blob: no base64 made or decoded on the main thread), else as base64
+    let kind: string, name: string, bytes: Uint8Array | Blob, type: string;
     if (action === 'saveWorkerPage') {
       // One scanned page, a JPEG (docs/contracts.md → Scanned pages).
       if (!body.fileBase64) return {error: 'No fileBase64'};
@@ -919,8 +920,9 @@ export async function initFirestoreBackend() {
       if (!body.fileBase64) return {error: 'No fileBase64'};
       kind = 'signature'; name = 'signature.png'; bytes = b64Bytes(body.fileBase64); type = 'image/png';
     } else if (action === 'saveWorkerFile') {
-      if (!body.fileBase64 || !body.fileName) return {error: 'Missing fileBase64 or fileName'};
-      kind = 'docs'; name = body.fileName; bytes = b64Bytes(body.fileBase64); type = body.mimeType || 'application/octet-stream';
+      const blob = typeof Blob !== 'undefined' && body.file instanceof Blob ? body.file : null;
+      if ((!blob && !body.fileBase64) || !body.fileName) return {error: 'Missing fileBase64 or fileName'};
+      kind = 'docs'; name = body.fileName; bytes = blob || b64Bytes(body.fileBase64); type = body.mimeType || (blob && blob.type) || 'application/octet-stream';
     } else return {error: 'Unknown action'};
     const wid = safeName(body.workerId || '_');
     const path = 'tenants/' + t + '/workers/' + wid + '/' + kind + '/' + Date.now() + '-' + safeName(name);

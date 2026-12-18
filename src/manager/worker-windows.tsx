@@ -79,7 +79,7 @@ export function DocUpload({ wid, api, initialType, fromEditor }: { wid: string; 
       const loaded = new Array(prepared.length).fill(0), totals = new Array(prepared.length).fill(0);
       const tick = () => { const t = totals.reduce((a, b) => a + b, 0); setStatus(tr('Uploading… {0}%', { 0: t ? Math.round(100 * loaded.reduce((a, b) => a + b, 0) / t) : 0 })); };
       const results = await Promise.all(prepared.map((f, i) => api.uploadWorkerFile(
-        { action: 'saveWorkerFile', workerId: wid, fileBase64: f.b64, fileName: f.fileName, mimeType: f.mediaType },
+        { action: 'saveWorkerFile', workerId: wid, ...(f.blob ? { file: f.blob } : { fileBase64: f.b64 }), fileName: f.fileName, mimeType: f.mediaType },
         (l, t) => { loaded[i] = l; totals[i] = t; tick(); })));
       const failed = results.filter(r => !r || r.error);
       const now = uploadedAt.current || (uploadedAt.current = new Date().toISOString());

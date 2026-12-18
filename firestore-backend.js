@@ -989,11 +989,12 @@
 				bytes = b64Bytes(body.fileBase64);
 				type = "image/png";
 			} else if (action === "saveWorkerFile") {
-				if (!body.fileBase64 || !body.fileName) return { error: "Missing fileBase64 or fileName" };
+				const blob = typeof Blob !== "undefined" && body.file instanceof Blob ? body.file : null;
+				if (!blob && !body.fileBase64 || !body.fileName) return { error: "Missing fileBase64 or fileName" };
 				kind = "docs";
 				name = body.fileName;
-				bytes = b64Bytes(body.fileBase64);
-				type = body.mimeType || "application/octet-stream";
+				bytes = blob || b64Bytes(body.fileBase64);
+				type = body.mimeType || blob && blob.type || "application/octet-stream";
 			} else return { error: "Unknown action" };
 			const wid = safeName(body.workerId || "_");
 			const path = "tenants/" + t + "/workers/" + wid + "/" + kind + "/" + Date.now() + "-" + safeName(name);
