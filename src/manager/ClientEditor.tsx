@@ -34,6 +34,7 @@ import { hoursShort } from './today-core';
 import { canChange } from './logic/access';
 import { ClientContractSection, clientContractFile } from './ClientContract';
 import type { ClientDetails } from './logic/client-contract';
+import { CONTRACT_WARM_URLS, warmCloudFunctions } from './logic/functions';
 import {
   billMain, billOf, clientFormOf, joinAddress, clientRadius, clientRecordOf, margin, moneyShort, parseMapsUrl, rateNum, setBillMain, setPayUnit, setRateMode,
   type Bill, type ClientForm,
@@ -115,6 +116,7 @@ export function ClientEditor({ props, info, api }: { props: ClientProps; info: C
     clientContractFile(editId, fresh).then(f => setHasContract(!!f), () => {});
   }, [editId]);
   React.useEffect(() => { checkContract(true); }, [checkContract, props.seq]);
+  React.useEffect(() => { warmCloudFunctions(CONTRACT_WARM_URLS()); }, []);  // its Contract section signs and fills (C32)
   const [f, setF] = React.useState<ClientForm>(() => clientFormOf(c));
   const [bill, setBill] = React.useState<Bill>(() => billOf(c));
   const [badLink, setBadLink] = React.useState(false);

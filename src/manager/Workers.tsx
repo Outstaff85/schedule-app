@@ -35,6 +35,7 @@ import { DownloadData } from './DownloadData';
 import { isFirmAdminSession } from './logic/access';
 import { Line, MoreChip, NoticeChip, TodayPin } from './pieces';
 import { hoursShort } from './today-core';
+import { WORKER_DOCS_FN_URL, warmCloudFunctions } from './logic/functions';
 import {
   NO_FILTERS, barColor, filterWorkers, groupWorkers, isActive, searchIndex,
   type DocsFilter, type Filters, type GroupBy, type StatusFilter,
@@ -102,6 +103,9 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
   const groups = React.useMemo(() => groupWorkers(list, f.group, snap), [list, f.group, snap]);
   const ids = React.useMemo(() => list.map(w => w.id), [list]);
   const sel = useSelection(ids);
+  // Download (Select mode's bulk Form 101 / contracts, the list's Form 101 button) builds in worker_docs: woken when the
+  // list mounts and again when Select starts (at most once per 4 minutes — warmCloudFunctions)
+  React.useEffect(() => { warmCloudFunctions([WORKER_DOCS_FN_URL]); }, [sel.on]);
   const inactiveN = snap.workers.filter(w => !isActive(w)).length;
   const clientOf = React.useMemo(() => new Map(snap.clients.map(c => [c.id, c])), [snap.clients]);
   const supplierOf = React.useMemo(() => new Map(snap.suppliers.map(s => [s.id, s])), [snap.suppliers]);
@@ -307,7 +311,7 @@ export function Workers({ snap, api }: { snap: WorkersSnapshot; api: ManagerBrid
         <Button size="sm" disabled={!sel.picked.size} data-testid="sel-vacation" onClick={() => { api.setStatus([...sel.picked], 'vacation'); sel.end(); }}><IconBeach className="size-4" />{tr('Vacation')}</Button>
         <Button size="sm" disabled={!sel.picked.size} data-testid="sel-active" onClick={() => { api.setStatus([...sel.picked], 'active'); sel.end(); }}><IconCircleCheck className="size-4" />{tr('Active')}</Button>
         {/* Each picked worker's Form 101 or contract, saved as its own file (owner, 2026-12-08) */}
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={o => { if (o) warmCloudFunctions([WORKER_DOCS_FN_URL]); }}>
           <DropdownMenuTrigger asChild>
             <Button size="sm" disabled={!sel.picked.size || !!dl} data-testid="sel-download"><IconDownload className="size-4" />{dl ? `${dl.done}/${dl.total}` : tr('Download')}</Button>
           </DropdownMenuTrigger>

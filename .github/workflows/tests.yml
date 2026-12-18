@@ -98,6 +98,7 @@ jobs:
           node tests/scan/scan-read.test.mjs
           node tests/shared/undo.test.mjs
           node tests/i18n/load-race.test.mjs
+          node tests/manager/minor-perf.test.mjs
           node tests/data/punch-cache.test.mjs
           node tests/data/log-cache.test.mjs
           node tests/data/telemetry.test.mjs

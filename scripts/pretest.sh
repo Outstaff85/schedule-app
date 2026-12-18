@@ -76,7 +76,7 @@ s_web() {
   npm_once . ci; npm run build; node tests/build/check.js; node tests/build/sw.test.mjs
   for t in tests/payroll/compare tests/accounting/compare tests/scan/compare tests/scan/corners tests/scan/engine tests/scan/runtime \
            tests/scan/session tests/scan/files tests/scan/feedback-queue tests/scan/phone_parity tests/scan/mrz-sex tests/scan/mrz-visa tests/scan/turn tests/scan/quad-edit \
-           tests/scan/back tests/scan/scan-read tests/shared/undo tests/i18n/load-race; do node "$t.test.mjs"; done
+           tests/scan/back tests/scan/scan-read tests/shared/undo tests/i18n/load-race tests/manager/minor-perf; do node "$t.test.mjs"; done
 }
 s_rules() {
   set -e; cd tests/rules
